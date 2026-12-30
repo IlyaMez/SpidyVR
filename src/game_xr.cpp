@@ -6,6 +6,9 @@
 // The input bridge remains a separately verified, separately stoppable module.
 #include "spidy/bhaptics_output.hpp"
 #include "spidy/body_calibration.hpp"
+#include "spidy/combat_lesson.hpp"
+#include "spidy/leg_weight.hpp"
+#include "spidy/pump_sprint.hpp"
 #include "spidy/comfort_vignette.hpp"
 #include "spidy/body_haptics.hpp"
 #include "spidy/crawl_hands.hpp"
@@ -822,9 +825,8 @@ DWORD WINAPI run(void*) {
         // read off his entity: Spider-Man until a body says otherwise.
         uint64_t playerBody{};
         bool spiderMan = true;
-        // A real controller's held buttons (game_pad::realButtons): since when, and whether it was said.
-        uint64_t realHeldSince{};
-        bool realHeldTold{};
+        // What of a real controller was set aside last (game_pad::setAside), for the log.
+        uint32_t realAsideSeen{};
         // Menus are played with a virtual Xbox controller (game_pad).
         padInstalled = !game_pad::install();
         uint64_t padRetryMs = GetTickCount64() + 1000;
@@ -958,6 +960,10 @@ DWORD WINAPI run(void*) {
         // Both thumbsticks held in: the game's Start, where the runtime keeps
         // the menu button (SteamVR's dashboard on a Quest's left controller).
         game_pad::PausePress pausePress;
+        game_pad::MenuPress menuPress;
+        uint32_t menuBacksBefore{};
+        // A hold of both thumbsticks: what it sends (MenuPress::hold), chosen as it fires.
+        uint16_t holdSends{game_pad::start};
         uint32_t padEntriesBefore{}, wallInteracts{}, pausesBefore{};
         // The headset has given a tracked head pose at least once.
         bool headSeen{};
@@ -1023,6 +1029,7 @@ DWORD WINAPI run(void*) {
         float jumpPressAge{};
         char jumpPressWhere[96]{};
         game_pad::NativeRun nativeRun; // NATIVE RUN's RT on the ground
+        PumpSprint pumpSprint;         // PUMP TO SPRINT's, the same RT
         run_update::RunLog runLog;     // RUN LOGS' lines
         // WEB AIM: MODEL FOREARM (web_aim::ForearmAim): each hand's forearm
         // turn, smoothed, and the turn sent to the swing this frame (the aim
@@ -1092,7 +1099,6 @@ DWORD WINAPI run(void*) {
         values.webShooter = !(config.options & 512);
         values.flips = config.options & 2048;
         values.triggerWebs = config.options & 4096;
-        values.standOnWalls = !(config.options & 8192);
         values.arcadeWebs = config.options & 0x200000;
         // CUTSCENES (the tab's; options bit 22 at the start): first-person scenes can be switched on and off
         // during play.
@@ -1109,6 +1115,9 @@ DWORD WINAPI run(void*) {
         values.bodyHaptics = static_cast<int>(config.bodyHaptics);
         // And those only the tab offers, as it left them (tabOnlyPath); all sanitized.
         values = vr_settings::withTabOnly(values, readTabOnly());
+        // --no-stand-on-walls: this session upright, whatever VIEW ON WALLS was left at.
+        if (config.options & 8192)
+            values.standOnWalls = false;
         std::string tabOnlySaved = vr_settings::tabOnlyText(values);
         game_menu::publish(values);
         {
@@ -1195,6 +1204,7 @@ DWORD WINAPI run(void*) {
         game_swing::ClimbPulses climbPulses;
         unsigned collisionRayPhase{};
         WallCrawlBody wallCrawlBody;
+        LegWeight legWeight;
         WallRunBody wallRunBody;
         bool ventCrawlBefore{};
         // What each hand's web holds, when it caught a thug instead of a wall.
@@ -1415,6 +1425,15 @@ DWORD WINAPI run(void*) {
         uint32_t titleOpenSeen{};
         // COMFORT VIGNETTE (comfort_vignette.hpp): how far the view is closed for the next eye pair.
         comfort_vignette::Vignette comfortVignette;
+        // COMBAT LESSON (combat_lesson.hpp): what the fight has shown so far,
+        // the latest swing's refusal, and whether a fight is on.
+        combat_lesson::Lesson lesson;
+        combat_lesson::Place lessonPlace;
+        combat_lesson::Counts lessonCounts{};
+        Refusal lessonRefusal{};
+        bool lessonFight{};
+        Pose lessonPanel{};
+        std::array<uint32_t, 2> lessonHeld{}; // the kind of thing each hand's web holds
         body_calibration::Calibration calibration;
         body_calibration::Measurements lastCalibration{};
         // The panel's place in the tracking space, ahead of where the player
@@ -1685,7 +1704,7 @@ DWORD WINAPI run(void*) {
             rig.standOnWalls(values.standOnWalls);
             rig.handClimb(values.handClimb);
             rig.joystickWallRunCamera(values.joystickRunCamera);
-            rig.wallRunCameraTilt(values.wallRunCameraTilt);
+            rig.wallRunCameraTilt(values.wallRunCameraTilt && values.standOnWalls);
             rig.wallRunCameraDistance(vr_settings::fixedRunCameraDistance * .01f);
             rig.momentumWallRun(vr_settings::fixedMomentumCameraDistance * .01f,
                 vr_settings::fixedMomentumCameraTilt * .0174532925f,
@@ -2571,7 +2590,8 @@ DWORD WINAPI run(void*) {
                     // The game's tutorials, tips and Moves List in VR wording
                     // (vr_texts.hpp): on its screen too, where hint cards and
                     // loading tips show, but not with the game played as it is.
-                    game_prompts::setVrTexts(promptHelp && !flatScreen);
+                    game_prompts::setVrTexts(promptHelp && !flatScreen, values.triggerWebs,
+                                             mapping == game_pad::Mapping::gameplay);
                     // A change in the SPIDY VR tab takes effect at once.
                     if (game_menu::take(values))
                         keepValues();
@@ -2642,6 +2662,7 @@ DWORD WINAPI run(void*) {
                                 values = vr_settings::withPreset(values, vr_settings::recommendedPreset);
                             if (!values.comfortVignette)
                                 values.comfortVignette = 1;
+                            values.combatLesson = true;
                             setupCalibrates = calibrationWanted;
                             values.calibrate = values.calibrate || calibrationWanted;
                             calibrationWanted = false;
@@ -2791,6 +2812,43 @@ DWORD WINAPI run(void*) {
                         motion.nativeKeys &= ~swingJumpKey;
                         for (auto& hand : motion.swing.hands)
                             hand.trigger = hand.grip = 0;
+                    }
+                    // The combat lesson: on with its setting, from what the last frame's fight showed. Over,
+                    // the setting goes off (RESET or NEXT FIGHT brings it back).
+                    if (values.combatLesson != lesson.active()) {
+                        if (values.combatLesson)
+                            lesson.start();
+                        else
+                            lesson.stop();
+                        lessonPlace.reset();
+                    }
+                    if (lesson.active()) {
+                        const auto before = lesson.learned();
+                        combat_lesson::Sample sample;
+                        sample.seconds = frame.seconds;
+                        sample.playing = immersive && spiderMan && calibration.phase() == CalibrationPhase::idle;
+                        sample.fight = lessonFight;
+                        sample.skip = frame.hands[1].stickClick && !frame.hands[0].stickClick;
+                        sample.counts = lessonCounts;
+                        sample.refusal = lessonRefusal;
+                        const bool lessonOver = lesson.update(sample);
+                        static constexpr const char* names[] = {"strike", "yank", "dodge", "counter"};
+                        for (size_t i = 0; i < before.size(); ++i)
+                            if (lesson.learned()[i] && !before[i]) {
+                                runtime.haptic(0, .3f);
+                                runtime.haptic(1, .3f);
+                                message(3, 0, (std::string("Combat lesson: ") + names[i] + " done").c_str());
+                            }
+                        if (!lesson.view().shown)
+                            lessonPlace.reset();
+                        else if (validTrackedPose(frame.head))
+                            lessonPanel = lessonPlace.update(frame.head, frame.seconds);
+                        if (lessonOver) {
+                            values.combatLesson = false;
+                            keepValues();
+                            game_menu::publish(values);
+                            message(3, 0, lesson.skipped() ? "Combat lesson skipped" : "Combat lesson over");
+                        }
                     }
                     // Slow motion: the left thumbstick's click, in VR play outside the calibration.
                     const bool slowAllowed =
@@ -3240,6 +3298,16 @@ DWORD WINAPI run(void*) {
                                 runtime.haptic(i, .6f); // thrown or let go
                                 feel(body_haptics::Kind::grabLetGo, static_cast<int>(i));
                             }
+                            // For the combat lesson: an enemy yanked, or let go of unpulled.
+                            constexpr auto enemyKind = static_cast<uint32_t>(game_targets::Kind::bot);
+                            constexpr auto yankedPhase = static_cast<uint32_t>(GrabPhase::Yanked);
+                            if (grabbing && held.phase == yankedPhase && grabPhases[i] != yankedPhase &&
+                                held.kind == enemyKind)
+                                ++lessonCounts.yanks;
+                            else if (wasGrabbing && !grabbing && lessonHeld[i] == enemyKind &&
+                                     grabPhases[i] == static_cast<uint32_t>(GrabPhase::Tethered))
+                                ++lessonCounts.letGo;
+                            lessonHeld[i] = grabbing ? held.kind : 0;
                             grabPhases[i] = grabbing ? held.phase : 0;
                             // The web let go of trails what it held as it dissolves.
                             trails[i] = input.focused && !grabbing && held.trailing;
@@ -3366,6 +3434,7 @@ DWORD WINAPI run(void*) {
                                 runtime.haptic(0, diving ? .7f : .35f, diving ? .08f : .05f);
                                 runtime.haptic(1, diving ? .7f : .35f, diving ? .08f : .05f);
                                 feel(body_haptics::Kind::strikeRush);
+                                lessonCounts.strikes += !diving;
                                 // BLOW SOUNDS: OFF silences the rush as well.
                                 if (values.blowSounds != 2)
                                     play(ImpactSound::Rush);
@@ -3444,6 +3513,11 @@ DWORD WINAPI run(void*) {
                                 mark.view = {strikes.knockoutPoint, 0};
                                 mark.since = frame.predictedDisplayTime;
                             }
+                            lessonCounts.blocked = strikes.blocked;
+                            lessonCounts.refused = 0;
+                            for (const auto n : strikes.refused)
+                                lessonCounts.refused += n;
+                            lessonRefusal = static_cast<Refusal>(strikes.lastRefused);
                             blowsBefore = strikes.blows;
                             strikesBefore = strikes.opened;
                             knockoutsBefore = strikes.knockouts;
@@ -3699,6 +3773,7 @@ DWORD WINAPI run(void*) {
                             const uint64_t counters = senseNow.thrown + senseNow.landed;
                             countersBefore = std::min(countersBefore, counters);
                             if (counters > countersBefore) {
+                                ++lessonCounts.counters;
                                 for (auto& m : senseMarks)
                                     if (m.attacker && m.attacker == senseNow.lastCounter && !m.brokenAt) {
                                         m.brokenAt = frame.predictedDisplayTime;
@@ -3735,6 +3810,7 @@ DWORD WINAPI run(void*) {
                                     pulseUntil[h] = std::max(pulseUntil[h], until);
                                 }
                                 ++senseDodges;
+                                ++lessonCounts.dodges;
                             }
                             webDodgesBefore = answered;
                         }
@@ -3776,6 +3852,7 @@ DWORD WINAPI run(void*) {
                             }
                         }
                         fightNear = input.focused && ((fighting && strikes.cueTarget != 0) || punch.bots != 0);
+                        lessonFight = input.focused && fighting && strikes.enemies != 0;
                         if (input.focused && ((fighting && strikes.enemies != 0) || punch.bots != 0))
                             fightAt = now.QuadPart;
                         if (websStarted && motion.active && !flatScreen) {
@@ -3968,7 +4045,7 @@ DWORD WINAPI run(void*) {
                     // COMBAT RESPONSIVE (off by default): in a fight A is the
                     // game's jump at once, no charge.
                     const bool runningJump =
-                        nativeRun.held() ||
+                        nativeRun.held() || pumpSprint.held() ||
                         (values.earlyJump == 2 && std::hypot(motion.walkRight, motion.walkForward) >= .5f);
                     const bool fightJump = values.combatResponsive &&
                                            (fightLately || moverTable == config.base + bridge::combatCamera);
@@ -4579,6 +4656,33 @@ DWORD WINAPI run(void*) {
                             nativeRun.update(runAllowed, walk.right, walk.forward);
                             if (nativeRun.held())
                                 walk.parkour = true;
+                            // PUMP TO SPRINT (off by default): running arms hold the same
+                            // RT where NATIVE RUN may, and never in a fight, whose punches
+                            // are the arms' own.
+                            {
+                                auto pumpGate = runGate;
+                                pumpGate.setting = values.pumpSprint;
+                                pumpGate.steady = true;
+                                PumpSprint::Input arms;
+                                arms.seconds = frame.seconds;
+                                arms.allowed = game_pad::nativeRunAllowed(pumpGate, walk) &&
+                                               validTrackedPose(frame.head);
+                                arms.right = walk.right;
+                                arms.forward = walk.forward;
+                                arms.look = frame.head.orientation.rotate({0, 0, -1});
+                                for (unsigned i = 0; i < 2; ++i) {
+                                    arms.tracked[i] = frame.hands[i].valid && validTrackedPose(frame.hands[i].grip);
+                                    arms.hands[i] = frame.hands[i].grip.position - frame.head.position;
+                                }
+                                if (pumpSprint.update(arms)) {
+                                    walk.parkour = true;
+                                    // The stick's way, at a full run.
+                                    if (const float tilt = std::hypot(walk.right, walk.forward); tilt > .01f) {
+                                        walk.right /= tilt;
+                                        walk.forward /= tilt;
+                                    }
+                                }
+                            }
                             // RUN LOGS (off by default): what running did, in the
                             // session's timeline (run_update::RunLog). Changes nothing.
                             if (values.runLogs) {
@@ -4661,8 +4765,10 @@ DWORD WINAPI run(void*) {
                         // A dodge while a warning stands: the answer a red mark asks for.
                         if (walk.dodge && !dodging &&
                             std::any_of(senseMarks.begin(), senseMarks.end(),
-                                        [](const SenseMark& m) { return m.live && !m.brokenAt; }))
+                                        [](const SenseMark& m) { return m.live && !m.brokenAt; })) {
                             ++senseDodges;
+                            ++lessonCounts.dodges;
+                        }
                         if (dodgeWatch > 0) {
                             dodgeWatch -= std::isfinite(frame.seconds) ? std::clamp(frame.seconds, 0.f, .1f) : .1f;
                             if (const auto time = game_time::telemetry(); time.installed && time.own < .9f) {
@@ -4768,6 +4874,17 @@ DWORD WINAPI run(void*) {
                         if (lineDashLeft > 0)
                             lineDashLeft -=
                                 std::isfinite(frame.seconds) ? std::clamp(frame.seconds, 0.f, .1f) : .1f;
+                        // The menu button is the Back the game names while it names one (its Gadget Page,
+                        // its skill tree, its map), in a scripted shot on the game screen too.
+                        const bool backNamed = (game_prompts::demand().buttons & game_pad::back) != 0;
+                        const bool menuBack = menuPress.update(mapping != game_pad::Mapping::none,
+                                                               (buttons.buttons & buttonMenu) != 0, backNamed);
+                        if (menuBack)
+                            buttons.buttons &= ~static_cast<uint32_t>(buttonMenu);
+                        if (menuPress.presses() != menuBacksBefore) {
+                            menuBacksBefore = menuPress.presses();
+                            game_prompts::note("the menu button -> the game's Back, as it names it");
+                        }
                         auto pad = game_pad::fromControllers(buttons, mapping, walk);
                         // What the controls of the names the game shows send it.
                         if (mapping == game_pad::Mapping::gameplay) {
@@ -4802,9 +4919,15 @@ DWORD WINAPI run(void*) {
                                              buttons, pad);
                         // Both thumbsticks held in pause the game in every mapping, the menu button as
                         // before: under SteamVR a Quest's menu button opens SteamVR's dashboard instead.
-                        if (pausePress.update(frame.seconds, mapping != game_pad::Mapping::none,
-                                              frame.hands[0].stickClick, frame.hands[1].stickClick))
-                            pad.buttons |= game_pad::start;
+                        // On a controller whose menu button never came, that hold is the Back the game names.
+                        const bool holding = pausePress.update(frame.seconds, mapping != game_pad::Mapping::none,
+                                                               frame.hands[0].stickClick, frame.hands[1].stickClick);
+                        if (pausePress.pauses() != pausesBefore)
+                            holdSends = menuPress.hold(backNamed);
+                        if (holding)
+                            pad.buttons |= holdSends;
+                        if (menuBack)
+                            pad.buttons |= game_pad::back;
                         if (pausePress.spent())
                             pad.buttons &=
                                 static_cast<uint16_t>(~(game_pad::leftThumb | game_pad::rightThumb));
@@ -4814,23 +4937,22 @@ DWORD WINAPI run(void*) {
                             runtime.haptic(1, .4f);
                         }
                         game_pad::submit(pad, 200);
-                        // Another controller in the game's first slot holding a button for 3 s:
-                        // said once a session, since the VR controllers cannot press it then.
-                        if (const uint16_t held = game_pad::realButtons(); !held) {
-                            realHeldSince = 0;
-                        } else if (!realHeldTold) {
-                            const uint64_t tick = GetTickCount64();
-                            if (!realHeldSince) {
-                                realHeldSince = tick;
-                            } else if (tick - realHeldSince >= 3000) {
-                                realHeldTold = true;
-                                char line[200];
+                        // Another controller in the game's first slot holding something down with
+                        // nobody using it: set aside, or the VR controllers could not press it
+                        // (game_pad::IdlePad). Said as it begins and as it ends.
+                        if (const uint32_t aside = game_pad::setAside(); aside != realAsideSeen) {
+                            char line[200];
+                            if (aside)
                                 std::snprintf(line, sizeof(line),
-                                              "Another controller in the game's first slot holds buttons 0x%04X: "
-                                              "the VR controllers cannot press those while it does",
-                                              static_cast<unsigned>(held));
-                                message(3, 0, line);
-                            }
+                                              "Another controller in the game's first slot holds buttons 0x%04X%s%s "
+                                              "and nobody uses it: set aside until it lets go",
+                                              static_cast<unsigned>(aside & 0xffff), aside & 0x10000 ? " LT" : "",
+                                              aside & 0x20000 ? " RT" : "");
+                            else
+                                std::snprintf(line, sizeof(line),
+                                              "The other controller in the game's first slot is in use again, or let go");
+                            realAsideSeen = aside;
+                            message(3, 0, line);
                         }
                         if (walk.interact && !interacting) {
                             ++interacts;
@@ -4959,6 +5081,7 @@ DWORD WINAPI run(void*) {
                         felt.health = heroHealth.fraction();
                         if (lost > 0 && immersive) {
                             ++hits;
+                            ++lessonCounts.hits;
                             const float strength = std::clamp(lost * 4, 0.f, 1.f);
                             const Vec3 to = blowFrom - (motion.headPose.position - Vec3{0, .4f, 0});
                             if (blowSeen && frame.predictedDisplayTime - blowSeen < 1'000'000'000 && length(to) > .1f) {
@@ -5595,6 +5718,26 @@ DWORD WINAPI run(void*) {
                             const Quat yaw = Quat::yaw(motion.swing.trackingYaw);
                             pose.tilt = yaw * tilt * yaw.conjugate();
                         }
+                        // SWING LEGS: read from the swing after everything above is
+                        // settled; only the legs' three numbers go out for it.
+                        if (!values.swingLegs) {
+                            legWeight.reset();
+                        } else {
+                            LegWeight::Input swung;
+                            swung.seconds = frame.seconds;
+                            swung.air = swingFresh && swingState.owned && !swingState.grounded && !motion.standing &&
+                                        !runningPose &&
+                                        swingState.wall == static_cast<uint32_t>(game_swing::Surface::none);
+                            swung.webbed = swingState.webs[0].attached || swingState.webs[1].attached;
+                            swung.velocity = swingState.velocity;
+                            swung.gravity = vr_settings::gravity(values.weight);
+                            swung.flipped = 2 * std::acos(std::clamp(std::abs(pose.tilt.w), 0.f, 1.f));
+                            const LegHang& legs = legWeight.update(swung);
+                            pose.flags |= native_body::legs;
+                            pose.legWay = legs.way;
+                            pose.legTuck = legs.tuck;
+                            pose.legShare = legs.share;
+                        }
                         native_body::submit(pose);
                     }
                     // Keep publishing tracking while the engine renders earlier
@@ -5751,6 +5894,16 @@ DWORD WINAPI run(void*) {
                             view.handTracked[i] = frame.hands[i].valid && validTrackedPose(frame.hands[i].grip);
                             view.grips[i] = motion.grips[i];
                         }
+                    }
+                    saved.lesson = lesson.view();
+                    if (saved.lesson.shown) {
+                        saved.lesson.triggerWebs = values.triggerWebs;
+                        saved.lesson.seated = values.seated;
+                        saved.lesson.combatVisuals = values.combatVisuals;
+                        saved.lesson.tech = values.uiStyle == 1;
+                        saved.lesson.flips = values.realisticFlips && values.automaticCombat;
+                        saved.lesson.panel =
+                            compose(compose(motion.headPose, inverse(frame.head)), lessonPanel);
                     }
                     history.remember(saved);
                     const auto code = SpidySetEyes(&eyes);
@@ -6162,6 +6315,12 @@ DWORD WINAPI run(void*) {
                             auto wrist = rendered.hands[1];
                             wrist.position += travel;
                             appendPadLayerSign(translucent, wrist, viewer, pixelAngle, saved->uiStyle);
+                        }
+                        // The combat lesson's panel, moved with the player to this image.
+                        if (!bare && saved->lesson.shown) {
+                            auto view = saved->lesson;
+                            view.panel.position += travel;
+                            combat_lesson::appendLesson(translucent, view, viewer, pixelAngle, saved->uiStyle);
                         }
                         // Hide combat artwork only; targeting, damage, counters and haptics still update.
                         const bool combatVisuals = values.combatVisuals && saved->combatVisuals && !bare;

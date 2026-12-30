@@ -3,6 +3,52 @@
 Every build, newest first, with what changed, why, and what was measured.
 Per-check results are in [VALIDATION.md](VALIDATION.md).
 
+**Toward 1.0 (December 30, unreleased): the first session, readable combat,
+the body's legs.** Built and tested without the game; nothing here has run in
+it or in a headset yet (VALIDATION.md has the list).
+
+- **The menu button is the game's Back while the game asks for it.** In a shot
+  the game plays on its own screen no VR control sent Back, so a prompt for the
+  Gadget Page had nothing to answer it. Asked for by a prompt, Back now goes out
+  from the menu button, in VR and on the game's screen; any other time it
+  pauses, as before (`game_pad::MenuPress`). Holding both sticks still pauses.
+- **WEB BUTTON: TRIGGER players are told their own buttons.** The tutorial
+  lines said grip where that setting has the trigger. The wordings now have a
+  second form for it (`vr_texts.tsv`), as do the prompts that ask for LT and RT.
+- **Another controller that holds a button no longer blocks yours.** A pad (or
+  a virtual one) in the game's first slot that holds a button or a trigger for
+  3 s while the VR controllers are in use is set aside until it lets go
+  (`game_pad::IdlePad`). The console says so once.
+- **The report says why the view left VR** (`view_switches`): each stay on the
+  game's screen with its cameras and reasons, what the game asked for, what you
+  pressed and what the game got.
+- **COMBAT LESSON** (VR SETUP; on for a new player's setup, off otherwise): a
+  panel under your view asks for a web strike, a yank, a dodge and a counter in
+  the next fight, one at a time, and says what went wrong with a try that did
+  nothing. The right stick's click, held for a second, skips it. Its last panel
+  says where COMBAT VISUALS, UI STYLE and FLIPS IN COMBAT are.
+- **Why a strike did not open is counted** (`strikes`: `refused`,
+  `came_to_nothing`): a missed gesture, the wrong target, a guard, the
+  cooldown, out of reach. A hand drawn back or a phone reach counts nowhere.
+- **VIEW ON WALLS** (VR SETUP, `stand_on_walls`): WALL IS FLOOR, as it was, or
+  STAY UPRIGHT, which keeps the horizon level on every wall.
+- **SWING LEGS** (VR SWINGING, experimental, off by default): in the air the
+  body's legs follow the swing's weight instead of the game's one falling pose
+  (`leg_weight.hpp`); a foot takes 0.2 s from the air to the ground, and stands
+  flat where the game crouches the hero on a perch. Only joints under the hips
+  turn for it. A hard landing cannot sink the body: it hangs from your head.
+- **PUMP TO SPRINT** (VR MOVEMENT, experimental, off by default): running arms
+  hold the game's sprint while the stick walks forward, where NATIVE RUN may
+  hold it and never in a fight (`pump_sprint.hpp`). RUN LOGS moved to VR
+  DISPLAY to keep the Movement page short.
+- **A blocked start says who blocked it.** Windows' own policy (Smart App
+  Control, a workplace's rule) and the antivirus have messages of their own,
+  and the report's `problem` tells them from a game that needs a restart or
+  administrator rights. The launcher no longer says in one place that an Epic
+  copy does not work and in another that Spidy tries it.
+- **A simulated headset for tests** (`spidy_sim_headset.dll`,
+  `tools/sim_headset.py`): a full VR session with nobody wearing anything.
+
 **First-time VR setup and comfort vignette**
 
 - **SPIDY VR SETUP** opens from the title screen after first-time profile selection. Choose a play style, web button, turning, seated mode, height, cutscenes, comfort vignette and body calibration in the game's Settings. Existing players can reopen setup from the launcher's Options > Setup.

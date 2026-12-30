@@ -70,12 +70,16 @@ PLAY
    - COMFORT VIGNETTE: the edge of your view darkens while you swing, fall
      or turn. New to VR, or does swinging make you queasy? Keep it on, or
      raise it. You start on LOW.
+   - VIEW ON WALLS: a wall you stand on becomes your floor, or STAY UPRIGHT
+     keeps the horizon level.
    - SMOOTH TURN and SNAP TURN: snap turning (smooth turn OFF) is the
      easiest on the stomach.
    - SEATED and HEIGHT, if you play sitting down or want to enter your
      height.
    - CUTSCENES: on the game screen ahead of you, or in FIRST PERSON around
      you.
+   - COMBAT LESSON: your next fight teaches a web strike, a yank, a dodge and
+     a counter, one at a time. You start with it on.
    - CALIBRATE BODY: ON RESUME asks for a T-pose as soon as you play.
    You can change all of these later: Settings > SPIDY VR SETUP at the title
    screen, or VR SETUP in the pause menu's Settings. "Show again" in the
@@ -456,7 +460,8 @@ Moving
                          balls and the reel failed with the hands at rest
                          there; builds of November 5 to 11 wanted both hands
                          within 12 cm of one point, and most tries missed it
-  Menu button .......... pause
+  Menu button .......... pause; while the game asks for its Back or View (the
+                         Gadget Page, the map), that button instead
   Hold both sticks in .. pause too, after a moment (both hands buzz). Under
                          SteamVR the Quest's menu button is SteamVR's own:
                          it opens SteamVR's dashboard, not the game's pause
@@ -529,7 +534,9 @@ Moving
     A, B, X, Y ......... the button of that letter. X is then the game's
                          X, not the gadget wheel
     LB + RB ............ X (the prompt and the marker show X for them)
-    Back or View ....... your phone's MENU
+    Back or View ....... the menu button (or your phone's MENU). It works in a
+                         scene the game plays on its screen too, where the
+                         phone cannot be drawn
     LT or LB ........... your left trigger
     RT or RB ........... your right trigger
     L3, R3 ............. a click of the left or the right stick
@@ -807,15 +814,16 @@ VR settings
   Y resets only the current VR category, and B goes back. Other categories,
   launcher-only tuning and the pause menu's VR VIEW are left as they are.
 
-  VR SETUP ....... play style, web button, comfort vignette, turning, seated
-                   play, height, cutscenes and body calibration (9 controls):
-                   the first-time setup's choices.
+  VR SETUP ....... play style, web button, comfort vignette, view on walls,
+                   turning, seated play, height, cutscenes, combat lesson and
+                   body calibration (11 controls): the first-time setup's
+                   choices.
   VR WEBS ........ anchors, aiming, web tie and web lines (15 controls).
-  VR SWINGING .... swing feel, slingshots and hand gestures (12 controls).
-  VR MOVEMENT .... running, jumps, landings, walls, combat and run logs (19 controls).
+  VR SWINGING .... swing feel, slingshots, hand gestures and swing legs (13 controls).
+  VR MOVEMENT .... running, jumps, landings, walls and combat (20 controls).
   VR FLIPS ....... flip controls, momentum, dodge tumble and reprojection (12 controls).
   VR HAPTICS .... controller/body haptics, blow sounds and music (10 controls).
-  VR DISPLAY ..... screen, HUD, style, near clip and recording (8 controls).
+  VR DISPLAY ..... screen, HUD, style, near clip, recording and run logs (9 controls).
 
   The launcher's Options sidebar uses the same seven categories. Profiles
   has save, share, import and the full reset; Diagnostics has run logs and
@@ -1057,6 +1065,19 @@ VR settings
                    in the air, on a web or on a wall, and not while a
                    grip or trigger is held: swinging and the webs are as
                    they were.
+  PUMP TO SPRINT   (experimental, off until you switch it on) walk forward
+                   with the left stick and swing your arms like a runner,
+                   one against the other: after about a second you sprint,
+                   as with NATIVE RUN, until your arms stop. Only on the
+                   ground with both hands free, never in a fight. The stick
+                   and NATIVE RUN work as before with it on.
+  SWING LEGS       (experimental, off until you switch it on) while you
+                   swing, your body's legs follow your weight: long at the
+                   bottom of the arc, trailing your speed, drawn up at the
+                   top, reaching down as you fall. Your feet settle on the
+                   ground instead of jumping to it, and stand flat where
+                   Spider-Man crouches on a perch. Only the legs you see
+                   change: your view, hands, webs and path are the same.
   AIR SLINGSHOT    (off until you switch it on) the web slingshot in the
                    air: with both webs attached and pulling (taut), hold
                    both grips, draw both arms back until the hands buzz,
@@ -1505,10 +1526,16 @@ IF SOMETHING IS WRONG
   and hold X until it is thrown. Being shot during the
   first second and a half stops the yank, as in the plain game: web both
   turrets first, or wait until they reload. The webbing lasts four seconds.
-- The view turning onto a wall makes you uneasy: it has no switch of its own
-  any more, because it is what makes a wall feel like a floor and it turns on
-  every wall, whoever holds you. Ask and the switch comes back; until then a
-  session started by hand takes `--no-stand-on-walls` and stays upright.
+- You cannot tell a web strike from a yank: switch COMBAT LESSON on (SPIDY VR
+  > VR SETUP in the pause menu, or Options > Combat in the launcher). A panel
+  under your view asks for each in your next fight and says what went wrong
+  with a try that did nothing. To fly to an enemy, punch at the one with the
+  ring. To bring an enemy to you, web them and pull back sharply. Hold the
+  right stick's click for a second to skip it; it goes off by itself when done.
+- The view turning onto a wall makes you uneasy: set VIEW ON WALLS to STAY
+  UPRIGHT (SPIDY VR > VR SETUP in the pause menu, or Options > Comfort in the
+  launcher). The horizon then stays level on every wall, with the wall beside
+  you instead of under your feet. Your flips are other settings (VR FLIPS).
 - A vent or a door on a wall does nothing: point a hand at it and press Y.
   No ring round it means the game does not offer it from where you stand -
   come closer; a faint ring means you nearly are. A ring and still nothing:

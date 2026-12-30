@@ -435,6 +435,8 @@ void solveHero(float* out, uintptr_t job, uintptr_t instance) {
             t.kneel = standing && (wanted.flags & native_body::kneel);
             t.kick = native_body::kickCommand(wanted) && finite(wanted.kick);
             t.kickAt = t.kick ? toModel.rotate(wanted.kick) : Vec3{};
+            if (native_body::legsCommand(wanted))
+                t.legs = {true, toModel.rotate(wanted.legWay), wanted.legTuck, wanted.legShare};
             t.surfaceHands = wanted.version >= 10 && (wanted.flags & native_body::ventHands);
             if (t.surfaceHands) {
                 t.surfaceNormal = toModel.rotate(wanted.crawlNormal);

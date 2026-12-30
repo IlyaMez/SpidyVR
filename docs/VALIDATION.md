@@ -1,5 +1,39 @@
 # Validation — 2026-10-27
 
+## December 30: toward 1.0 (local, unreleased)
+
+The game was not installed on this PC, so **nothing below ran in the game or in a
+headset**. What ran:
+
+| Check | Result |
+|---|---|
+| Core, guards, launcher, realistic flips | 4 of 4 suites, 861/861 core tests |
+| Python protocol suites | all seven OK |
+| SWING LEGS on against off | one swing from 55 degrees on a 20 m web, let go on the way up, the fall and the landing, two rigs, 90 solves a second: every joint not under a hip bit for bit the same, and the solve's grounded flag, head and hand errors, yaw and weight equal. Feet never under the ground, knees never backward, no foot more than 5.5 cm from one frame to the next against its hip |
+| SWING LEGS, the poses | drawn as stick figures from the solver: trailing on the way down, long at the bottom (1.8 times the weight), forward on the way up, drawn up at the top, settled 0.2 s after touching down |
+| PUMP TO SPRINT | starts in 0.3 to 1.7 s at 1.2 to 2.4 strokes a second and holds without a gap; arms together, the small swings of a walk, slow arms, one waving hand and a one-two of jabs never start it; every part of the gate ends it at once |
+| COMBAT LESSON | its steps, hints, skip and end in core tests; its panel in both styles drawn by `tools/preview-marks.ps1` and looked at |
+| The simulated headset | `spidy_headset_probe`, `spidy_xr_swapchain_probe` and `spidy_xr_lab` ran on it: 90 frames a second, both eyes' pictures |
+
+To run in the game, on a fresh save, with each WEB BUTTON and with and without a
+second pad connected:
+
+1. The opening: does the first swing stay in VR, does the shown action advance
+   it, does control come back after a retry (`view_switches`).
+2. The Gadget Page from the scripted phone shot: one press of the menu button
+   opens it; B comes back with no web shot and no dodge; the map, the skill tree
+   and the camera after it. Pausing still works once the prompt has gone.
+3. Statue photography (GitHub #88), the rescue prompts (#13), Fisk's turrets and
+   vents, Shocker, a chase, MJ and Miles, the robbery interior, a death, a reload,
+   first-person and screen cutscenes.
+4. COMBAT LESSON in a real fight, and the counts of `came_to_nothing` in a crowd,
+   against a guard, a ranged attack and a boss, and in the air, with WEB TIE and
+   Enemy types off and on.
+
+To judge in a headset: the lesson panel's place and size, STAY UPRIGHT on a wall
+run, SWING LEGS off and on over the same swing (drop it if the view seems to
+move), PUMP TO SPRINT on foot and beside a fight, a perch and a hard landing.
+
 ## November 22: the game's tutorials in VR wording (local, unreleased)
 
 What the user asked: "can we find a list of [the in-game tutorials] and modify

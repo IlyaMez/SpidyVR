@@ -323,6 +323,7 @@ uint32_t promptWords[prompt_buttons::LiveDemands::kinds]{};
 // given, and which of the table's entries the game has had this session
 // (each counts once in Live::rewritten and gets one line in the timeline).
 std::atomic<bool> vrWording{};
+std::atomic<bool> vrTriggerWebs{}, vrPlay{};
 // SpidyVrTextsCheck's own lookups, which count as nothing given.
 std::atomic<bool> checking{};
 constexpr size_t givenRoom = 1024;
@@ -670,7 +671,9 @@ const char* game_prompts::observeText(const char* text) {
     return copy ? copy->text.c_str() : text;
 }
 
-void game_prompts::setVrTexts(bool on) {
+void game_prompts::setVrTexts(bool on, bool triggerWebs, bool play) {
+    vrTriggerWebs.store(triggerWebs, std::memory_order_relaxed);
+    vrPlay.store(play, std::memory_order_relaxed);
     vrWording.store(on, std::memory_order_relaxed);
 }
 
@@ -700,7 +703,9 @@ const char* game_prompts::tableText(uint32_t hash, const char* text) {
             ReleaseSRWLockExclusive(&callLock);
         }
     }
-    return e->vr.data();
+    return vr_texts::wording(*e, {vrTriggerWebs.load(std::memory_order_relaxed),
+                                  vrPlay.load(std::memory_order_relaxed)})
+        .data();
 }
 
 bool game_prompts::rewriteCall(uintptr_t imageBase, const char* name, const void* args, uint32_t count,

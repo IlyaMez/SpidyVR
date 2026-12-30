@@ -801,6 +801,19 @@ inline std::string unsupportedGame(std::string_view version, std::string_view ex
                   "library with Change...";
 }
 
+// The Epic Games Store's copy of the game (GitHub issues #84 and #89: "add epic support"): what Spidy does
+// with it, in the same words wherever the launcher names it. `have` empty: Epic has it, its folder unknown.
+inline std::string epicCopy(std::string_view have, std::string_view want) {
+    const std::string made = "Spidy is made for and tested with the Steam version";
+    if (have.empty())
+        return "The Epic Games Store has it installed, but not where. " + made +
+               "; an Epic copy of the same version can be tried. Show Spidy where Spider-Man.exe is.";
+    const std::string copy = "An Epic Games Store copy, version " + std::string(have) + ". " + made;
+    if (have == want)
+        return copy + ". You can try this one: if VR stops with a code, it needs the Steam version.";
+    return copy + ", " + std::string(want) + ", and does not run on this one.";
+}
+
 // A text with each Windows profile folder in it (C:\Users\<name>, with either slash, single or doubled as
 // Python prints them) written as ~, so that a path can be posted without the Windows user name. Names have
 // spaces: the name ends at the next slash, or at a character no file name has.

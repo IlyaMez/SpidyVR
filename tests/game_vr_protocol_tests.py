@@ -1,4 +1,5 @@
 """Reject torn or incompatible telemetry before it drives integration decisions."""
+import json
 import math
 import pathlib
 import re
@@ -27,7 +28,7 @@ from run_game_vr import (snapshot as xr_snapshot, accepted as accepted_xr, timin
                          slow_motion_snapshot, hud_snapshot, GAME_HOOKS, controllers_line, eye_aim_line,
                          ray_traced_view, RAY_TRACING_OFF, ASPECT_RATIO_AUTO, other_mods, real_vr_refusal,
                          other_mods_warning, REFLEX_OFF, device_removed, device_lost_advice, game_adapters,
-                         demand_name, reachable_in_play, prompts_line, prompt_snapshot,
+                         demand_name, reachable_in_play, prompts_line, prompt_snapshot, ViewSwitches,
                          controller_buttons, sense_snapshot, attack_flags, haptics_snapshot, stage_haptics,
                          HAPTIC_KINDS, HAPTICS_BYTES, game_frozen, freeze_line, FREEZE_SECONDS)
 import game_freeze
@@ -733,8 +734,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertIsNone(punch_snapshot(Reader(*([torn, struct.pack('<q', 5)]*8)), 0))
 
     def test_strike_feedback_decodes_the_strikes_the_blows_and_the_latest_of_each(self):
-        raw = bytearray(328)
-        struct.pack_into('<4Iq', raw, 0, 0x53535452, 3, 328, 2, 8)
+        raw = bytearray(424)
+        struct.pack_into('<4Iq', raw, 0, 0x53535452, 4, 424, 2, 8)
         # Opened, landed, missed, held; blows and their kinds; thugs' flights given and refused.
         struct.pack_into('<4Q', raw, 24, 7, 5, 2, 1)
         struct.pack_into('<8Q', raw, 56, 19, 3, 2, 4, 1, 3, 9, 1)
@@ -776,6 +777,15 @@ class ProtocolTests(unittest.TestCase):
                          ('0x1c517822940', 4, [12, 3.25, -42]))
         self.assertEqual((result['cue']['locked'], result['swung'], result['strike_called'], result['passed_over']),
                          (True, 3, 2, 5))
+        # Why the swings that opened nothing did, and the blows a guard stopped.
+        self.assertEqual((result['refused'], result['blocked'], result['last_refused']), ({}, 0, 'none'))
+        struct.pack_into('<10QQI', raw, 328, 0, 6, 2, 3, 1, 4, 5, 7, 1, 8, 9, 9)
+        result = strike_snapshot(Reader(raw, struct.pack('<q', 8)), 0)
+        self.assertEqual(result['refused'], dict(too_slow=6, across=2, web_hand=3, cooldown=1, nobody_marked=4,
+                                                 off_target=5, out_of_range=7, no_line_of_sight=1, other_enemy=8))
+        self.assertEqual((result['blocked'], result['last_refused']), (9, 'other_enemy'))
+        self.assertEqual(result['came_to_nothing'], dict(missed_gesture=13, wrong_target=12, cooldown=4,
+                                                         out_of_reach=8, guard=9))
         torn = bytearray(raw)
         struct.pack_into('<q', torn, 16, 9)
         self.assertIsNone(strike_snapshot(Reader(*([torn, struct.pack('<q', 9)]*8)), 0))
@@ -1664,6 +1674,13 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn('antivirus', plain)
         # Windows' own words when the file does not load here either.
         self.assertIn('(error 225).', load_refusal('spidy_bridge.dll', held, 225, system, versions.get))
+        # Who said no, in words of its own: Windows' policy, or the antivirus. Neither talks of the runtime.
+        policy = load_refusal('spidy_bridge.dll', held, 4551, system, versions.get)
+        self.assertIn('Smart App Control', policy)
+        self.assertNotIn('antivirus', policy)
+        virus = load_refusal('spidy_bridge.dll', held, 225, system, versions.get)
+        self.assertIn('quarantine', virus)
+        self.assertNotIn('Smart App Control', virus)
         # An older runtime another program brought into the game: Spidy's module gets that one.
         held[2] = dict(name='MSVCP140.dll', path=r'C:\Mods\msvcp140.dll')
         named = load_refusal('spidy_bridge.dll', held, 0, system, versions.get)
@@ -1675,6 +1692,24 @@ class ProtocolTests(unittest.TestCase):
         old = load_refusal('spidy_bridge.dll', held, 0, system, versions.get)
         self.assertIn('14.38.33135.0', old)
         self.assertNotIn('another mod', old)
+
+    def test_a_start_blocked_by_windows_is_told_apart_from_the_rest(self):
+        from bridge_game import Blocked, OtherBuild, start_problem
+        from vr_launcher import NeedsAdministrator
+        blocked = OSError(22, 'blocked', None, 4551)
+        self.assertEqual(start_problem(blocked), 'windows_policy')
+        self.assertEqual(start_problem(OSError(22, 'virus', None, 225)), 'antivirus')
+        self.assertEqual(start_problem(Blocked('no', 'antivirus')), 'antivirus')
+        self.assertEqual(start_problem(NeedsAdministrator('no')), 'administrator')
+        self.assertEqual(start_problem(OtherBuild('another build')), 'game_restart')
+        self.assertIsNone(start_problem(RuntimeError('Find headset XrResult=-35')))
+        self.assertIsNone(start_problem(FileNotFoundError(2, 'gone')))
+        import run_game_vr
+        with tempfile.TemporaryDirectory() as folder:
+            startup = run_game_vr.Startup(pathlib.Path(folder)/'r.json')
+            startup.ended(Blocked('Windows said no', 'windows_policy'))
+            said = json.loads((pathlib.Path(folder)/'r.json').read_text())
+        self.assertEqual((said['problem'], said['vr_started']), ('windows_policy', False))
 
     def test_the_console_goes_to_a_log_beside_the_report(self):
         import io
@@ -1715,7 +1750,7 @@ class ProtocolTests(unittest.TestCase):
                                      (appearance_snapshot,0x53415044,360),(eye_snapshot,0x53455353,112),
                                      (grab_snapshot,0x53475244,368),(body_snapshot,0x53424453,144),
                                      (punch_snapshot,0x53505544,168),(shooter_snapshot,0x53484f44,296),
-                                     (strike_snapshot,0x53535452,328),(focus_snapshot,0x53464344,56),
+                                     (strike_snapshot,0x53535452,424),(focus_snapshot,0x53464344,56),
                                      (sound_snapshot,0x53534e44,72),(dodge_snapshot,0x53444744,128),
                                      (hud_capture_snapshot,0x53484350,184)):
             raw = bytearray(size)
@@ -2105,10 +2140,51 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(demand_name(1 << 23), 'right stick left')
         self.assertFalse(reachable_in_play(1 << 23))
         # The suit power's L3 + R3 goes out together (both triggers at the chest), and the game's Back is the
-        # phone's MENU since October 23 (a tap of X before).
+        # menu button while the game names it (the phone's MENU at any time).
         self.assertTrue(reachable_in_play(0x40 | 0x80))
         self.assertTrue(reachable_in_play(0x20))
-        self.assertIn("The game is asking for Back - in VR: the phone's MENU.", prompts_line(0x20))
+        self.assertIn('The game is asking for Back - in VR: the menu button.', prompts_line(0x20))
+        # WEB BUTTON: TRIGGER: the triggers shoot the webs, the grips answer for the named ones.
+        self.assertIn('in VR: the right grip', prompts_line(1 << 17, trigger_webs=True))
+        self.assertIn('in VR: the right trigger', prompts_line(1 << 17))
+
+    def test_view_switches_say_why_play_left_the_headset_and_what_was_asked(self):
+        """The Gadget Page's shot: the view goes to the game's screen, the game asks for Back, the player presses the
+        menu button and the game gets Start; then with Back sent it comes back."""
+        def sample(t, shown='immersive', gate=(), camera='follow', demand=0, vr=(), pad='0x0'):
+            return dict(seconds=t, presentation=shown, gate=list(gate), camera_mover=camera, prompt_demand=demand,
+                        vr_buttons=list(vr), pad_buttons=pad)
+        views = ViewSwitches()
+        for i in range(20):
+            self.assertIsNone(views.take(sample(i/20)))
+        shot = dict(shown='game_screen', gate=['other_camera'], camera='relative_animation')
+        said = []
+        for i in range(20, 320):
+            t = i/20
+            said.append(views.take(sample(t, **shot, demand=0x20 if t >= 2 else 0, vr=['menu'] if t > 5 else (),
+                                          pad='0x10' if t > 5 else '0x0')))
+        lines = [line for line in said if line]
+        self.assertEqual(len(lines), 1)
+        self.assertIn('asked for Back for 10 s without getting it (pressed: menu)', lines[0])
+        self.assertIn('In VR: the menu button.', lines[0])
+        views.take(sample(16, **shot, demand=0x20, vr=['menu'], pad='0x20'))
+        views.take(sample(16.05))
+        report = views.report()
+        self.assertEqual(report['leaves'], 1)
+        self.assertEqual(report['stays'], [dict(
+            at=1.0, view='screen', until=16.05, back=True, why=['other_camera'], cameras=['relative_animation'],
+            asked=['Back'], pressed=['menu'], sent=['Start', 'Back'])])
+        self.assertAlmostEqual(report['seconds']['screen'], 15.05, places=1)
+        self.assertAlmostEqual(report['seconds']['vr'], 1.0, places=1)
+        # A session's first view is no leaving of play, and an open stay has no end yet.
+        first = ViewSwitches()
+        first.take(sample(0, shown='game_screen', gate=['no_player']))
+        first.take(sample(5))
+        first.take(sample(6, shown='flat'))
+        report = first.report()
+        self.assertEqual((report['leaves'], report['stays'][0]['view'], report['stays'][0]['until']),
+                         (1, 'chosen_screen', None))
+        self.assertEqual(json.loads(json.dumps(report)), report)
 
     def test_session_diagnostics_reach_the_console_and_their_file(self):
         """SpidyDiagData (diag_log.hpp): every new line goes to the console and reports/<session>-diag.log,

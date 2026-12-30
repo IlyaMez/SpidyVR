@@ -190,7 +190,9 @@ const char* observeText(const char* text);
 // game is played on its screen as it is (SWITCH TO GAME SCREEN). Unlike
 // setRewriting this holds on the game screen of a VR session too: its hint
 // cards, loading tips and Moves List show there and teach VR play.
-void setVrTexts(bool);
+// `triggerWebs`: WEB BUTTON: TRIGGER; `play`: the controllers play VR (not the
+// game screen): vr_texts::Setting, for the wordings that name the buttons.
+void setVrTexts(bool, bool triggerWebs = false, bool play = false);
 // One of the game's texts as its table gives it (game_menu's hook on the
 // lookup under both of the game's own, 0x1748d90: `hash` and the text found
 // for it, or null). Returns the text to use: the VR wording where there is one

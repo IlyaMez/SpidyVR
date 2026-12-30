@@ -26,7 +26,7 @@ WebStrike::WebStrike(WebStrikeConfig c) : config_(c) {
     if (bad(c.minSpeed) || c.minSpeed == 0 || !std::isfinite(c.outward) || !std::isfinite(c.aim) || c.aim > 1 ||
         !std::isfinite(c.heldAim) || c.heldAim > c.aim || bad(c.neck) || bad(c.minDistance) || bad(c.maxDistance) ||
         c.maxDistance <= c.minDistance || bad(c.chest) || bad(c.freeSeconds) || bad(c.rearmSpeed) ||
-        c.rearmSpeed >= c.minSpeed || bad(c.standOff) || bad(c.middle) || bad(c.speed) || c.speed == 0 ||
+        c.rearmSpeed >= c.minSpeed || !(c.weakSpeed > c.rearmSpeed && c.weakSpeed <= c.minSpeed) || bad(c.standOff) || bad(c.middle) || bad(c.speed) || c.speed == 0 ||
         bad(c.minSeconds) || bad(c.arrive) || c.arrive == 0 || bad(c.grace) || bad(c.reach) || bad(c.hang) ||
         bad(c.maxHang) || bad(c.minStrength) || c.minStrength > 1 || bad(c.pause) || bad(c.sustain) ||
         bad(c.pressSeconds) || bad(c.stall) || c.stall == 0 || bad(c.liftOff) || bad(c.maxWait) ||
@@ -84,8 +84,10 @@ void WebStrike::wait(float seconds) {
         cancel();
 }
 void WebStrike::spent(int hand) {
-    if (hand >= 0 && hand < 2)
+    if (hand >= 0 && hand < 2) {
         armed_[static_cast<size_t>(hand)] = false;
+        answered_[static_cast<size_t>(hand)] = true;
+    }
 }
 void WebStrike::hangOn(bool grounded, float seconds) {
     if (grounded || phase_ == Phase::Flying || hung_ >= config_.maxHang)
@@ -134,10 +136,13 @@ std::optional<WebStrike::Opening> WebStrike::open(float seconds, const std::arra
         auto& sincePress = sincePress_[static_cast<size_t>(i)];
         auto& pressed = pressed_[static_cast<size_t>(i)];
         auto& passed = passed_[static_cast<size_t>(i)];
+        auto& came = came_[static_cast<size_t>(i)];
+        auto& answered = answered_[static_cast<size_t>(i)];
         if (!f.tracked || !finite(f.position) || !finite(f.velocity)) {
             freeFor = thrownFor = 0;
             armed = true;
-            passed = false;
+            passed = answered = false;
+            came = Refusal::none;
             continue;
         }
         freeFor = f.free ? freeFor + dt : 0.f;
@@ -149,6 +154,13 @@ std::optional<WebStrike::Opening> WebStrike::open(float seconds, const std::arra
         if (speed < config_.rearmSpeed) {
             armed = true;
             passed = false;
+            // The swing is over: what kept it from a strike.
+            if (came != Refusal::none && !answered) {
+                ++refused_[static_cast<size_t>(came)];
+                lastRefused_ = came;
+            }
+            came = Refusal::none;
+            answered = false;
         }
         const Vec3 way = speed > 0 ? f.velocity / speed : Vec3{};
         // Thrown out from the player; or, with an enemy marked, swung the way
@@ -160,19 +172,42 @@ std::optional<WebStrike::Opening> WebStrike::open(float seconds, const std::arra
             wished && (vertical || (length(calledWay) > .5f && dot(way, calledWay) >= config_.calledAim));
         const bool thrown = finiteBody && speed >= config_.minSpeed && (outward || swung);
         thrownFor = thrown ? thrownFor + dt : 0.f;
-        if (!thrown || thrownFor < config_.sustain || phase_ == Phase::Flying || sinceEnd_ < config_.pause || !armed)
-            continue;
+        const auto reached = [&](Refusal r) { came = std::max(came, r); };
         const bool held = f.holds != 0;
-        if (!held && (freeFor < config_.freeSeconds || sincePress < config_.pressSeconds))
+        const bool meant = finiteBody && (wished || held) && speed >= config_.weakSpeed;
+        if (!thrown || thrownFor < config_.sustain) {
+            // Drawn back (a fist cocked, a yank) it is no try at him.
+            if (meant && !swung)
+                for (const auto& t : targets)
+                    if (t.id == (held ? f.holds : wish.target)) {
+                        const float pointing = dot(way, normalized(t.middle() - f.position));
+                        if (outward && pointing >= config_.markedAim)
+                            reached(Refusal::weak);
+                        else if (!outward && speed >= config_.minSpeed && pointing >= config_.calledToward)
+                            reached(Refusal::across);
+                    }
             continue;
+        }
+        const bool fight = !targets.empty() || wish.fight;
+        if (phase_ == Phase::Flying || sinceEnd_ < config_.pause || !armed) {
+            if (fight)
+                reached(Refusal::cooldown);
+            continue;
+        }
+        if (!held && (freeFor < config_.freeSeconds || sincePress < config_.pressSeconds)) {
+            if (fight)
+                reached(Refusal::webHand);
+            continue;
+        }
+        if (targets.empty() && wish.fight)
+            reached(Refusal::unmarked);
         bool found{}, other{};
         for (const auto& t : targets) {
             if (held && t.id != f.holds)
                 continue;
             const Vec3 middle = t.middle();
             const float distance = length(middle - chest);
-            if (!(distance >= config_.minDistance && distance <= config_.maxDistance))
-                continue;
+            const bool near = distance >= config_.minDistance && distance <= config_.maxDistance;
             const float pointing = dot(way, normalized(middle - f.position));
             // The marked enemy takes a fist thrown his way, or one swung the
             // called way that does not go away from him; anyone else, like
@@ -182,7 +217,11 @@ std::optional<WebStrike::Opening> WebStrike::open(float seconds, const std::arra
             const bool aimed = held  ? pointing >= config_.heldAim
                                : his ? called || (outward && pointing >= config_.markedAim)
                                      : outward && pointing >= config_.aim;
-            if (!aimed || !inSight(world, head, middle))
+            // The one he had in mind: the marked enemy, or his web's; with
+            // nobody marked, any of them. A hand drawn back meant nobody.
+            if ((his || held || !wished) && pointing >= config_.calledToward)
+                reached(!aimed ? Refusal::aside : !near ? Refusal::range : Refusal::sight);
+            if (!aimed || !near || !inSight(world, head, middle))
                 continue;
             // With an enemy marked the strike is his alone.
             if (!held && wished && !his) {
@@ -197,9 +236,10 @@ std::optional<WebStrike::Opening> WebStrike::open(float seconds, const std::arra
                 continue;
             best = Pick{i, &t, score, distance, speed, held, called, way};
         }
-        if (other && !found && !passed) {
+        if (other && !found) {
+            reached(Refusal::other);
+            passedOver_ += !passed;
             passed = true;
-            ++passedOver_;
         }
     }
     if (!best)
@@ -208,6 +248,7 @@ std::optional<WebStrike::Opening> WebStrike::open(float seconds, const std::arra
     hand_ = best->hand;
     target_ = best->target->id;
     armed_[static_cast<size_t>(hand_)] = false;
+    answered_[static_cast<size_t>(hand_)] = true;
     direction_ = best->way;
     fistSpeed_ = best->speed;
     elapsed_ = sinceStep_ = waited_ = 0;

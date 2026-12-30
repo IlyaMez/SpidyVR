@@ -25,6 +25,9 @@
 #include "spidy/monitor_rate.hpp"
 #include "spidy/eye_snapshot.hpp"
 #include "spidy/vr_settings.hpp"
+#include "spidy/combat_lesson.hpp"
+#include "spidy/leg_weight.hpp"
+#include "spidy/pump_sprint.hpp"
 #include "spidy/comfort_vignette.hpp"
 #include "spidy/menu_presses.hpp"
 #include "spidy/recording_fov.hpp"
@@ -12298,6 +12301,13 @@ int main() {
             const Pose hand{{.2f, 1.2f, -.4f}, {}};
             s ? appendPadLayerSign(v, hand, viewer, pixel, *s) : appendPadLayerSign(v, hand, viewer, pixel);
         });
+        three("the combat lesson's panel", [&](std::vector<Vertex>& v, const UiStyle* s) {
+            combat_lesson::View view;
+            view.shown = true;
+            view.panel = combat_lesson::Place{}.update({viewer, {}}, 0);
+            s ? combat_lesson::appendLesson(v, view, viewer, pixel, *s)
+              : combat_lesson::appendLesson(v, view, viewer, pixel);
+        });
         // The sign over the back of the wrist, in either style; nothing for a hand that is no number.
         for (const auto style : {UiStyle::comic, UiStyle::tech}) {
             const Pose hand{{.2f, 1.2f, -.4f}, {}};
@@ -12940,6 +12950,83 @@ int main() {
         check(!run(away,.2f,false,true,true) && !run(away,1.f,true,true,true),"a chord held into play paused");
         run(away,dt,true,false,false);
         check(run(away,game_pad::pauseHoldSeconds+.1f,true,true,true),"after letting go, a hold was no Start");
+    });
+    test("the menu button is the game's Back while the game names it, its Start again with nothing named", [] {
+        using namespace game_pad;
+        MenuPress m;
+        // Nothing named: the pause it always was.
+        check(!m.update(true,true,false) && m.presses()==0,"the menu button was Back with nothing named");
+        check(!m.update(true,true,true),"a press that began as the pause became Back under the thumb");
+        check(!m.update(true,false,true),"Back with the button up");
+        // Named: Back at once, and for the whole press, the prompt gone or not.
+        check(m.update(true,true,true) && m.presses()==1,"the menu button is not the Back the game names");
+        check(m.update(true,true,false) && m.presses()==1,"Back stopped with the prompt under the thumb");
+        check(!m.update(true,false,false),"Back outlived the press");
+        // The controllers driving nothing (the headset's own menu open): none, and none of what is held through.
+        check(!m.update(false,true,true) && !m.update(true,true,true),"a press held into play was Back");
+        // The hold of both sticks stays the pause where the controller has a menu button, and is the Back the game
+        // names where none ever came.
+        check(m.hold(true)==start && m.hold(false)==start,"the sticks' hold is no pause beside a menu button");
+        MenuPress none;
+        none.update(true,false,true);
+        check(none.hold(true)==back && none.hold(false)==start,"a controller with no menu button cannot send Back");
+        // Every text whose button is Back names what sends it.
+        int named=0;
+        for(const auto& e:vr_texts::all())
+            if(prompt_buttons::forText(e.english).buttons&prompt_buttons::padBack){
+                ++named;
+                check(e.vr.find("enu button")!=std::string_view::npos||e.tag=="CTNS_DLC_UNLOCKED_CAMPAIGN_BODY",
+                      "a text for the game's Back does not name the menu button");
+            }
+        check(named>=7,"the texts that name the game's Back were not found");
+        check(prompt_buttons::reachableInPlay({prompt_buttons::padBack}),"Back is not reachable in play");
+    });
+    test("a real controller holding something down with nobody using it is set aside, one in use is not", [] {
+        using namespace game_pad;
+        const auto run=[](IdlePad& p,uint64_t& now,uint64_t ms,const State& real,bool vr){
+            State out;
+            for(const uint64_t end=now+ms;now<end;now+=16)out=p.update(now,real,vr);
+            return out;
+        };
+        State rb;rb.buttons=rightShoulder;rb.thumbLX=900;
+        // RB held and nothing else, the VR controllers in use: its own for stuckMs, then the VR controllers'.
+        {
+            IdlePad p;uint64_t now=100000;
+            check(run(p,now,IdlePad::stuckMs-200,rb,true)==rb && !p.aside(),"a button was taken at once");
+            const auto out=run(p,now,400,rb,true);
+            check(out.buttons==0 && out.thumbLX==900,"a held button stayed in the VR controllers' way");
+            check(p.aside()==rightShoulder && p.times()==1,"what is set aside, or its count");
+            // Let go and pressed again: its owner has it back at once.
+            State rest=rb;rest.buttons=0;
+            check(run(p,now,50,rest,true).buttons==0 && !p.aside(),"set aside after it was let go");
+            check(run(p,now,50,rb,true).buttons==rightShoulder,"a new press was kept from the game");
+        }
+        // In use: the wheel held open on it, the stick moving through its circle.
+        {
+            IdlePad p;uint64_t now=1;State wheel=rb;
+            for(int i=0;i<600;++i,now+=16){
+                wheel.thumbRX=static_cast<int16_t>(20000*std::sin(i*.05f));
+                wheel.thumbRY=static_cast<int16_t>(20000*std::cos(i*.05f));
+                check(p.update(now,wheel,true)==wheel,"a controller in use lost its button");
+            }
+        }
+        // Played with it alone, the VR controllers at rest: never.
+        {
+            IdlePad p;uint64_t now=1;
+            check(run(p,now,20000,rb,false)==rb,"a held button was taken with no VR controller in use");
+        }
+        // A trigger, and a stick's own unrest; one of two held buttons let go leaves the other aside.
+        {
+            IdlePad p;uint64_t now=1;State held;held.buttons=a|leftShoulder;held.rightTrigger=255;
+            State out;
+            for(int i=0;i<400;++i,now+=16){held.thumbRX=static_cast<int16_t>(i%2?800:-900);out=p.update(now,held,true);}
+            check(out.buttons==0 && out.rightTrigger==0,"a held trigger was not set aside");
+            check(p.aside()==(uint32_t{a|leftShoulder}|1u<<17),"the set aside bits");
+            held.buttons=leftShoulder;
+            check(run(p,now,50,held,true).buttons==0,"letting one go gave the other back");
+            held.buttons=leftShoulder|b;
+            check(run(p,now,50,held,true).buttons==(leftShoulder|b),"a press did not give the controller back");
+        }
     });
     test("a button the game names is sent by the VR control of its name, for as long as that is held", [] {
         using namespace game_pad;
@@ -16164,7 +16251,7 @@ int main() {
             command.flags = crawl | crawlPlanted | crawlHandSync | crawlHandFlags(hands);
             check(validCrawl(command), "confirmed wall hands invalidated the current crawl packet");
             check(crawlHandMask(command.flags) == hands, "left/right attachment flags changed sides");
-            check(sizeof(command) == 304 && commandFormat(9, commandBytesV10) && commandFormat(16, sizeof(command)),
+            check(sizeof(command) == 328 && commandFormat(9, commandBytesV10) && commandFormat(17, sizeof(command)),
                   "wall flags changed the ABI");
         }
         command.flags &= ~crawlHandSync;
@@ -19087,7 +19174,7 @@ int main() {
             command.flags = crawl | crawlPlanted | crawlHandSync | crawlHandFlags(hands);
             check(validCrawl(command), "confirmed wall hands invalidated the current crawl packet");
             check(crawlHandMask(command.flags) == hands, "left/right attachment flags changed sides");
-            check(sizeof(command) == 304 && commandFormat(9, 272), "wall flags changed the ABI");
+            check(sizeof(command) == 328 && commandFormat(9, 272), "wall flags changed the ABI");
         }
         command.flags &= ~crawlHandSync;
         check(!validCrawl(command), "support flags accepted outside hand-synced crawling");
@@ -21501,7 +21588,7 @@ int main() {
         using namespace native_body;
         Command c; c.flags = bodyOn | wallRun | airborne;
         c.crawlNormal = {0, 0, 1}; c.crawlAhead = {0, 1, 0}; c.crawlMotion = 6;
-        check(c.version == 16 && commandFormat(14, 272) && commandFormat(15, 288),
+        check(c.version == 17 && commandFormat(14, 272) && commandFormat(15, 288),
               "new run-angle format rejected");
         for (float angle : {0.f, .85f, 1.3962634f}) {
             c.crawlDistance = angle; check(validCrawl(c), "angle rejected");
@@ -21639,14 +21726,14 @@ int main() {
         c.crawlNormal = {0, 0, 1}; c.crawlAhead = {1, 0, 0}; c.crawlMotion = 8;
         check(validCrawl(c) && wallRunCommand(c) && !kickCommand(c), "legacy run became a dive kick");
         near(length(runTuning(c) - c.kick), 0);
-        c.version = 16; c.bytes = sizeof(c); c.flags |= wallRun;
+        c.version = 17; c.bytes = sizeof(c); c.flags |= wallRun;
         check(!validCrawl(c), "one packet enabled both dive and wall running");
     });
     test("body v15 appends validated momentum tuning and preserves 272-byte legacy packets", [] {
         using namespace native_body;
         Command c; c.flags = bodyOn | wallRun | airborne;
         c.crawlNormal = {0, 0, 1}; c.crawlAhead = {1, 0, 0}; c.crawlMotion = 8;
-        check(c.version == 16 && commandFormat(15, 288) && commandFormat(14, 272) &&
+        check(c.version == 17 && commandFormat(15, 288) && commandFormat(14, 272) &&
               !commandFormat(15, 272) && !commandFormat(14, 288) && validCrawl(c), "body formats changed");
         c.runBank = 3; check(!validCrawl(c), "bad bank accepted"); c.runBank = .85f;
         c.runLean = 2; check(!validCrawl(c), "bad lean accepted"); c.runLean = .5f;
@@ -22165,6 +22252,335 @@ int main() {
             check(dot(normalized(b.at(air,leg.foot)-b.at(air,leg.upper)),normalized(t.kickAt-b.at(air,leg.upper)))<.97f,
                   "the game's air pose already kicked");
         }
+    });
+    // PUMP TO SPRINT (December 30): what each hand does, and what comes of it.
+    struct PumpRun {
+        PumpSprint pump;
+        PumpSprint::Input in;
+        float t{};
+        unsigned heldFrames{};
+        float firstHeld = -1;
+        PumpRun() {
+            in.seconds = 1.f / 90;
+            in.allowed = in.tracked[0] = in.tracked[1] = true;
+            in.forward = 1;
+        }
+        // Arms at `rate` strokes back and forth a second, `reach` metres each way, `apart` radians between the
+        // hands (half a turn: running arms).
+        void arms(float seconds, float rate, float reach, float apart, float noise = 0) {
+            for (float end = t + seconds; t < end; t += in.seconds) {
+                for (int i = 0; i < 2; ++i) {
+                    const float s = std::sin(6.2831853f * rate * t + (i ? apart : 0)) * reach / 2 +
+                                    noise * std::sin(t * 97 + i);
+                    in.hands[i] = Vec3{i ? .2f : -.2f, -.35f, -.25f} + Vec3{0, .7f, -.7f} * s;
+                }
+                step();
+            }
+        }
+        void step() {
+            const bool held = pump.update(in);
+            heldFrames += held;
+            if (held && firstHeld < 0)
+                firstHeld = t;
+        }
+    };
+    test("PUMP TO SPRINT: running arms start it in about a second and hold it until they stop", [] {
+        for (const float rate : {1.2f, 1.6f, 2.4f}) {
+            for (const float noise : {0.f, .006f}) {
+                PumpRun run;
+                run.arms(3, rate, .3f, 3.14159265f, noise);
+                check(run.firstHeld > .3f && run.firstHeld < 1.7f, "running arms did not start a sprint in time");
+                check(run.pump.held() && run.heldFrames > 110, "the sprint stuttered");
+                run.heldFrames = 0;
+                run.arms(1, rate, 0, 0);
+                check(!run.pump.held() && run.heldFrames < 72, "arms at rest still sprint");
+            }
+        }
+    });
+    test("PUMP TO SPRINT: hands together, a wave, a jab or small swings of a walk are no running arms", [] {
+        const auto never = [](const PumpRun& run, const char* what) { check(!run.heldFrames, what); };
+        PumpRun both, small, slow, one, jabs;
+        both.arms(4, 1.6f, .35f, 0);
+        never(both, "both arms the same way");
+        small.arms(4, 1.6f, .08f, 3.14159265f, .004f);
+        never(small, "the arms of a walk");
+        slow.arms(6, .45f, .4f, 3.14159265f);
+        never(slow, "slow arms");
+        for (one.t = 0; one.t < 4; one.t += one.in.seconds) {
+            one.in.hands[0] = Vec3{-.2f, -.3f, -.3f} + Vec3{0, .7f, -.7f} * (.2f * std::sin(10 * one.t));
+            one.in.hands[1] = {.2f, -.4f, -.2f};
+            one.step();
+        }
+        never(one, "one hand waving");
+        // A one-two: each hand straight out and back within a third of a second, then the guard again.
+        for (jabs.t = 0; jabs.t < 4; jabs.t += jabs.in.seconds) {
+            for (int i = 0; i < 2; ++i) {
+                const float at = std::fmod(jabs.t + (i ? .3f : 0.f), 1.6f);
+                jabs.in.hands[i] = Vec3{i ? .15f : -.15f, -.2f, -.25f - .4f * std::sin(3.14159f * std::min(at / .3f, 1.f))};
+            }
+            jabs.step();
+        }
+        never(jabs, "a one-two of jabs");
+    });
+    test("PUMP TO SPRINT: the gate, the stick and a lost hand end it at once and it starts over", [] {
+        const auto running = [] {
+            PumpRun run;
+            run.arms(3, 1.6f, .3f, 3.14159265f);
+            check(run.pump.held(), "no sprint to end");
+            return run;
+        };
+        const auto ends = [&](auto change, const char* what) {
+            auto run = running();
+            change(run.in);
+            check(!run.pump.update(run.in), what);
+        };
+        ends([](auto& in) { in.allowed = false; }, "outside its gate");
+        ends([](auto& in) { in.forward = .2f; }, "with the stick let go");
+        ends([](auto& in) { in.forward = -1; }, "backing up");
+        ends([](auto& in) { in.right = 1; in.forward = .5f; }, "sidestepping");
+        ends([](auto& in) { in.tracked[1] = false; }, "a hand out of sight");
+        ends([](auto& in) { in.hands[0].y = std::numeric_limits<float>::quiet_NaN(); }, "a bad pose");
+        auto run = running();
+        run.in.allowed = false;
+        run.step();
+        run.in.allowed = true;
+        run.heldFrames = 0;
+        run.arms(.3f, 1.6f, .3f, 3.14159265f);
+        check(!run.heldFrames, "it did not start over");
+        // In a fight, on a web, with a grip or trigger in use: NATIVE RUN's own gate.
+        game_pad::NativeRunGate gate;
+        gate.setting = gate.playing = gate.gameOwnsGround = gate.steady = true;
+        check(game_pad::nativeRunAllowed(gate, {}), "no sprint on free ground");
+        for (int i = 0; i < 4; ++i) {
+            auto shut = gate;
+            i == 0 ? void(shut.fighting = true) : i == 1 ? void(shut.gameOwnsGround = false)
+                                              : i == 2   ? void(shut.triggers[1] = .5f)
+                                                         : void(shut.grips[0] = .5f);
+            check(!game_pad::nativeRunAllowed(shut, {}), "a sprint where the hands or the game are busy");
+        }
+        using namespace vr_settings;
+        Values v;
+        check(!v.pumpSprint && choose(Item::pumpSprint, 1, v) && withTabOnly({}, tabOnlyText(v)).pumpSprint,
+              "PUMP TO SPRINT: off by default, kept as pump_sprint");
+    });
+    // SWING LEGS (December 30). One swing from 55 degrees on a 20 m web, let go on the way up, and the fall
+    // after it to the ground: what the swing's telemetry says of it, 90 times a second.
+    struct SwungSample {
+        LegWeight::Input in;
+        bool ground{};
+        float angle{};
+    };
+    const auto swungOnce = [] {
+        std::vector<SwungSample> out;
+        const float g = 9.81f, rope = 20, step = 1.f / 90;
+        float a = -.96f, spin = 0;
+        Vec3 at{std::sin(a) * rope, 26 - std::cos(a) * rope, 0}, v{};
+        bool webbed = true;
+        for (float t = 0; t < 12; t += step) {
+            for (int i = 0; i < 4 && webbed; ++i) {
+                spin -= g / rope * std::sin(a) * step / 4;
+                a += spin * step / 4;
+            }
+            if (webbed) {
+                v = Vec3{std::cos(a), std::sin(a), 0} * (spin * rope);
+                at = {std::sin(a) * rope, 26 - std::cos(a) * rope, 0};
+                webbed = a < .75f;
+            } else {
+                v.y -= g * step;
+                at += v * step;
+            }
+            SwungSample s;
+            s.ground = at.y <= 1;
+            s.in = {step, !s.ground, webbed, s.ground ? Vec3{} : v, g, 0};
+            s.angle = a;
+            out.push_back(s);
+            if (s.ground && out.size() > 30 && out[out.size() - 30].ground)
+                break;
+        }
+        return out;
+    };
+    test("SWING LEGS: heavy and long at the bottom, drawn up where nothing weighs, down for the ground", [&] {
+        LegWeight legs;
+        const auto swing = swungOnce();
+        float bottomLoad = 0, bottomTuck = 1, apexTuck = 0, landTuck = 1;
+        Vec3 bottomWay{}, landWay{}, before = legs.hang().way;
+        bool fell = false;
+        for (size_t i = 0; i < swing.size(); ++i) {
+            const auto& s = swing[i];
+            const LegHang h = legs.update(s.in);
+            near(length(h.way), 1, 1e-3f);
+            check(h.tuck >= 0 && h.tuck <= 1 && h.share >= 0 && h.share <= .8001f, "a leg out of its range");
+            check(length(h.way - before) < .06f, "the legs jumped");
+            before = h.way;
+            if (s.in.webbed && std::abs(s.angle) < .05f && legs.load() > bottomLoad) {
+                bottomLoad = legs.load();
+                bottomTuck = h.tuck;
+                bottomWay = h.way;
+            }
+            if (s.in.air && !s.in.webbed && std::abs(s.in.velocity.y) < 2)
+                apexTuck = std::max(apexTuck, h.tuck);
+            if (s.in.air && i + 1 < swing.size() && swing[i + 1].ground) {
+                landTuck = h.tuck;
+                landWay = h.way;
+                fell = true;
+            }
+        }
+        check(fell && swing.back().ground, "the swing did not land");
+        check(bottomLoad > 1.6f && bottomLoad < 2.2f, "the bottom of the arc is not where he weighs most");
+        check(bottomTuck < .1f && bottomWay.y < -.95f && bottomWay.x < 0, "the legs are not long, trailing a little");
+        check(apexTuck > .4f, "the knees do not come up at the top");
+        check(landTuck < .3f && landWay.y < -.9f, "the legs do not reach for the ground");
+        check(legs.hang().share == 0, "on the ground the legs are still the swing's");
+    });
+    test("SWING LEGS: a flip draws them up, a jolt or a bad sample throws them nowhere", [] {
+        LegWeight legs;
+        LegWeight::Input in{1.f / 90, true, true, {12, 0, 0}, 9.81f, 0};
+        for (int i = 0; i < 180; ++i)
+            legs.update(in);
+        const LegHang still = legs.hang();
+        check(still.way.y < -.9f && still.way.x < -.05f && still.tuck < .25f, "at an even speed the legs do not trail");
+        in.flipped = 2;
+        for (int i = 0; i < 180; ++i)
+            legs.update(in);
+        check(legs.hang().tuck > .6f && legs.hang().way.y < -.99f, "a flip did not draw the knees up");
+        in.flipped = 0;
+        in.velocity = {-60, 40, 0};
+        for (int i = 0; i < 30; ++i) {
+            const LegHang h = legs.update(in);
+            check(finite(h.way) && std::abs(length(h.way) - 1) < 1e-3f && h.tuck >= 0 && h.tuck <= 1, "a jolt broke it");
+        }
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        in.velocity = {nan, 0, 0};
+        in.seconds = nan;
+        const LegHang h = legs.update(in);
+        check(finite(h.way) && std::isfinite(h.tuck) && std::isfinite(h.share), "a bad sample got through");
+    });
+    test("SWING LEGS: the same swing on and off differs from the hips down and nowhere else", [&] {
+        const auto swing = swungOnce();
+        for (const bool odd : {false, true}) {
+            const auto b = testBody(odd, true);
+            const int n = static_cast<int>(b.rig.parent.size());
+            std::vector<char> leg(n);
+            for (const auto& l : b.rig.legs)
+                for (const int16_t j : b.rig.below[l.upper])
+                    leg[j] = 1;
+            body::State on, off;
+            LegWeight legs;
+            Vec3 before[2]{};
+            float turned = 0, moved = 0;
+            for (size_t i = 0; i < swing.size(); ++i) {
+                const auto& s = swing[i];
+                const float t = i / 90.f;
+                body::Targets target = lookingAhead({.05f * std::sin(t), 1.66f + .04f * std::cos(2 * t), .08f});
+                target.facing = Quat::yaw(3.14159265f + .5f * std::sin(.7f * t)) *
+                                body::axisAngle({1, 0, 0}, .3f * std::sin(1.3f * t));
+                target.airborne = s.in.air;
+                target.hands[0] = {true, {.3f, 1.2f + .4f * std::sin(t), .35f}, gripFacing({0, .5f, .866f}), .4f};
+                target.hands[1] = {true, {-.25f, 1.4f, .3f + .1f * std::cos(t)}, gripFacing({0, 0, 1}), 1};
+                body::Targets with = target;
+                const LegHang h = legs.update(s.in);
+                // The swing goes along the world's x; the hero faces +z here, so along his own way.
+                with.legs = {true, {-h.way.z, h.way.y, h.way.x}, h.tuck, h.share};
+                std::vector<float> a = b.rest, c = b.rest;
+                body::Pose pa(a.data(), n), pc(c.data(), n);
+                const auto ra = body::solve(pa, b.rig, target, {}, off, true, 1.f / 90);
+                const auto rc = body::solve(pc, b.rig, with, {}, on, true, 1.f / 90);
+                check(ra.solved && rc.solved && ra.grounded == rc.grounded && ra.headError == rc.headError &&
+                          ra.handError == rc.handError && ra.yaw == rc.yaw && ra.weight == rc.weight,
+                      "the solve itself came out another way");
+                for (int j = 0; j < n; ++j)
+                    if (!leg[j])
+                        check(!std::memcmp(&a[j * 16], &c[j * 16], 16 * sizeof(float)),
+                              "a joint above the hips moved for the legs");
+                for (int k = 0; k < 2; ++k) {
+                    const auto& l = b.rig.legs[k];
+                    const Vec3 hip = b.at(c, l.upper), knee = b.at(c, l.lower), foot = b.at(c, l.foot);
+                    near(length(knee - hip), b.rig.thigh[k], 2e-3f);
+                    near(length(foot - knee), b.rig.shin[k], 2e-3f);
+                    check(foot.y < hip.y - .15f && foot.y > b.rig.ankleHeight[k] - .02f,
+                          "a foot is up at the hips or under the ground");
+                    // A knee bends forward: it is ahead of the line from the hip to the foot.
+                    const Vec3 line = normalized(foot - hip), bend = (knee - hip) - line * dot(knee - hip, line);
+                    const Vec3 ahead{std::sin(rc.yaw), 0, std::cos(rc.yaw)};
+                    check(length(bend) < .02f || dot(bend, ahead) > 0, "a knee bends backward");
+                    if (i > 45)
+                        moved = std::max(moved, length(foot - hip - before[k]));
+                    before[k] = foot - hip;
+                    turned = std::max(turned, length(foot - b.at(a, l.foot)));
+                }
+            }
+            check(turned > .15f, "the legs did nothing");
+            check(moved < .055f, "a foot jumped");
+        }
+    });
+    test("SWING LEGS: where the game crouches the hero on a perch, the player's feet stand flat on it", [] {
+        for (const bool odd : {false, true}) {
+            const auto b = testBody(odd);
+            const int n = static_cast<int>(b.rig.parent.size());
+            // The game's crouch: a squat under a low head, up on its toes.
+            body::Targets low = lookingAhead({0, .95f, .08f});
+            low.plant = true;
+            body::State crouching;
+            auto game = solved(b, low, crouching);
+            body::Pose g(game.data(), n);
+            const auto ball = [&](const std::vector<float>& pose, int k) {
+                body::Pose p(const_cast<float*>(pose.data()), n);
+                const int foot = b.rig.legs[k].foot;
+                return p.position(foot) + normalized(p.direction(foot, b.rig.footForward[k])) * b.rig.forefootLength[k] -
+                       normalized(p.direction(foot, b.rig.footUp[k])) * b.rig.ankleHeight[k];
+            };
+            for (int k = 0; k < 2; ++k) {
+                const int foot = b.rig.legs[k].foot;
+                g.turn(b.rig.below[foot], body::axisAngle({1, 0, 0}, .6f), g.position(foot));
+            }
+            // The balls of the feet on what the hero stands on.
+            g.move(b.rig.below[b.rig.pelvis], {0, -ball(game, 0).y, 0});
+            body::Targets t = lookingAhead({0, 1.7f, .08f});
+            body::State a, c;
+            body::Result off, on;
+            const auto before = solved(b, t, a, {}, 1, &off, &game);
+            t.legs.on = true;
+            const auto after = solved(b, t, c, {}, 1, &on, &game);
+            check(off.grounded && on.grounded, "the perch is no ground");
+            for (int k = 0; k < 2; ++k) {
+                const int foot = b.rig.legs[k].foot;
+                body::Pose pa(const_cast<float*>(before.data()), n), pc(const_cast<float*>(after.data()), n);
+                check(normalized(pa.direction(foot, b.rig.footUp[k])).y < .9f, "the game's foot was flat already");
+                check(normalized(pc.direction(foot, b.rig.footUp[k])).y > .995f, "the foot does not stand flat");
+                check(std::abs(ball(after, k).y - ball(game, k).y) < .015f, "the foot left what it stands on");
+            }
+            // Crouched as low as the game's own pose, it is the game's.
+            body::Targets same = lookingAhead({0, .95f, .08f});
+            body::State d, e;
+            const auto plain = solved(b, same, d, {}, 1, nullptr, &game);
+            same.legs.on = true;
+            check(solved(b, same, e, {}, 1, nullptr, &game) == plain, "a crouching player's feet changed");
+        }
+    });
+    test("body v17 carries the swing's legs; v16 keeps its size and has none", [] {
+        using namespace native_body;
+        Command c;
+        c.flags = bodyOn | airborne | legs;
+        c.legTuck = .5f;
+        c.legShare = .8f;
+        check(c.version == 17 && sizeof(c) == 328 && commandFormat(17, 328) && commandFormat(16, 304) &&
+                  !commandFormat(16, 328) && !commandFormat(17, 304) && validCrawl(c) && legsCommand(c),
+              "the legs' command is not taken");
+        c.legWay = {0, -2, 0};
+        check(!validCrawl(c), "a way that is no direction");
+        c.legWay = {0, -1, 0};
+        c.legTuck = 1.5f;
+        check(!validCrawl(c), "knees past the chin");
+        c.legTuck = .5f;
+        c.version = 16;
+        c.bytes = commandBytesV16;
+        check(!validCrawl(c) && !legsCommand(c), "an older command with legs");
+        c.flags &= ~legs;
+        check(validCrawl(c), "version 16 itself is refused");
+        using namespace vr_settings;
+        Values v;
+        check(!v.swingLegs && choose(Item::swingLegs, 1, v) && withTabOnly({}, tabOnlyText(v)).swingLegs,
+              "SWING LEGS: off by default, kept as swing_legs");
     });
     test("body: on a wall the body stands up in the world and plants no feet", [] {
         auto b=testBody(true);
@@ -23108,6 +23524,62 @@ int main() {
         walled.targets[0].feet={0,0,-2.5f};
         walled.rest();
         check(walled.punch({0,0,-1},5,&wall).has_value(),"a thug in front of the wall was not struck");
+    });
+    test("web strike: a swing in a fight that opens nothing says why, once, as it ends", [] {
+        const auto of=[](const Fight& f,Refusal r){return f.strike.refused()[static_cast<size_t>(r)];};
+        const auto total=[&](const Fight& f){std::uint64_t n{};for(const auto c:f.strike.refused())n+=c;return n;};
+        const auto marked=[]{Fight f;f.wish.target=7;f.rest();return f;};
+        // A strike that opens is no miss, nor is a swing that landed a punch, nor any swing with nobody near.
+        {
+            Fight f=marked();
+            check(f.punch({0,0,-1},5).has_value(),"no strike");
+            f.fly();f.rest();
+            check(total(f)==0,"a strike that opened counted as a miss");
+        }
+        {
+            Fight f=marked();f.targets[0].feet={0,0,-1};
+            f.sample({.2f,1.4f,-.3f},{0,0,-5},true,0,nullptr);f.strike.spent(1);
+            f.punch({0,0,-1},5);f.rest();
+            check(total(f)==0,"a swing that landed a punch counted as a miss");
+            Fight alone;alone.targets.clear();alone.rest();
+            alone.punch({0,0,-1},5);alone.punch({1,0,0},5);alone.rest();
+            check(total(alone)==0,"a swing with nobody near counted");
+        }
+        const auto one=[&](Fight& f,Refusal r,const char* what){
+            check(total(f)==0,"counted before the swing ended");
+            f.rest(.2f);
+            check(of(f,r)==1&&total(f)==1&&f.strike.lastRefused()==r,what);
+        };
+        { Fight f=marked();check(!f.punch({0,0,-1},2.1f),"a slow fist struck");one(f,Refusal::weak,"too slow"); }
+        // A short hook from the right, and a fist drawn back, which is no try at him at all.
+        { Fight f=marked();for(int i=0;i<3;++i)
+              check(!f.sample(Vec3{.4f-.05f*i,1.4f,-.15f},{-4.8f,0,-1.4f},true,0,nullptr),"a hook struck");
+          one(f,Refusal::across,"across"); }
+        { Fight f=marked();check(!f.punch({0,.1f,1},5),"a fist drawn back struck");f.rest(.2f);
+          check(total(f)==0,"a fist drawn back counted"); }
+        { Fight f=marked();check(!f.punch({1,0,-.3f},5),"a fist far aside struck");one(f,Refusal::aside,"aside"); }
+        { Fight f=marked();f.web=1;check(!f.punch({0,0,-1},5),"a web hand struck");f.web=0;
+          one(f,Refusal::webHand,"shooting a web"); }
+        { Fight f=marked();f.targets[0].feet={0,0,-14};check(!f.punch({0,0,-1},5),"14 m off struck");
+          one(f,Refusal::range,"out of range"); }
+        { Walled wall;Fight f=marked();check(!f.punch({0,0,-1},5,&wall),"struck through a wall");
+          one(f,Refusal::sight,"behind a wall"); }
+        { Fight f=marked();f.targets.push_back({8,{5,0,-2},1.8f,.3f,false});
+          check(!f.punch({4.8f,-.5f,-1.85f},5),"struck another");one(f,Refusal::other,"at another enemy"); }
+        // Nobody marked, with a fight on: the look has nobody.
+        { Fight f;f.targets.clear();f.wish.fight=true;f.rest();check(!f.punch({0,0,-1},5),"struck nobody");
+          one(f,Refusal::unmarked,"nobody marked"); }
+        // A second fist while the first one flies.
+        {
+            Fight f=marked();check(f.punch({0,0,-1},5).has_value(),"no strike");
+            std::array<FightFist,2> fists{};
+            for(int i=0;i<8;++i){fists[0]={true,{-.2f,1.4f,-.15f-.05f*i},{0,0,-5},true,0,0};
+                f.strike.open(1.f/90,fists,f.head(),f.feet,f.targets,f.open,f.wish);}
+            f.strike.step(1.f/90,f.feet,true,&f.targets[0]);
+            fists[0]={true,{-.2f,1.4f,-.15f},{},true,0,0};
+            f.strike.open(1.f/90,fists,f.head(),f.feet,f.targets,f.open,f.wish);
+            check(of(f,Refusal::cooldown)==1&&total(f)==1,"a fist during a strike's flight");
+        }
     });
     test("web strike: with an enemy marked it is his alone, and a fist swung the way the flow calls opens one at him", [] {
         // Thug 7 six metres ahead; thug 8 off to the right, nearer.
@@ -24331,7 +24803,8 @@ int main() {
                                   Item::automaticHandStrength, Item::automaticFalloff,     Item::automaticHandThreshold,
                                   Item::automaticAirBrake,     Item::automaticCombat};
         // The realistic flips' rows come last, after the EXPERIMENTAL rows before them, AIR FISTS, the
-        // launcher's ENEMY TYPES and the first-time setup's PLAY STYLE, CUTSCENES and COMFORT VIGNETTE.
+        // launcher's ENEMY TYPES, the first-time setup's PLAY STYLE, CUTSCENES and COMFORT VIGNETTE, VIEW ON
+        // WALLS and COMBAT LESSON.
         check(all[84].item == Item::enemyTypes && all[84].place == Place::launcher,
               "ENEMY TYPES is not the row after AIR FISTS");
         check(all[85].item == Item::playStyle && std::strcmp(all[85].title, "PLAY STYLE") == 0 &&
@@ -24345,7 +24818,20 @@ int main() {
         check(all[87].item == Item::comfortVignette && std::strcmp(all[87].title, "COMFORT VIGNETTE") == 0 &&
                   all[87].choices.size() == 4 && all[87].place == Place::tab,
               "COMFORT VIGNETTE: OFF to HIGH, after CUTSCENES");
-        constexpr size_t firstRealistic = 88;
+        check(all[88].item == Item::wallView && std::strcmp(all[88].title, "VIEW ON WALLS") == 0 &&
+                  all[88].choices.size() == 2 && std::strcmp(all[88].choices[0], "STAY UPRIGHT") == 0 &&
+                  all[88].place == Place::tab,
+              "VIEW ON WALLS: STAY UPRIGHT or WALL IS FLOOR, after COMFORT VIGNETTE");
+        check(all[89].item == Item::combatLesson && std::strcmp(all[89].title, "COMBAT LESSON") == 0 &&
+                  all[89].choices.size() == 2 && all[89].place == Place::tab && !Values{}.combatLesson,
+              "COMBAT LESSON: OFF by default or NEXT FIGHT, after VIEW ON WALLS");
+        check(all[90].item == Item::swingLegs && std::strcmp(all[90].title, "SWING LEGS") == 0 &&
+                  all[90].choices.empty() && all[90].place == Place::tab && !Values{}.swingLegs,
+              "SWING LEGS: a switch, off by default, after COMBAT LESSON");
+        check(all[91].item == Item::pumpSprint && std::strcmp(all[91].title, "PUMP TO SPRINT") == 0 &&
+                  all[91].choices.empty() && all[91].place == Place::tab && !Values{}.pumpSprint,
+              "PUMP TO SPRINT: a switch, off by default, after SWING LEGS");
+        constexpr size_t firstRealistic = 92;
         check(all.size() == firstRealistic + std::size(realistic), "the realistic flips' rows are not the last");
         for (size_t i = 0; i < std::size(realistic); ++i)
             check(all[firstRealistic + i].item == realistic[i], "the realistic flips' rows out of order");
@@ -24564,7 +25050,7 @@ int main() {
                                                          : Place::tab),
                   "a row in the wrong place");
         }
-        check(std::count_if(all.begin(), all.end(), [](const Row& r) { return r.place == Place::tab; }) == 93,
+        check(std::count_if(all.begin(), all.end(), [](const Row& r) { return r.place == Place::tab; }) == 97,
               "the tab's own rows");
         check(all[1].item == Item::webStyle && std::strcmp(all[1].title, "WEB STYLE") == 0 &&
                   all[1].choices.size() == 2 && std::strcmp(all[1].choices[0], "REALISTIC") == 0 &&
@@ -24618,9 +25104,9 @@ int main() {
     test("first-time setup: VR SETUP holds its choices, the body's calibration last", [] {
         using namespace vr_settings;
         const auto& setup = screens()[static_cast<size_t>(Category::setup)];
-        const Item wanted[] = {Item::playStyle, Item::webButton, Item::comfortVignette, Item::smoothTurn,
-                               Item::snapTurn,  Item::seated,    Item::height,          Item::cutscenes,
-                               Item::calibrate};
+        const Item wanted[] = {Item::playStyle,  Item::webButton, Item::comfortVignette, Item::wallView,
+                               Item::smoothTurn, Item::snapTurn,  Item::seated,          Item::height,
+                               Item::cutscenes,  Item::combatLesson, Item::calibrate};
         check(setup.items.size() == std::size(wanted) &&
                   std::equal(setup.items.begin(), setup.items.end(), std::begin(wanted)),
               "VR SETUP is not play style, web button, comfort, turning, body, cutscenes, calibration");
@@ -24632,9 +25118,10 @@ int main() {
         Values v = withPreset({}, 2);
         v.triggerWebs = v.firstPersonCutscenes = v.seated = true;
         v.comfortVignette = 3;
+        v.standOnWalls = false;
         const Values reset = resetCategory(Category::setup, v);
         check(presetOf(reset) == 2 && !reset.triggerWebs && !reset.firstPersonCutscenes && !reset.seated &&
-                  reset.comfortVignette == 0,
+                  reset.comfortVignette == 0 && reset.standOnWalls,
               "VR SETUP's RESET ALL");
     });
     test("gameplay presets: one table for the launcher and PLAY STYLE, open-air webs but in Pro", [] {
@@ -24654,10 +25141,12 @@ int main() {
             mine.snapTurn = 45;
             mine.smoothTurn = 120;
             mine.comfortVignette = 2;
+            mine.standOnWalls = false;
             mine.heightCm = 180;
             const Values after = withPreset(mine, p);
             check(after.triggerWebs && after.seated && after.firstPersonCutscenes && after.snapTurn == 45 &&
-                      after.smoothTurn == 120 && after.comfortVignette == 2 && after.heightCm == 180,
+                      after.smoothTurn == 120 && after.comfortVignette == 2 && after.heightCm == 180 &&
+                      !after.standOnWalls,
                   "a preset changed the personal setup");
             check(!(after.airWebs && after.smartAnchor), "open-air webs and smart anchor both on");
         }
@@ -24709,6 +25198,220 @@ int main() {
         check(choose(Item::cutscenes, 1, v) && v.firstPersonCutscenes && choice(Item::cutscenes, v) == 1,
               "FIRST PERSON not chosen");
         check(tabOnlyText(v).find("cutscene") == std::string::npos, "kept in spidy_vr.ini, not launcher.ini");
+    });
+    test("VIEW ON WALLS: the wall is the floor by default, STAY UPRIGHT kept as stand_on_walls", [] {
+        using namespace vr_settings;
+        Values v;
+        check(v.standOnWalls && choice(Item::wallView, v) == 1 && defaultChoice(Item::wallView) == 1,
+              "the view no longer turns onto a wall by default");
+        check(withTabOnly({}, "comfort_vignette=1\n").standOnWalls, "a file from before the row changed the view");
+        check(!inactiveReason(Item::wallRunCameraTilt, v), "the wall run's bank off by default");
+        check(choose(Item::wallView, 0, v) && !v.standOnWalls && !choose(Item::wallView, 2, v),
+              "STAY UPRIGHT, and nothing past WALL IS FLOOR");
+        check(inactiveReason(Item::wallRunCameraTilt, v), "a bank offered while the view stays upright");
+        check(tabOnlyText(v).find("stand_on_walls=0\n") != std::string::npos &&
+                  !withTabOnly({}, "stand_on_walls=0\n").standOnWalls,
+              "spidy_vr.ini does not keep it");
+    });
+    test("combat lesson: one thing at a time, each done moves on, and it is over after the last panel", [] {
+        using namespace combat_lesson;
+        Lesson lesson;
+        Sample s;
+        s.seconds = 1.f / 90;
+        const auto run = [&](float seconds) {
+            bool over{};
+            for (int i = 0; i < std::lround(seconds * 90); ++i)
+                over |= lesson.update(s);
+            return over;
+        };
+        s.playing = s.fight = true;
+        run(1);
+        check(!lesson.active() && !lesson.view().shown, "a lesson nobody started showed");
+        // Counts from before it are no step done; without a fight nothing shows.
+        s.counts.strikes = 12;
+        s.fight = false;
+        lesson.start();
+        run(2);
+        check(lesson.active() && !lesson.view().shown, "shown without a fight");
+        s.fight = true;
+        run(.3f);
+        check(!lesson.view().shown, "shown the moment a fight began");
+        run(.5f);
+        check(lesson.view().shown && lesson.view().step == Step::strike, "the first step is not the strike");
+        // A swing that opened nothing says why, for a while.
+        ++s.counts.refused;
+        s.refusal = Refusal::weak;
+        run(.1f);
+        check(lesson.view().hint == Hint::faster && *words(lesson.view()).hint, "no hint for a slow fist");
+        run(4.2f);
+        check(lesson.view().hint == Hint::none && lesson.view().step == Step::strike, "the hint stayed, or the step moved");
+        // A refusal that is nobody's fault says nothing.
+        ++s.counts.refused;
+        s.refusal = Refusal::cooldown;
+        run(.1f);
+        check(lesson.view().hint == Hint::none, "a hint for a fist during a strike's flight");
+        ++s.counts.strikes;
+        run(.1f);
+        check(lesson.view().passed && lesson.view().step == Step::strike && lesson.learned()[0], "the strike was not ticked");
+        run(1.5f);
+        check(!lesson.view().passed && lesson.view().step == Step::yank, "no move on to the yank");
+        // A web that let go of him unpulled, then the pull. Punched away along the web, it is no such try.
+        ++s.counts.letGo;
+        ++s.counts.strikes;
+        run(.1f);
+        check(lesson.view().hint == Hint::none, "a strike along the web called a weak pull");
+        ++s.counts.letGo;
+        run(.1f);
+        check(lesson.view().hint == Hint::sharper, "no hint for a web let go of");
+        ++s.counts.yanks;
+        run(1.6f);
+        check(lesson.view().step == Step::dodge, "no move on to the dodge");
+        // Hit in spite of it: not a dodge yet. Then one that no blow follows.
+        ++s.counts.dodges;
+        run(.2f);
+        ++s.counts.hits;
+        run(1.5f);
+        check(!lesson.learned()[2] && lesson.view().hint == Hint::late, "a dodge that did not help counted");
+        ++s.counts.dodges;
+        run(.5f);
+        check(!lesson.learned()[2], "a dodge counted before the blow could land");
+        run(2);
+        check(lesson.learned()[2] && lesson.view().step == Step::counter, "no move on to the counter");
+        // The fight over, the panel goes and the step waits for the next one.
+        s.fight = false;
+        run(3);
+        check(!lesson.view().shown && lesson.active(), "the panel stayed after the fight");
+        s.fight = true;
+        run(1);
+        check(lesson.view().shown && lesson.view().step == Step::counter, "the step did not wait");
+        ++s.counts.counters;
+        s.fight = false;
+        check(!run(2) && lesson.view().shown && lesson.view().step == Step::done, "no last panel");
+        check(run(9) && !lesson.active() && !lesson.skipped() && !lesson.view().shown, "it never ended");
+    });
+    test("combat lesson: skipped with a held click, done ahead of being asked, paused by a menu, never for good", [] {
+        using namespace combat_lesson;
+        Sample s;
+        s.seconds = 1.f / 90;
+        const auto run = [&](Lesson& lesson, float seconds) {
+            bool over{};
+            for (int i = 0; i < std::lround(seconds * 90); ++i)
+                over |= lesson.update(s);
+            return over;
+        };
+        // The skip needs the panel up and the click held; a click held from before counts from then on.
+        Lesson lesson;
+        lesson.start();
+        s.playing = s.skip = true;
+        check(!run(lesson, 3) && lesson.active(), "skipped with nothing shown");
+        s.skip = false;
+        s.fight = true;
+        run(lesson, 1);
+        s.skip = true;
+        check(!run(lesson, .6f) && lesson.view().skip > .5f, "the held click does not fill");
+        s.skip = false;
+        run(lesson, .1f);
+        check(lesson.view().skip == 0, "a click let go of kept its place");
+        s.skip = true;
+        check(run(lesson, 1.1f) && lesson.skipped() && !lesson.active(), "a held click did not skip");
+        // A yank and a counter before they are asked for are done.
+        s.skip = false;
+        s.counts = {};
+        Lesson ahead;
+        ahead.start();
+        run(ahead, 1);
+        ++s.counts.yanks;
+        run(ahead, .1f);
+        ++s.counts.counters;
+        run(ahead, .1f);
+        check(ahead.view().step == Step::strike && !ahead.view().passed, "another step's try moved the panel");
+        ++s.counts.strikes;
+        run(ahead, 1.6f);
+        check(ahead.view().step == Step::dodge, "a step done already was asked for");
+        // A menu hides it; a count that starts over (another game loaded) is nothing done.
+        s.playing = false;
+        run(ahead, .1f);
+        check(!ahead.view().shown && ahead.active(), "shown over a menu");
+        s.playing = true;
+        s.counts = {};
+        run(ahead, 1);
+        check(ahead.view().shown && ahead.view().step == Step::dodge, "counts from nothing changed the step");
+        // An enemy who never attacks does not keep it up for ever.
+        check(run(ahead, 241) && !ahead.active(), "it stayed for ever");
+        bool refused{};
+        try {
+            Lesson bad(Config{.appear = -1});
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        check(refused, "a bad configuration was taken");
+    });
+    test("combat lesson: every line can be drawn and fits, the web's button is the player's, the panel is in reach of the eyes", [] {
+        using namespace combat_lesson;
+        const Vec3 viewer{0, 1.6f, 0};
+        View v;
+        v.shown = true;
+        for (int step = 0; step <= static_cast<int>(Step::done); ++step)
+            for (int hint = 0; hint < static_cast<int>(Hint::count); ++hint)
+                for (int set = 0; set < 32; ++set) {
+                    v.step = static_cast<Step>(step);
+                    v.hint = static_cast<Hint>(hint);
+                    v.triggerWebs = set & 1;
+                    v.seated = set & 2;
+                    v.combatVisuals = set & 4;
+                    v.tech = set & 8;
+                    v.flips = set & 16;
+                    const Words w = words(v);
+                    check(*w.title && *w.first && *w.second && *w.foot, "an empty line");
+                    for (const char* line : {w.title, w.first, w.second, w.hint, w.foot}) {
+                        for (const char* c = line; *c; ++c)
+                            check(*c == ' ' || drawable(*c), line);
+                        // Never shrunk below what a headset can show at that distance.
+                        check(line == w.foot || fittedHeight(line, .026f, 2 * halfWidth - .07f) > .017f, line);
+                    }
+                }
+        v = {};
+        v.step = Step::yank;
+        check(std::strstr(words(v).first, "GRIP") && !std::strstr(words(v).first, "TRIGGER"), "webs on the grip");
+        v.triggerWebs = true;
+        check(std::strstr(words(v).first, "TRIGGER") && !std::strstr(words(v).first, "GRIP"), "webs on the trigger");
+        v.step = Step::dodge;
+        check(std::strstr(words(v).second, "STEP"), "a standing player may step aside");
+        v.seated = true;
+        check(std::strstr(words(v).second, "B") && !std::strstr(words(v).second, "STEP"), "a seated player told to step");
+        // Under the middle of the view, facing it; it stays while the head looks a little aside.
+        Place place;
+        const Pose at = place.update({viewer, {}}, 1.f / 90);
+        near(length(at.position - viewer), combat_lesson::distance, .001f);
+        check(at.position.y < viewer.y - .5f && at.position.z < -1.2f, "the panel is not below the view");
+        check(dot(at.orientation.rotate({0, 0, 1}), normalized(viewer - at.position)) > .999f, "it does not face the eyes");
+        const Pose still = place.update({viewer, Quat::yaw(.2f)}, 1.f / 90);
+        near(length(still.position - at.position), 0, 1e-4f);
+        Pose turned{};
+        for (int i = 0; i < 180; ++i)
+            turned = place.update({viewer, Quat::yaw(1.2f)}, 1.f / 90);
+        check(turned.position.x < -1, "the panel did not come round after the head");
+        // Drawn on its plate, in either style; nothing while it is not shown.
+        for (const auto style : {UiStyle::comic, UiStyle::tech})
+            for (const bool passed : {false, true}) {
+                v.shown = true;
+                v.panel = at;
+                v.skip = .5f;
+                v.hint = Hint::late;
+                v.passed = passed;
+                std::vector<Vertex> out;
+                appendLesson(out, v, viewer, .0007f, style);
+                check(out.size() > 500 && out.size() < 45000 && out.size() % 3 == 0, "the panel's drawing");
+                for (const auto& x : out) {
+                    const Vec3 on = at.orientation.conjugate().rotate(x.position - at.position);
+                    check(finite(x.position) && std::abs(on.x) < halfWidth + .02f && std::abs(on.y) < .15f &&
+                              std::abs(on.z) < .002f, "something off the plate");
+                }
+                v.shown = false;
+                std::vector<Vertex> none;
+                appendLesson(none, v, viewer, .0007f, style);
+                check(none.empty(), "a hidden panel drew");
+            }
     });
     test("COMFORT VIGNETTE: a level kept as comfort_vignette, closed by the game's motion only", [] {
         using namespace vr_settings;
@@ -25001,7 +25704,7 @@ int main() {
                   "jump=0\nsoft_landing=0\nspidy_run=0\nspidy_run_from_standing=0\nweb_aim_source=0\nforearm_"
                   "blend=100\nweb_landing_smooth=0\nweb_landing_impact_speed=24\nsteady_states=0\ncombat_"
                   "responsive=0\nspidy_run_jump=1\nforearm_aim_limit=180\npalm_shooters=0\nweb_lines=0\nair_"
-                  "fists=1\ncomfort_vignette=0\n",
+                  "fists=1\ncomfort_vignette=0\nstand_on_walls=1\ncombat_lesson=0\nswing_legs=0\npump_sprint=0\n",
               "the defaults' text");
         Values changed = defaults;
         changed.recordingFov = 140;
@@ -25118,7 +25821,6 @@ int main() {
                   choose(Item::view, 1, v) && v.flatScreen && choice(Item::view, v) == 1 &&
                   !choose(Item::view, 2, v) && choose(Item::view, 0, v) && !v.flatScreen,
               "the view: VR by default, GAME SCREEN the other choice");
-        check(defaults.standOnWalls, "standing on walls: on unless run_game_vr.py says otherwise");
         check(!defaults.triggerWebs && choice(Item::webButton, defaults) == 0 && defaultChoice(Item::webButton) == 0 &&
                   choose(Item::webButton, 1, v) && v.triggerWebs && choice(Item::webButton, v) == 1 &&
                   !choose(Item::webButton, 1, v) && !choose(Item::webButton, 2, v),
@@ -28072,6 +28774,43 @@ int main() {
                 short_labels &= e.vr.size() <= 40;
             absent += absent == e.hash;
         }
+        // WEB BUTTON: TRIGGER: the webs' button and the named triggers' change places in the wording, the gestures'
+        // trigger does not; a trigger named by the game stays the trigger on its screen. The demand is the same.
+        int swapped = 0;
+        for (const auto& e : all) {
+            check(vr_texts::wording(e, {}) == e.vr && vr_texts::wording(e, {false, true}) == e.vr,
+                  "the usual wording changed with WEB BUTTON: GRIP");
+            const auto play = vr_texts::wording(e, {true, true}), screen = vr_texts::wording(e, {true, false});
+            const bool grip = e.vr.find("grip") != std::string_view::npos;
+            const bool gesture = e.vr.find("beside your head") != std::string_view::npos ||
+                                 e.vr.find("at your chest") != std::string_view::npos;
+            if (grip)
+                check(play != e.vr && play == screen && play.find("grip") == std::string_view::npos,
+                      "a web's own button is still the grip");
+            if (gesture)
+                check(play == e.vr, "a gesture's trigger was swapped");
+            if (e.trigger.empty())
+                continue;
+            ++swapped;
+            prompt_buttons::Demand usual, now;
+            check(vr_texts::asked(e.vr.data(), {}, usual) && vr_texts::asked(play.data(), {}, now) && usual == now &&
+                      vr_texts::asked(nullptr, std::string(play), now) && usual == now,
+                  "the swapped wording asks for something else");
+            check(vr_texts::forText(e.hash, e.english, {true, true}) == play.data(), "forText keeps the usual wording");
+        }
+        check(swapped >= 80, "hardly a wording changes with WEB BUTTON: TRIGGER");
+        const auto says = [&](std::string_view tag, vr_texts::Setting s) {
+            for (const auto& e : all)
+                if (e.tag == tag)
+                    return vr_texts::wording(e, s);
+            return std::string_view{};
+        };
+        check(says("HELP_GEN_SWING", {true, false}).starts_with("Pull a trigger to shoot a web"),
+              "the first swing's line with WEB BUTTON: TRIGGER");
+        check(says("HELP_GEN_SWING", {}).starts_with("Squeeze a grip to shoot a web"), "the first swing's line");
+        check(says("TUT_WEB_TURRETS", {true, true}).starts_with("Squeeze your right grip") &&
+                  says("TUT_WEB_TURRETS", {true, false}).starts_with("Pull your right trigger"),
+              "a named RB with WEB BUTTON: TRIGGER");
         check(ordered, "the table is not in the order of its hashes");
         check(filled, "an entry with no tag, no English or no VR wording");
         check(found, "an entry not found by its hash");

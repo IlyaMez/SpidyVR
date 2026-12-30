@@ -1,5 +1,6 @@
 #pragma once
 #include "body_calibration.hpp"
+#include "combat_lesson.hpp"
 #include "flip_reprojection.hpp"
 #include "gadget_wheel.hpp"
 #include "game_swing.hpp"
@@ -53,6 +54,8 @@ struct NativeEyeFrame {
     std::array<offer_pointing::Pointed, 2> offers{};
     // The T-pose calibration's panel and controller rings (phase idle: none).
     body_calibration::View calibration{};
+    // The combat lesson's panel (shown false: none).
+    combat_lesson::View lesson{};
     // Slow motion: the image's recolouring and the focus meter (none at rest).
     SlowMotionView slow{};
     // COMFORT VIGNETTE: how far the view's edge is closed (Grade::vignette).

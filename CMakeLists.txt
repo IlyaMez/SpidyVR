@@ -37,7 +37,7 @@ add_library(spidy_core src/swing.cpp src/web_grab.cpp src/web_tie.cpp src/web_li
             src/web_visual.cpp src/body_ik.cpp src/punch.cpp src/shooter.cpp src/vr_settings.cpp
             src/body_calibration.cpp src/overlay_text.cpp src/slow_motion.cpp src/web_strike.cpp
             src/impact_sound.cpp src/prompt_buttons.cpp src/gadget_wheel.cpp src/spider_sense.cpp src/phone.cpp
-            src/body_haptics.cpp src/tech_marks.cpp src/vr_texts.cpp)
+            src/body_haptics.cpp src/tech_marks.cpp src/vr_texts.cpp src/combat_lesson.cpp src/leg_weight.cpp)
 target_include_directories(spidy_core PUBLIC include)
 if(MSVC)
   target_compile_options(spidy_core PRIVATE /W4 /permissive-)
@@ -240,6 +240,14 @@ if(SPIDY_BUILD_XR)
   add_executable(spidy_headset_probe apps/xr_headset_probe.cpp)
   target_link_libraries(spidy_headset_probe PRIVATE openxr_loader)
   spidy_stamp_version(spidy_headset_probe "Spidy VR headset probe")
+  # For developers: an OpenXR runtime with no headset behind it, driven by tools/sim_headset.py
+  # (docs/AUTOMATION.md). tools/package.ps1 names what ships, and this is not in it.
+  add_library(spidy_sim_headset SHARED apps/sim_headset.cpp)
+  target_include_directories(spidy_sim_headset PRIVATE include "${CMAKE_CURRENT_SOURCE_DIR}/third_party/OpenXR-SDK/include")
+  target_link_libraries(spidy_sim_headset PRIVATE d3d12 dxgi)
+  target_compile_options(spidy_sim_headset PRIVATE /W4 /permissive-)
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/spidy_sim_headset.json"
+       "{\n  \"file_format_version\": \"1.0.0\",\n  \"runtime\": {\n    \"name\": \"Spidy simulated headset\",\n    \"library_path\": \"./spidy_sim_headset.dll\"\n  }\n}\n")
   add_executable(spidy_xr_swapchain_probe apps/xr_swapchain_probe.cpp)
   target_link_libraries(spidy_xr_swapchain_probe PRIVATE spidy_openxr)
   add_executable(spidy_graphics_test tests/graphics_test.cpp)

@@ -27,23 +27,22 @@ const Entry* find(uint32_t hash) {
     return at != std::end(entries) && at->hash == hash ? at : nullptr;
 }
 
-const char* forText(uint32_t hash, std::string_view original) {
+const char* forText(uint32_t hash, std::string_view original, Setting setting) {
     const Entry* e = find(hash);
-    return e && e->english == original ? e->vr.data() : nullptr;
+    return e && e->english == original ? wording(*e, setting).data() : nullptr;
 }
 
 bool asked(const char* shown, std::string_view words, prompt_buttons::Demand& out) {
-    const Entry* wording = nullptr;
+    std::string_view said;
     for (const auto& e : entries)
-        if ((shown && shown == e.vr.data()) || (!words.empty() && e.vr == words)) {
-            wording = &e;
-            break;
-        }
-    if (!wording)
+        for (const auto text : {e.vr, e.trigger})
+            if (said.empty() && !text.empty() && ((shown && shown == text.data()) || text == words))
+                said = text;
+    if (said.empty())
         return false;
     out = {};
     for (const auto& e : entries) {
-        if (e.vr != wording->vr)
+        if (e.vr != said && e.trigger != said)
             continue;
         const auto d = prompt_buttons::forText(e.english);
         out.buttons |= d.buttons;

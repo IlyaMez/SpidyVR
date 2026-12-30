@@ -9,8 +9,12 @@
 # that way. Where Spidy has its own gesture for the same button, the line describes the gesture: a hand beside the
 # head with its trigger (R3, scan), both hands at the chest with both triggers (L3 + R3, suit power), the right
 # stick pushed up and held (LT + RT, zip to a point and the game's aim) or down (D-pad down, heal), X (LB + RB),
-# the gadget wheel on X. Webs, swinging and walls are Spidy's own. Loading tips, the Moves List and the skills
+# the gadget wheel on X, and the menu button for the game's Back while the line is up (game_pad::MenuPress; a hold
+# of both sticks where a controller has none). Webs, swinging and walls are Spidy's own. Loading tips, the Moves List and the skills
 # describe moves, not a button on screen: they say how VR plays them (a fast fist, a fist swung up, both fists down).
+#
+# "grip" is the webs' own button and "trigger" the other one, as WEB BUTTON: GRIP has them. For TRIGGER the generator
+# swaps them (game_texts.py, trigger_webs), so write a line for GRIP and check its swapped wording in the table.
 #
 # Left as the game wrote them: the controls, accessibility and key binding screens and the menus' bare button
 # names (BUTTON_*), which describe the gamepad and the keyboard themselves; the keyboard's own lines (*_MKB, but
@@ -302,12 +306,12 @@ CTNS_HELP_PHOTOCONTROLS	Pull your left trigger to zoom, then your right trigger 
 CTRL_BUTTONS_PHOTOS	Hold left trigger, pull right trigger
 HELP_A2_AUNTMAY_FUSEBOXES	Hold your left trigger and Y: Web Fuse Boxes
 HELP_A2_GCT_LOOK	Turn your head to *look around*.
-TUT_ACCESSSKILLTREE	Reach behind your hip for your phone and open MENU to access the *Skill Tree*.
-TUT_OPEN_GADGETPAGE	Reach behind your hip for your phone and open MENU for the Gadget Page
-TUT_MISSIONSELECT	Open MENU on your phone to switch between available *Missions* on the missions page.
-TUT_FASTTRAVEL_02	Open MENU on your phone, highlight F.E.A.S.T. in the map, and hold Y to Fast Travel.
-HELP_GEN_VIEWMAP	Reach behind your hip for your phone and open MENU to view the map.
-HUD_ALERT_MULTIPLEMISSIONSAVAILABLE	Open MENU on your phone to switch to other missions on the Missions Page.
+TUT_ACCESSSKILLTREE	Press the menu button (or hold both sticks in) to access the *Skill Tree*.
+TUT_OPEN_GADGETPAGE	Press the menu button (or hold both sticks in) to open the Gadget Page
+TUT_MISSIONSELECT	Press the menu button (or hold both sticks in) to switch between available *Missions* on the missions page.
+TUT_FASTTRAVEL_02	Press the menu button, highlight F.E.A.S.T. in the map, and hold Y to Fast Travel.
+HELP_GEN_VIEWMAP	Press the menu button (or hold both sticks in) to view the map.
+HUD_ALERT_MULTIPLEMISSIONSAVAILABLE	Press the menu button to switch to other missions on the Missions Page.
 HUD_ABANDONMISSION_ALERT	You can leave any activity by pressing the Menu button, then 'Abandon Mission'
 
 # The rest of the game's lines that name a button: written out in plain text, the motion said where VR does
@@ -370,7 +374,7 @@ HUD_BTN_ABANDONMISSION	B: ABANDON MISSION
 HUD_BTN_A_CONTINUE	A: CONTINUE
 HUD_BTN_RETRY	A: RETRY
 HUD_BTN_Y_RETRY	Y: RETRY
-HUD_LEVEL_UP_UPGRADEBTN	Open MENU on your phone to Upgrade
+HUD_LEVEL_UP_UPGRADEBTN	Menu button: Upgrade
 HUD_MSG_CONTINUE	PRESS A TO CONTINUE
 HUD_MSG_COUNTER	Punch or X: Counter
 HUD_MSG_DODGE	B or a quick step aside: Dodge

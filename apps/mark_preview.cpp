@@ -18,6 +18,7 @@
 // "-" for a plain backdrop, dark to the left and pale to the right. The last
 // argument is the SPIDY VR tab's UI STYLE (ui_style.hpp), comic if left out.
 #include "spidy/body_calibration.hpp"
+#include "spidy/combat_lesson.hpp"
 #include "spidy/gadget_wheel.hpp"
 #include "spidy/overlay_text.hpp"
 #include "spidy/web_visual.hpp"
@@ -345,6 +346,32 @@ int main(int argc, char** argv) {
                         {{"WAITING", panel(body_calibration::Phase::waiting, 0, false)},
                          {"HOLDING", panel(body_calibration::Phase::holding, .6f, true)},
                          {"DONE", panel(body_calibration::Phase::done, 1, true)}});
+            // The combat lesson's panel, drawn where it hangs but looked at straight on.
+            const auto lesson = [&](combat_lesson::Step step, combat_lesson::Hint hint, bool passed, float skip,
+                                    bool triggers) {
+                combat_lesson::View view;
+                view.shown = true;
+                view.step = step;
+                view.hint = hint;
+                view.passed = passed;
+                view.skip = skip;
+                view.triggerWebs = triggers;
+                view.tech = style == UiStyle::tech;
+                view.panel = {{0, middle.y, -combat_lesson::distance}, {}};
+                std::vector<Vertex> v;
+                combat_lesson::appendLesson(v, view, viewer, pixelAngle, style);
+                return v;
+            };
+            using combat_lesson::Hint;
+            using combat_lesson::Step;
+            const auto [lu, lv] = pixelOf({0, middle.y, -combat_lesson::distance});
+            ok &= sheet(name + "lesson.bmp", scene.backdrop, camera, lu, lv, static_cast<int>(160 * scale), 3,
+                        {{"STRIKE", lesson(Step::strike, Hint::none, false, 0, false)},
+                         {"STRIKE, TOO SLOW", lesson(Step::strike, Hint::faster, false, 0, false)},
+                         {"YANK", lesson(Step::yank, Hint::sharper, false, 0, true)},
+                         {"DODGE DONE", lesson(Step::dodge, Hint::none, true, 0, false)},
+                         {"COUNTER, SKIPPING", lesson(Step::counter, Hint::none, false, .6f, false)},
+                         {"DONE", lesson(Step::done, Hint::none, false, 0, false)}});
             const auto [gu, gv] = pixelOf(grip);
             const int ringSide = static_cast<int>(110 * scale);
             ok &= sheet(name + "panel-ring.bmp", scene.backdrop, camera, gu, gv, ringSide, 3,

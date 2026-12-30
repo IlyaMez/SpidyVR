@@ -29,6 +29,9 @@ std::atomic<uint64_t> reads{}, active{};
 std::atomic<bool> hooked{};
 // What a real controller in slot 0 held at the game's last read, before Spidy's buttons go over it.
 std::atomic<uint16_t> realHeld{};
+// The same controller held down with nobody using it (IdlePad), under `lock`.
+IdlePad idle;
+std::atomic<uint32_t> aside{}, asideTimes{};
 
 int16_t larger(int16_t first, int16_t second) {
     return std::abs(static_cast<int>(first)) >= std::abs(static_cast<int>(second)) ? first : second;
@@ -50,6 +53,27 @@ DWORD serve(GetState original, DWORD user, XINPUT_STATE* out) {
             ++packet;
         }
         number = packet;
+        if (real == ERROR_SUCCESS) {
+            const auto& r = out->Gamepad;
+            State own;
+            own.buttons = r.wButtons;
+            own.leftTrigger = r.bLeftTrigger;
+            own.rightTrigger = r.bRightTrigger;
+            own.thumbLX = r.sThumbLX, own.thumbLY = r.sThumbLY;
+            own.thumbRX = r.sThumbRX, own.thumbRY = r.sThumbRY;
+            own = idle.update(GetTickCount64(), own, !(mine == State{}));
+            out->Gamepad.wButtons = own.buttons;
+            out->Gamepad.bLeftTrigger = own.leftTrigger;
+            out->Gamepad.bRightTrigger = own.rightTrigger;
+        } else {
+            idle = {};
+        }
+        // Its own state's number does not change with what is set aside.
+        if (const uint32_t now = idle.aside(); now != aside.load(std::memory_order_relaxed)) {
+            aside.store(now, std::memory_order_relaxed);
+            number = ++packet;
+        }
+        asideTimes.store(idle.times(), std::memory_order_relaxed);
     }
     ReleaseSRWLockExclusive(&lock);
     if (!serving)
@@ -177,6 +201,12 @@ Telemetry game_pad::telemetry() {
 }
 uint16_t game_pad::realButtons() {
     return realHeld.load(std::memory_order_relaxed);
+}
+uint32_t game_pad::setAside() {
+    return aside.load(std::memory_order_relaxed);
+}
+uint32_t game_pad::timesSetAside() {
+    return asideTimes.load(std::memory_order_relaxed);
 }
 
 // Headless probes play the menus with this. Input: State, then lease in ms.

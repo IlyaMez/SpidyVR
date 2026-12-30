@@ -57,8 +57,8 @@ class TableTests(unittest.TestCase):
         try:
             path.write_text(text, 'utf-8')
             self.assertEqual(game_texts.parse_table(path), [
-                (0x10, 'A_TAG', 'Press [BTN_LT].', "Hold <span class='emphasis'>X</span>"),
-                (0x20, 'B_TAG', rows[0]['text'], 'Pull a "trigger"')])
+                (0x10, 'A_TAG', 'Press [BTN_LT].', "Hold <span class='emphasis'>X</span>", '', False),
+                (0x20, 'B_TAG', rows[0]['text'], 'Pull a "trigger"', 'Pull a "grip"', False)])
         finally:
             path.unlink(missing_ok=True)
 
@@ -71,12 +71,25 @@ class TableTests(unittest.TestCase):
         source = game_texts.read_source()
         generated = game_texts.parse_table()
         self.assertGreaterEqual(len(generated), 200)
-        self.assertEqual({t: vr for _, t, _, vr in generated}, dict(source))
-        hashes = [h for h, _, _, _ in generated]
+        self.assertEqual({t: vr for _, t, _, vr, *_ in generated}, dict(source))
+        hashes = [h for h, *_ in generated]
         self.assertEqual(hashes, sorted(set(hashes)))
-        for _, tag, english, vr in generated:
+        for _, tag, english, vr, swapped, always in generated:
             self.assertNotEqual(english, vr, tag)
             self.assertTrue(vr.isascii(), tag)
+            self.assertEqual((swapped, always), game_texts.trigger_webs(vr), tag)
+
+    def test_web_button_trigger_swaps_the_two(self):
+        swap = game_texts.trigger_webs
+        self.assertEqual(swap('Squeeze a grip to shoot a web and keep holding it to swing.'),
+                         ('Pull a trigger to shoot a web and keep holding it to swing.', True))
+        self.assertEqual(swap('Hold your left trigger and pull your right one to fire webs.'),
+                         ('Hold your left grip and squeeze your right one to fire webs.', False))
+        self.assertEqual(swap("Free hand's trigger, rapidly"), ("Free hand's grip, rapidly", True))
+        # Gestures keep their trigger, and a line that names neither has no second wording.
+        for same in ('Raise a hand beside your head and pull its trigger to scan.', 'Press A to jump.',
+                     'Hold both hands together at your chest and pull both triggers to activate.'):
+            self.assertEqual(swap(same), ('', False))
 
 
 if __name__ == '__main__':

@@ -58,6 +58,7 @@ enum Flags : uint32_t {
     crawlTurnAway = 16384, // version 9: feet-supported outward pose
     kick = 65536, // official v11: feet-first dive target
     wallRun = 131072, // version 16: travel-driven gait in crawlNormal/Ahead/Phase/Motion
+    legs = 262144, // version 17: SWING LEGS (Command::legWay, body::Targets::legs)
     ventHands = 32768, // version 10: upper-body contact response; native vent legs stay in control
 };
 inline uint32_t crawlHandFlags(unsigned hands) { return (hands & 3u) << 10; }
@@ -65,7 +66,7 @@ inline unsigned crawlHandMask(uint32_t flags) { return (flags >> 10) & 3u; }
 inline uint32_t crawlTouchFlags(unsigned hands) { return (hands & 3u) << 12; }
 inline unsigned crawlTouchMask(uint32_t flags) { return (flags >> 12) & 3u; }
 struct Command {
-    uint32_t magic = 0x53424443, version = 16, bytes = sizeof(Command), flags{};
+    uint32_t magic = 0x53424443, version = 17, bytes = sizeof(Command), flags{};
     uint64_t serial{};
     uint32_t leaseMs = 250, reserved{};
     Vec3 eyes{};   // between the eyes, relative to the feet
@@ -115,12 +116,19 @@ struct Command {
     // Version 16: momentum horizontal pose tuning; no locomotion changes.
     float runBank = .85f, runLean = .5f, runStride = 1.f;
     uint32_t runReserved{};
+    // Version 17, with Flags::legs: where the legs hang from the hips, a unit
+    // vector in the player's level frame (world axes, before the tilt above),
+    // how far the knees are drawn up and how much of the game's pose it takes
+    // over (leg_weight.hpp).
+    Vec3 legWay{0, -1, 0};
+    float legTuck{}, legShare{};
+    uint32_t legReserved{};
 };
 constexpr uint32_t commandBytesV1 = 144, commandBytesV2 = 160, commandBytesV3 = 168, commandBytesV4 = 192,
                    commandBytesV5 = 232, commandBytesV6 = 240, commandBytesV7 = 256, commandBytesV8 = 264,
                    commandBytesV10 = 272, commandBytesV14 = 272,
-                   commandBytesV11 = 288, commandBytesV15 = 288;
-static_assert(sizeof(Hand) == 36 && sizeof(Command) == 304 && offsetof(Command, tilt) == commandBytesV1 &&
+                   commandBytesV11 = 288, commandBytesV15 = 288, commandBytesV16 = 304;
+static_assert(sizeof(Hand) == 36 && sizeof(Command) == 328 && offsetof(Command, tilt) == commandBytesV1 &&
               offsetof(Command, shoot) == commandBytesV2 && offsetof(Command, standUp) == commandBytesV3);
 static_assert(offsetof(Command, crawlNormal) == commandBytesV4 && offsetof(Command, crawlPhase) == 228);
 static_assert(offsetof(Command, crawlMotion) == commandBytesV5);
@@ -128,7 +136,7 @@ static_assert(offsetof(Command, crawlOrigin) == commandBytesV6);
 static_assert(offsetof(Command, crawlStrokes) == commandBytesV7);
 static_assert(offsetof(Command, crawlDistance) == commandBytesV8);
 static_assert(offsetof(Command, kick) == commandBytesV10);
-static_assert(offsetof(Command, runBank) == commandBytesV11);
+static_assert(offsetof(Command, runBank) == commandBytesV11 && offsetof(Command, legWay) == commandBytesV16);
 inline bool commandFormat(uint32_t version, uint32_t bytes) {
     return (version == 1 && bytes == commandBytesV1) || (version == 2 && bytes == commandBytesV2) ||
            (version == 3 && bytes == commandBytesV3) || (version == 4 && bytes == commandBytesV4) ||
@@ -136,7 +144,7 @@ inline bool commandFormat(uint32_t version, uint32_t bytes) {
            (version == 7 && bytes == commandBytesV7) || (version == 8 && bytes == commandBytesV8) ||
            ((version >= 9 && version <= 14) && bytes == commandBytesV14) ||
            ((version == 11 || version == 15) && bytes == commandBytesV11) ||
-           (version == 16 && bytes == sizeof(Command));
+           (version == 16 && bytes == commandBytesV16) || (version == 17 && bytes == sizeof(Command));
 }
 // Earlier custom previews used the official kick bit/offset for run data.
 // Version and byte size identify those packets; new commands use a new bit.
@@ -146,19 +154,26 @@ inline bool legacyRunFormat(const Command& c) {
            (c.version == 15 && c.bytes == commandBytesV15);
 }
 inline bool wallRunCommand(const Command& c) {
-    return (c.version == 16 && (c.flags & wallRun)) || (legacyRunFormat(c) && (c.flags & kick));
+    return (c.version >= 16 && (c.flags & wallRun)) || (legacyRunFormat(c) && (c.flags & kick));
 }
 inline bool kickCommand(const Command& c) {
     return (c.flags & kick) && !legacyRunFormat(c) &&
-           ((c.version == 11 && c.bytes == commandBytesV11) || c.version == 16);
+           ((c.version == 11 && c.bytes == commandBytesV11) || c.version >= 16);
 }
 inline Vec3 runTuning(const Command& c) {
     return c.version == 15 ? c.kick : Vec3{c.runBank, c.runLean, c.runStride};
 }
 inline uint32_t runPadding(const Command& c) { return c.version == 15 ? c.kickReserved : c.runReserved; }
+// SWING LEGS in a command that has them.
+inline bool legsCommand(const Command& c) {
+    return (c.flags & legs) && c.version >= 17;
+}
 inline bool validCrawl(const Command& c) {
-    if (c.flags & ~0x3ffffu) return false;
-    if ((c.flags & wallRun) && c.version != 16) return false;
+    if (c.flags & ~0x7ffffu) return false;
+    if ((c.flags & legs) && (c.version < 17 || !finite(c.legWay) || std::abs(length(c.legWay) - 1) > .01f ||
+                             !(c.legTuck >= 0 && c.legTuck <= 1) || !(c.legShare >= 0 && c.legShare <= 1)))
+        return false;
+    if ((c.flags & wallRun) && c.version < 16) return false;
     if ((c.flags & kick) && !legacyRunFormat(c) && !kickCommand(c)) return false;
     if (kickCommand(c) && (!finite(c.kick) || c.kickReserved)) return false;
     const Vec3 tuning = runTuning(c);
@@ -168,7 +183,7 @@ inline bool validCrawl(const Command& c) {
                                    std::isfinite(tuning.z) && tuning.z >= .5f && tuning.z <= 1.5f &&
                                    !runPadding(c))) &&
                (c.version < 14 || (std::isfinite(c.crawlDistance) && c.crawlDistance >= 0 &&
-                                   c.crawlDistance <= 1.396264f)) && (c.version >= 11 && c.version <= 16) &&
+                                   c.crawlDistance <= 1.396264f)) && (c.version >= 11 && c.version <= 17) &&
             !(c.flags & (standing | kneel | crawl | crawlPlanted | crawlHandSync | crawlLeftHeld |
                 crawlRightHeld | crawlLeftTouch | crawlRightTouch | crawlTurnAway | ventHands)) &&
             !kickCommand(c) &&
@@ -179,23 +194,23 @@ inline bool validCrawl(const Command& c) {
                 std::isfinite(c.crawlPhase) && c.crawlPhase >= 0 && c.crawlPhase <= 6.283186f &&
                 std::isfinite(c.crawlMotion) && c.crawlMotion >= .25f && c.crawlMotion <= 80.f));
     if (c.flags & ventHands)
-        return (c.version >= 10 && c.version <= 16) &&
+        return (c.version >= 10 && c.version <= 17) &&
             !(c.flags & (crawl | crawlPlanted | crawlHandSync | crawlTurnAway)) &&
             finite(c.crawlNormal) && std::abs(length(c.crawlNormal) - 1) < .01f && finite(c.floor);
     if ((crawlTouchMask(c.flags) || (c.flags & crawlTurnAway)) &&
-        (!(c.flags & crawlHandSync) || c.version < 9 || c.version > 16))
+        (!(c.flags & crawlHandSync) || c.version < 9 || c.version > 17))
         return false;
-    if (crawlHandMask(c.flags) && (!(c.flags & crawlHandSync) || c.version < 9 || c.version > 16))
+    if (crawlHandMask(c.flags) && (!(c.flags & crawlHandSync) || c.version < 9 || c.version > 17))
         return false;
-    if ((c.flags & crawlHandSync) && (!(c.flags & crawlPlanted) || c.version < 8 || c.version > 16))
+    if ((c.flags & crawlHandSync) && (!(c.flags & crawlPlanted) || c.version < 8 || c.version > 17))
         return false;
     if ((c.flags & crawlHandSync) && c.version >= 9 &&
         (!std::isfinite(c.crawlDistance) || c.crawlDistance < .1f || c.crawlDistance > 1.f))
         return false;
-    if ((c.flags & crawlPlanted) && (!(c.flags & crawl) || c.version < 7 || c.version > 16 ||
+    if ((c.flags & crawlPlanted) && (!(c.flags & crawl) || c.version < 7 || c.version > 17 ||
                                    !finite(c.crawlOrigin)))
         return false;
-    return !(c.flags & crawl) || ((c.version >= 5 && c.version <= 16) &&
+    return !(c.flags & crawl) || ((c.version >= 5 && c.version <= 17) &&
         (c.version < 6 || (std::isfinite(c.crawlMotion) && c.crawlMotion >= 0 && c.crawlMotion <= 1)) &&
         finite(c.crawlNormal) && finite(c.crawlAhead) &&
         finite(c.crawlStep) && std::abs(length(c.crawlNormal) - 1) < .01f &&

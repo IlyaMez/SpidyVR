@@ -1882,6 +1882,27 @@ the expected start. Its report also lists every physics step of the swing.
 frame carries three scene views; the report's `render_memory` shows what they
 used, and the check fails if any frame's render memory did not fit.
 
+A whole VR session runs on the simulated headset, `spidy_sim_headset.dll`, an
+OpenXR runtime that shows its frames to nobody. It is used only where it is named,
+never by the launcher:
+
+```powershell
+python tools\run_game_vr.py --auto-launch --xr-runtime build\windows-ninja\spidy_sim_headset.json --stop-after 120
+python tools\sim_headset.py state              # what the session shows and what the hands do
+python tools\sim_headset.py press a            # a button, as the player would press it
+python tools\sim_headset.py picture opening    # both eyes, as reports\sim-headset\opening-0.png and -1.png
+```
+
+`sim_headset.Headset()` moves the head and hands and holds sticks, grips and
+triggers from a script. Back up the saves first, and play on an empty profile: the
+game saves over the one it has.
+
+A session's report says what stood in the way: `view_switches` (each stay on the
+game's screen with its reasons, asks, presses and what the game got), `strikes`
+with `refused`, `blocked` and `came_to_nothing`, and in a session that never
+started VR `problem`: `windows_policy`, `antivirus`, `administrator` or
+`game_restart`.
+
 For the next integration session, load free roam and run
 `python tools\capture_game_state.py`. It checks the running executable's SHA-256,
 scans up to 8 GiB of cacheable private writable memory within a 45-second budget, and samples

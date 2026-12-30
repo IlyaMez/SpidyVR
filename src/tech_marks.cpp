@@ -493,6 +493,50 @@ void appendPadLayerSign(std::vector<Vertex>& out, Pose hand, Vec3 viewer, float 
         hud.text(padLayerHint, {textWidth(padLayerHint, hint) * -.5f, y0 + margin}, hint, line, 1, .12f);
     });
 }
+void appendLesson(std::vector<Vertex>& out, const combat_lesson::View& view, Vec3 viewer, float pixelAngle) {
+    using namespace combat_lesson;
+    if (!view.shown || !finite(view.panel.position) || !finite(viewer) || !std::isfinite(pixelAngle) ||
+        pixelAngle <= 0)
+        return;
+    const auto& q = view.panel.orientation;
+    const Vec3 c = view.panel.position;
+    const Words say = words(view);
+    constexpr float w = halfWidth, h = .13f, left = -w + .035f, room = 2 * w - .07f;
+    Hud hud(out, c, q.rotate({1, 0, 0}), q.rotate({0, 1, 0}), q.rotate({0, 0, 1}),
+            pixelAngle * std::max(length(viewer - c), .3f));
+    // The menus' plate ruled above and below, an amber bar at its left.
+    hud.plain([&] { hud.fill({-w, -h}, {w, -h}, {w, h}, {-w, h}, panel, .7f); });
+    hud.lit(0, [&] {
+        const float half = std::max(.0011f, .7f * hud.px());
+        hud.bar({-w, h}, {w, h}, half, line, .9f);
+        hud.bar({-w, -h}, {w, -h}, half, line, .9f);
+        hud.bar({-w, -h}, {-w, h}, .0024f, amber);
+    });
+    const bool done = view.step == Step::done;
+    const auto put = [&](const char* words, float y, float height, Vec3 color, float weight, float most) {
+        hud.text(words, {left, y}, fittedHeight(words, height, most), color, 1, weight);
+    };
+    hud.plain([&] {
+        put(say.title, .074f, .032f, cyan, .13f, done ? room : room - .16f);
+        put(say.first, .022f, .026f, line, .11f, room);
+        put(say.second, -.024f, .026f, line, .11f, room);
+        put(view.passed ? "GOT IT" : say.hint, -.071f, .026f, view.passed ? cyan : amber, .13f, room);
+        put(say.foot, -.111f, .015f, text, .11f, room);
+    });
+    // The four steps, top right: done ones filled, this one lit.
+    if (!done)
+        hud.plain([&] {
+            const int now = static_cast<int>(view.step);
+            for (int i = 0; i < steps; ++i) {
+                const Flat at{w - .135f + .033f * static_cast<float>(i), .09f};
+                hud.arc(at, .0115f, .0014f, i == now ? amber : line, i > now ? .5f : 1.f, 0, 2 * pi, 4);
+                if (i < now || (i == now && view.passed))
+                    hud.diamond(at, .0075f, cyan);
+            }
+        });
+    if (view.skip > 0)
+        hud.plain([&] { hud.bar({-w, -h}, {-w + 2 * w * view.skip, -h}, .0035f, amber); });
+}
 void appendImpact(std::vector<Vertex>& out, const ImpactView& impact, Vec3 viewer, float pixelAngle) {
     const float distance = length(viewer - impact.point);
     if (!finite(impact.point) || !finite(viewer) || !std::isfinite(pixelAngle) || pixelAngle <= 0 ||

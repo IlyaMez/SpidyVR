@@ -20,7 +20,7 @@ import _thread
 from collections import deque
 from capture_game_state import Game, find_game, open_process, close
 from bridge_game import (ROOT, HOOKS, prepare, snapshot as bridge_snapshot, GameNeedsRestart, other_build_text,
-                         spidy_folder, staged)
+                         spidy_folder, staged, start_problem)
 from inspect_game import PE, EXPECTED_VERSION
 from observe_game import call_remote, call_with_payload, modules
 from probe_stereo_gpu import MAX_EYE_SIZE, discover_queue, snapshot as gpu_snapshot, save_eye_images
@@ -532,7 +532,9 @@ class Startup:
     def ended(self, error, modules_of=modules):
         if self.reported or (isinstance(error, KeyboardInterrupt) and 'game_pid' not in self.fields):
             return  # written already, or cancelled before anything started
-        report = dict(stage=self.stage, error=str(error) or type(error).__name__,
+        # problem: whether Windows, an antivirus or the game's own process kept Spidy out (start_problem). A
+        # controller or a prompt in the way is never one of these: those are in view_switches, of a session that ran.
+        report = dict(stage=self.stage, error=str(error) or type(error).__name__, problem=start_problem(error),
                       cancelled=isinstance(error, KeyboardInterrupt), vr_started=False,
                       free_commit_mb=free_commit_mb(), **self.fields)
         try:
@@ -585,6 +587,82 @@ CAMERA_MOVERS = {0x3871fd8: 'follow', 0x38720d0: 'combat', 0x38727f0: 'death', 0
                  0x38721e0: 'look', 0x38728f0: 'look_game', 0x3872a08: 'melee_animation',
                  0x385b3f0: 'relative_animation', 0x3872c18: 'turret', 0x3872d28: 'vehicle',
                  0x4f76d90: 'photo_mode'}
+
+
+class ViewSwitches:
+    """When the headset's view left VR play for the game's screen and when it came back, from the session's samples:
+    the camera and the reason, what the game asked for, and what the player pressed against what the game got. A
+    player stuck in front of a prompt reads as a stay with an `asked` that never was among the `sent`."""
+    MOST = 400       # stays kept, the newest
+    NAMES = 12       # different asks, cameras and presses kept for one stay
+    STUCK_S = 10     # an ask unanswered this long, with the player pressing something, is said on the console
+
+    def __init__(self):
+        self.stays = deque(maxlen=self.MOST)
+        self.seconds = {}
+        self.count = 0
+        self.stay = self.view = self.last = None
+        self.asked_since = self.told = 0
+        self.pressed_since_ask = set()
+
+    @staticmethod
+    def _view(sample):
+        shown = sample.get('presentation')
+        return {'immersive': 'vr', 'flat': 'chosen_screen', 'game_screen': 'screen',
+                'game_screen_3d': 'screen'}.get(shown)
+
+    def _keep(self, name, value):
+        if value and value not in self.stay[name] and len(self.stay[name]) < self.NAMES:
+            self.stay[name].append(value)
+
+    def take(self, sample):
+        """One sample in; a line for the console, or None."""
+        now, view = sample['seconds'], self._view(sample)
+        if self.view and self.last is not None:
+            self.seconds[self.view] = self.seconds.get(self.view, 0)+now-self.last
+        self.last = now
+        if view and view != self.view:
+            if self.stay:
+                self.stay.update(until=now, back=view == 'vr')
+                self.stay = None
+            if view != 'vr' and self.view is not None:
+                self.count += 1
+                self.stay = dict(at=now, view=view, until=None, back=False, why=[], cameras=[], asked=[], pressed=[],
+                                 sent=[])
+                self.stays.append(self.stay)
+            self.view = view
+            self.asked_since = 0
+        if not self.stay:
+            return None
+        demand = sample.get('prompt_demand', 0)
+        for reason in sample.get('gate', ()):
+            self._keep('why', reason)
+        self._keep('cameras', sample.get('camera_mover'))
+        self._keep('asked', demand_name(demand))
+        for button in sample.get('vr_buttons') or ():
+            self._keep('pressed', button)
+        sent = int(sample.get('pad_buttons') or '0', 16)
+        self._keep('sent', demand_name(sent))
+        # What the game asks for by a button of its own: the triggers' and sticks' asks are not in pad_buttons.
+        wanted = demand & 0xffff
+        if not wanted or sent & wanted:
+            self.asked_since = 0
+            self.pressed_since_ask.clear()
+            return None
+        if not self.asked_since:
+            self.asked_since = now
+        self.pressed_since_ask.update(sample.get('vr_buttons') or ())
+        if now-self.asked_since < self.STUCK_S or not self.pressed_since_ask or self.told == wanted:
+            return None
+        self.told = wanted
+        return (f"The game's screen has asked for {demand_name(demand)} for {self.STUCK_S} s without getting it "
+                f"(pressed: {', '.join(sorted(self.pressed_since_ask))}). In VR: {named_controls(demand)}. SWITCH TO "
+                'GAME SCREEN in the pause menu plays the moment with the controllers as an Xbox controller.')
+
+    def report(self):
+        return dict(leaves=self.count, seconds={k: round(v, 1) for k, v in self.seconds.items()},
+                    stays=[dict(s, at=round(s['at'], 2), until=None if s['until'] is None else round(s['until'], 2))
+                           for s in self.stays])
 
 
 # What the VR settings (the SPIDY VR tab in the game's Settings, and X) changed, as XrData reports it. A session
@@ -786,15 +864,16 @@ def reachable_in_play(word):
 # see), in PAD_BUTTONS' order; LT and RT are the triggers' own.
 NAMED_CONTROLS = ((0x1, 'the right stick pushed up'), (0x2, 'the right stick pushed down'),
                   (0x4, 'the right stick pushed left'), (0x8, 'the right stick pushed right'), (0x10, 'Menu'),
-                  (0x20, "the phone's MENU"), (0x40, 'a click of the left stick'), (0x80, 'a click of the right stick'),
+                  (0x20, 'the menu button'), (0x40, 'a click of the left stick'), (0x80, 'a click of the right stick'),
                   (0x100, 'the left trigger'), (0x200, 'the right trigger'), (0x1000, 'A'), (0x2000, 'B'),
                   (0x4000, 'X'), (0x8000, 'Y'))
 
 
-def named_controls(word):
+def named_controls(word, trigger_webs=False):
     """What a player in a headset presses for a packed demand, or None for nothing. The game's right stick is
     not among them: in VR play that stick turns the player. Both bumpers together are X's (since October 24),
-    unless the game names its own X too; a trigger is its bumper only when that one is named alone."""
+    unless the game names its own X too; a trigger is its bumper only when that one is named alone. With
+    `trigger_webs` (WEB BUTTON: TRIGGER) the grips answer for the triggers, which shoot the webs."""
     controls = []
     pair = word & 0x300 == 0x300 and not word & 0x4000
     for bit, control in NAMED_CONTROLS:
@@ -815,16 +894,18 @@ def named_controls(word):
         controls.append('the left stick (any way)')
     if not controls:
         return None
+    if trigger_webs:
+        controls = [control.replace('trigger', 'grip') for control in controls]
     return ' + '.join(controls) + (', held' if word >> 18 & 1 else '')
 
 
-def prompts_line(word):
+def prompts_line(word, trigger_webs=False):
     """What the session log says when the game asks a player for a button, or None for nothing."""
     asked = demand_name(word)
     if not asked:
         return None
     notes = []
-    press = named_controls(word)
+    press = named_controls(word, trigger_webs)
     if press:
         notes.append(f'in VR: {press}')
     if word >> 23 & 15 or word >> 28 & 1:
@@ -1176,6 +1257,12 @@ def rope_snapshot(game, address):
                     passed=struct.unpack_from('<I', raw, 92)[0] if version >= 3 else 0)
     return None
 STRIKE_PHASES = ('idle', 'flying', 'hanging')
+# Why a fist swung in a fight opened no web strike (web_strike.hpp's Refusal), in its order.
+STRIKE_REFUSALS = ('none', 'too_slow', 'across', 'web_hand', 'cooldown', 'nobody_marked', 'off_target',
+                   'out_of_range', 'no_line_of_sight', 'other_enemy')
+# The same in the words a report is sorted by.
+MISS_CAUSES = dict(missed_gesture=('too_slow', 'across', 'off_target'), wrong_target=('nobody_marked', 'other_enemy'),
+                   cooldown=('web_hand', 'cooldown'), out_of_reach=('out_of_range', 'no_line_of_sight'))
 
 
 def strike_snapshot(game, address):
@@ -1184,12 +1271,15 @@ def strike_snapshot(game, address):
     progress, the flow's count, and the latest strike and blow. One enemy at a time: `locked` is the enemy a blow
     locked the player onto, `knockouts` those his blows knocked out, `swung` the strikes a fist opened by
     travelling the called way, `strike_called` the strikes' blows that answered a call, and `passed_over` the
-    swings that pointed at another enemy than the marked one and opened nothing."""
+    swings that pointed at another enemy than the marked one and opened nothing. `refused` counts every swing in a
+    fight that opened no strike by why (STRIKE_REFUSALS), `last_refused` the latest one's; `blocked` the blows an
+    enemy's guard stopped; `came_to_nothing` the same sorted into missed gesture, wrong target, guard, cooldown and
+    out of reach."""
     for _ in range(8):
-        raw = game.read(address, 328)
-        if len(raw) != 328:
+        raw = game.read(address, 424)
+        if len(raw) != 424:
             return None
-        if struct.unpack_from('<3I', raw) != (0x53535452, 3, 328):
+        if struct.unpack_from('<3I', raw) != (0x53535452, 4, 424):
             raise RuntimeError('Strike protocol mismatch')
         if struct.unpack_from('<Q', raw, 16)[0] & 1 or raw[16:24] != game.read(address+16, 8):
             continue
@@ -1206,6 +1296,8 @@ def strike_snapshot(game, address):
         locked, knockouts = struct.unpack_from('<2Q', raw, 272)
         cue_locked, = struct.unpack_from('<I', raw, 300)
         swung, strike_called, passed_over = struct.unpack_from('<3Q', raw, 304)
+        refused = dict(zip(STRIKE_REFUSALS, struct.unpack_from('<10Q', raw, 328)))
+        blocked, last_refused = struct.unpack_from('<QI', raw, 408)
         return dict(status=struct.unpack_from('<I', raw, 12)[0], opened=opened, landed=landed, missed=missed,
                     calls=calls, called=called, missed_calls=missed_calls, last_called=bool(last_called),
                     cue=dict(target=hex(cue_target), way=CUE_WAYS[cue_way] if cue_way < len(CUE_WAYS) else cue_way,
@@ -1215,6 +1307,11 @@ def strike_snapshot(game, address):
                     locked=hex(locked), knockouts=knockouts,
                     knockout_point=[round(x, 3) for x in struct.unpack_from('<3f', raw, 288)],
                     swung=swung, strike_called=strike_called, passed_over=passed_over,
+                    refused={why: n for why, n in refused.items() if n}, blocked=blocked,
+                    last_refused=STRIKE_REFUSALS[last_refused] if last_refused < len(STRIKE_REFUSALS)
+                    else last_refused,
+                    came_to_nothing=dict({cause: sum(refused[why] for why in whys)
+                                          for cause, whys in MISS_CAUSES.items()}, guard=blocked),
                     held=held, blows=blows, heavies=heavies, launches=launches, juggles=juggles, slams=slams,
                     finishers=finishers, flown=flown, unflown=unflown,
                     phase=STRIKE_PHASES[phase] if phase < len(STRIKE_PHASES) else phase, hand=hand, flow=flow,
@@ -2707,6 +2804,7 @@ def session(a, startup):
         previous = None
         printed_controllers = printed_eye_aim = None
         printed_prompt = 0
+        views_shown = ViewSwitches()
         printed_dimensions=False
         renewed=0
         stop_requested=False
@@ -2791,6 +2889,7 @@ def session(a, startup):
                         shooter=shooter, shooter_samples=list(shooter_samples),
                         slow_motion=slow_motion, slow_motion_samples=list(slow_motion_samples), hud=hud_last,
                         haptics=haptics_last, prompts=prompt_section(list(samples)),
+                        view_switches=views_shown.report(),
                         ray_samples=list(ray_samples), appearance=appearance, streaming=streaming, pacing=paced,
                         flip_reprojection=reprojection, eye_jobs=eye_jobs,
                         render_memory=render_memory, scene_pool=scene_pool(), timing=timing, network=links,
@@ -2895,7 +2994,7 @@ def session(a, startup):
                         # One row per web strike opened or ended and per blow landed.
                         if any(fight[k] != (strikes or {}).get(k)
                                for k in ('opened', 'landed', 'missed', 'blows', 'calls', 'knockouts', 'locked',
-                                         'passed_over')):
+                                         'passed_over', 'refused', 'blocked')):
                             strike_samples.append(dict(fight, seconds=round(time.monotonic()-started, 3)))
                         strikes = fight
                     focus = focus_snapshot(game, rays['SpidyFocusData']) or focus
@@ -3111,10 +3210,12 @@ def session(a, startup):
                         printed_eye_aim = eyes
                     # And what the game asks for, each time it asks for something new: the moments that
                     # used to stop a player are the ones where this names a button VR play never had.
+                    if stuck := views_shown.take(sample):
+                        print(stuck, flush=True)
                     asked = sample.get('prompt_last_demand', 0)
                     if asked and asked != printed_prompt:
                         printed_prompt = asked
-                        line = prompts_line(asked)
+                        line = prompts_line(asked, sample.get('vr_settings', {}).get('trigger_webs', False))
                         if line:
                             print(line, flush=True)
                     state = (sample['status'], sample['message'])

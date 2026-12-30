@@ -77,6 +77,34 @@ def version_tuple(text):
         return None
 
 
+# Windows' error codes for a file it will not run, by who said no. Neither has to do with the game, the headset
+# or a controller: the session's report names them apart (`problem` in run_game_vr.py's Startup).
+WINDOWS_BLOCKS = {
+    4551: 'windows_policy',  # an Application Control policy: Smart App Control, or a workplace's
+    1260: 'windows_policy',  # a group policy
+    577: 'windows_policy',   # a signature the policy asks for
+    225: 'antivirus',        # taken for a virus, not opened
+    226: 'antivirus',        # taken for a virus, deleted
+}
+
+
+class Blocked(RuntimeError):
+    """Windows kept one of Spidy's files from running. `problem`: who said no (WINDOWS_BLOCKS)."""
+
+    def __init__(self, message, problem):
+        super().__init__(message)
+        self.problem = problem
+
+
+def start_problem(error):
+    """What kind of trouble `error` is, for the report of a session that never started VR; None: any other."""
+    if named := getattr(error, 'problem', None):
+        return named
+    if isinstance(error, GameNeedsRestart):
+        return 'game_restart'
+    return WINDOWS_BLOCKS.get(getattr(error, 'winerror', None))
+
+
 def load_refusal(name, held, local_error=None, system=None, version=file_version):
     """What the session says when the game did not load Spidy's module `name`, with what can be told from
     outside the game: `held`, the game's modules (observe_game.modules); `local_error`, Windows' error code
@@ -86,6 +114,15 @@ def load_refusal(name, held, local_error=None, system=None, version=file_version
     text = f"Spider-Man did not load Spidy's module {name}."
     if local_error:
         text += f' Loading it here, Windows says: {c.FormatError(local_error).strip()} (error {local_error}).'
+    if WINDOWS_BLOCKS.get(local_error) == 'windows_policy':
+        return text + (" That is Windows itself, not the game, your headset or a controller: Smart App Control, or a "
+                       "rule set by whoever manages this PC, does not let Spidy's unsigned files run. Windows "
+                       'Security > App & browser control shows whether Smart App Control is on. While it blocks '
+                       'them, Spidy cannot start in the game.')
+    if WINDOWS_BLOCKS.get(local_error) == 'antivirus':
+        return text + (' That is the antivirus on this PC, not the game, your headset or a controller: allow the '
+                       'Spidy folder in it and bring back what it took (its quarantine or protection history), or '
+                       'unpack Spidy again. Then close the game and press START VR again.')
     for module in held:
         if module['name'].lower() not in CPP_RUNTIME:
             continue
@@ -136,7 +173,9 @@ def prepare(pid, process, dll=DLL, staging=STAGING,
                           (str(path)+'\0').encode('utf-16-le'))
         loaded = next((x for x in modules(pid) if x['name'].lower() == dll.name.lower()), None)
     if not loaded:
-        raise RuntimeError(load_refusal(dll.name, modules(pid), local_load_error(path)))
+        code = local_load_error(path)
+        said = load_refusal(dll.name, modules(pid), code)
+        raise Blocked(said, WINDOWS_BLOCKS[code]) if code in WINDOWS_BLOCKS else RuntimeError(said)
     if pathlib.Path(loaded['path']).resolve() != path:
         raise RuntimeError('Bridge failed to load from the expected staging path')
     local = load_library(str(path))

@@ -93,6 +93,7 @@ def exit_status(game):
 class NeedsAdministrator(RuntimeError):
     """The game runs as administrator and this session does not, so Windows refuses every way into the
     game. Nothing but starting Spidy as administrator, or the game without, changes that."""
+    problem='administrator'
 
 
 def elevated(pid=None):

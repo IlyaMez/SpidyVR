@@ -1,5 +1,6 @@
 #pragma once
 #include "body_calibration.hpp"
+#include "combat_lesson.hpp"
 #include "gadget_wheel.hpp"
 #include "web_visual.hpp"
 
@@ -35,6 +36,8 @@ void appendSlowMotionMeter(std::vector<Vertex>& out, const SlowMotionView& view,
                            float pixelAngle, float seconds);
 // The pad layer's sign: a tag as the knockout's over the right wrist.
 void appendPadLayerSign(std::vector<Vertex>& out, Pose hand, Vec3 viewer, float pixelAngle);
+// The combat lesson's panel: a menu's plate with an amber bar at its left.
+void appendLesson(std::vector<Vertex>& out, const combat_lesson::View&, Vec3 viewer, float pixelAngle);
 // A landed blow: a hit marker's four strokes springing out and a ring going
 // out from it, amber for a hard blow, two rings for a finisher; the count
 // on a callout.

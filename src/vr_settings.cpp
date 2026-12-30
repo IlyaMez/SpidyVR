@@ -142,6 +142,8 @@ constexpr const char* playStyleChoices[] = {"ARCADE", "BALANCED", "PRO", "CUSTOM
 static_assert(std::size(playStyleChoices) == presetCount + 1);
 // CUTSCENES, a switch named by where a scene plays.
 constexpr const char* cutsceneChoices[] = {"GAME SCREEN", "FIRST PERSON"};
+constexpr const char* wallViewChoices[] = {"STAY UPRIGHT", "WALL IS FLOOR"};
+constexpr const char* combatLessonChoices[] = {"OFF", "NEXT FIGHT"};
 } // namespace
 
 std::span<const int> steps(Item item) {
@@ -417,6 +419,14 @@ template <class V> auto switchOf(Item item, V& v) -> decltype(&v.aimMarkers) {
         return &v.steadyHud;
     case Item::cutscenes:
         return &v.firstPersonCutscenes;
+    case Item::wallView:
+        return &v.standOnWalls;
+    case Item::combatLesson:
+        return &v.combatLesson;
+    case Item::swingLegs:
+        return &v.swingLegs;
+    case Item::pumpSprint:
+        return &v.pumpSprint;
     default:
         return nullptr;
     }
@@ -466,9 +476,9 @@ Values sanitized(Values v) {
     v.automaticHandThreshold = std::clamp(v.automaticHandThreshold, 50, 300);
     return v;
 }
-const std::array<Row, 99>& rows() {
+const std::array<Row, 103>& rows() {
     // The help fits the game's description column beside the rows.
-    static const std::array<Row, 99> all{{
+    static const std::array<Row, 103> all{{
         {Item::none, "WEBS", nullptr, {}},
         {Item::webStyle, "WEB STYLE",
          "Arcade: webs pass lamp posts, signs and cars, and swings stay above the street.", webStyleChoices},
@@ -726,6 +736,15 @@ const std::array<Row, 99>& rows() {
          cutsceneChoices},
         {Item::comfortVignette, "COMFORT VIGNETTE",
          "Darkens the edge of your view as you swing, fall or turn. Eases motion sickness.", levelChoices},
+        // December 30, for players whom a view turning onto a wall takes by surprise.
+        {Item::wallView, "VIEW ON WALLS",
+         "A wall you stand on becomes your floor, or the horizon always stays level.", wallViewChoices},
+        {Item::combatLesson, "COMBAT LESSON",
+         "Your next fight teaches a web strike, a yank, a dodge and a counter.", combatLessonChoices},
+        {Item::swingLegs, "SWING LEGS",
+         "Experimental: your legs stretch, trail and tuck with the swing's weight.", {}},
+        {Item::pumpSprint, "PUMP TO SPRINT",
+         "Experimental: swing your arms like a runner as you walk, and you sprint.", {}},
         {Item::realisticFlips,
          "REALISTIC FLIPS",
          "Momentum rotation from arms and webs. FLIPS also enables left-stick steering.",
@@ -773,8 +792,9 @@ const std::array<Screen, categoryCount>& screens() {
     // VR SETUP is also the first-time setup (game_menu's beginSetup): the choices to make before the first
     // swing, the body's calibration last, as it follows them.
     static constexpr Item setup[] = {
-        Item::playStyle, Item::webButton, Item::comfortVignette, Item::smoothTurn, Item::snapTurn,
-        Item::seated,    Item::height,    Item::cutscenes,       Item::calibrate,
+        Item::playStyle, Item::webButton, Item::comfortVignette, Item::wallView,  Item::smoothTurn,
+        Item::snapTurn,  Item::seated,    Item::height,          Item::cutscenes, Item::combatLesson,
+        Item::calibrate,
     };
     static constexpr Item webs[] = {
         Item::webStyle, Item::aimMarkers, Item::airWebs,
@@ -786,14 +806,15 @@ const std::array<Screen, categoryCount>& screens() {
         Item::swingSpeed, Item::weight, Item::elasticWeb, Item::softRelease,
         Item::swingAssist, Item::webSlingshot, Item::airSlingshot, Item::slingshotSpeed,
         Item::betterClimbing, Item::singleHandYankStrength, Item::twoHandZip, Item::ropeSteering,
+        Item::swingLegs,
     };
     static constexpr Item movement[] = {
         Item::nativeRun,     Item::nativeRunAt,          Item::runCurve,          Item::steadyStates,
+        Item::pumpSprint,
         Item::spidyRun,      Item::spidyRunFromStanding, Item::spidyRunJump,      Item::momentumLeap,
         Item::earlyJump,     Item::softLanding,          Item::webLandingSmooth,  Item::webLandingImpact,
         Item::handClimb,     Item::joystickRunCamera,    Item::wallRunCameraTilt, Item::combatResponsive,
         Item::combatVisuals, Item::halfPunchDamage,      Item::airFists,          Item::enemyTypes,
-        Item::runLogs,
     };
     static constexpr Item flips[] = {
         Item::realisticFlips, Item::flips, Item::controlledFlips, Item::flipSpeed,
@@ -809,6 +830,8 @@ const std::array<Screen, categoryCount>& screens() {
     static constexpr Item display[] = {
         Item::screenSize, Item::screenDepth, Item::hud, Item::steadyHud,
         Item::uiStyle, Item::nearClip, Item::recordingFov, Item::recordingSmoothing,
+        // Here since December 30, with the recording: MOVEMENT is as long as a page gets.
+        Item::runLogs,
     };
     static const std::array<Screen, categoryCount> all{{
         {"Setup", "VR SETUP", setup},
@@ -844,6 +867,8 @@ const char* inactiveReason(Item item, const Values& v) {
         return !v.spidyRun && !v.webLandingSmooth ? "Enable Spidy run or Smooth web landing first." : nullptr;
     case Item::webLandingImpact:
         return !v.webLandingSmooth ? "Enable Smooth web landing first." : nullptr;
+    case Item::wallRunCameraTilt:
+        return !v.standOnWalls ? "View on walls stays upright, so nothing banks it." : nullptr;
     case Item::controlledFlips:
         return v.realisticFlips ? "Realistic flips takes priority over Controlled flips." : nullptr;
     case Item::flips:
@@ -1130,6 +1155,10 @@ constexpr TabOnly tabOnly[] = {
     {"web_lines", &Values::webLines, nullptr},
     {"air_fists", &Values::airFists, nullptr},
     {"comfort_vignette", nullptr, &Values::comfortVignette},
+    {"stand_on_walls", &Values::standOnWalls, nullptr},
+    {"combat_lesson", &Values::combatLesson, nullptr},
+    {"swing_legs", &Values::swingLegs, nullptr},
+    {"pump_sprint", &Values::pumpSprint, nullptr},
 };
 } // namespace
 std::string tabOnlyText(const Values& v) {

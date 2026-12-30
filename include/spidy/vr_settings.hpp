@@ -76,10 +76,10 @@ struct Values {
     // second (the tab's FLIP SPEED; FlipMotion::speed): 180 since October 9,
     // a quarter slower than the flips' first 240.
     int flipSpeed = 180;
-    // Walking a wall or stopped on it, your view turns so that the wall is
-    // your floor (GameTrackingRig::standOnWalls); off, you stay upright
-    // beside it. On unless run_game_vr.py's --no-stand-on-walls turns it off:
-    // the tab and the launcher do not offer it (since October 15).
+    // VIEW ON WALLS: walking a wall or stopped on it, your view turns so that
+    // the wall is your floor (GameTrackingRig::standOnWalls); STAY UPRIGHT,
+    // the horizon stays level beside it, the wall run's bank left out too. A
+    // row again since December 30 (it had none from October 15 on).
     bool standOnWalls = true;
     // Experimental physical hand pulls, solid palms and crawling body poses.
     bool handClimb = false;
@@ -339,6 +339,18 @@ struct Values {
     // OFF (the default: as before), 1 LOW, 2 MEDIUM, 3 HIGH. The first-time
     // setup starts a new player on LOW.
     int comfortVignette = 0;
+    // COMBAT LESSON (combat_lesson.hpp): the next fight asks for a web strike,
+    // a yank, a dodge and a counter, one at a time, and then this goes off
+    // again. The first-time setup starts a new player with it on.
+    bool combatLesson = false;
+    // SWING LEGS (leg_weight.hpp): experimental, off unless chosen: in the air
+    // the body's legs follow the swing's weight instead of the game's one
+    // falling pose. The legs alone: no view, hand, web or path changes with it.
+    bool swingLegs = false;
+    // PUMP TO SPRINT (pump_sprint.hpp): experimental, off unless chosen:
+    // running arms hold the game's sprint while the stick walks forward on
+    // the ground, hands free and no fight on.
+    bool pumpSprint = false;
     bool operator==(const Values&) const = default;
 };
 inline constexpr int eyeAimShots = 1, eyeAimZips = 2;
@@ -481,8 +493,12 @@ enum class Item : uint8_t {
     playStyle,
     cutscenes,
     comfortVignette,
+    wallView,
+    combatLesson,
+    swingLegs,
+    pumpSprint,
 };
-inline constexpr Item lastItem = Item::comfortVignette;
+inline constexpr Item lastItem = Item::pumpSprint;
 // Where a row shows: in the tab; on the pause menu's first page instead,
 // under RESUME: VR VIEW (the user, October 15: "move the VIEW: GAME SCREEN to
 // the first menu (the one with resume)"); or only in the launcher's options:
@@ -506,7 +522,7 @@ struct Row {
     Place place{};
 };
 // Stable row/setting numbers; categories below determine presentation order.
-const std::array<Row, 99>& rows();
+const std::array<Row, 103>& rows();
 const Row* rowFor(Item);
 enum class Category : uint8_t { setup, webs, swinging, movement, flips, feedback, display, count };
 inline constexpr size_t categoryCount = static_cast<size_t>(Category::count);

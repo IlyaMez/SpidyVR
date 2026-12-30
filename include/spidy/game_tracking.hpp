@@ -364,7 +364,7 @@ class GameTrackingRig {
         buttonsChanged_ |= on != triggerWebs_;
         triggerWebs_ = on;
     }
-    // Whether the view turns onto a wall the player stands on (the STAND ON
+    // Whether the view turns onto a wall the player stands on (the VIEW ON
     // WALLS setting); on until set. Off, it stays upright: beside the swing's
     // wall, stood off the game's crawl. Switched off on a wall, the view turns
     // back level. reset() keeps it.

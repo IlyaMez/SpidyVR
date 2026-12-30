@@ -1216,6 +1216,127 @@ class PausePress {
     float held_{}, tap_{};
     uint32_t pauses_{};
 };
+// The menu button while the game names its Back ("Press [BTN_SELECT] to open
+// the Gadget Page"): Back, not Start.
+//
+// No Touch or Index control is the game's Back. In VR play the phone's MENU
+// sends it, but a prompt for it can stand in a scripted shot, on the game
+// screen, where there is no phone to draw: there the menu button was Start and
+// nothing answered the prompt (two players' reports in December, at the shot
+// that has the story's own phone in the hand). So while the game names Back the
+// menu button is that, on its screen and in play alike, standing or seated. A
+// press keeps what it began as until it is let go; with no Back named it is the
+// pause it always was, and both thumbsticks held in pause at any time.
+//
+// A controller whose menu button never arrives (an Index, a Quest under
+// SteamVR: PausePress) has only that hold of both sticks, so there the hold is
+// the Back the game names.
+class MenuPress {
+  public:
+    // allowed: the controllers drive the game (any mapping but none). menu: the
+    // button is down. named: the game names its Back now. True while the press
+    // is Back: its Start must not go out.
+    bool update(bool allowed, bool menu, bool named) {
+        if (menu && !down_ && allowed) {
+            seen_ = true;
+            back_ = named;
+            presses_ += named;
+        }
+        down_ = menu;
+        back_ = back_ && menu && allowed;
+        return back_;
+    }
+    // What a hold of both thumbsticks sends.
+    uint16_t hold(bool named) const {
+        return named && !seen_ ? back : start;
+    }
+    // The menu button has been pressed: this controller has one.
+    bool seen() const {
+        return seen_;
+    }
+    // Presses that were the game's Back.
+    uint32_t presses() const {
+        return presses_;
+    }
+
+  private:
+    bool down_{}, back_{}, seen_{};
+    uint32_t presses_{};
+};
+// A real controller in the game's first slot that holds something down while
+// nobody uses it. Its state and the VR controllers' go to the game
+// together, a button of either is down, so one it held the VR controllers could
+// not press at all: lorax69's RB in the Settings (0.8.5), and a December 29
+// report of a first swing that never went on had such a controller in its log
+// too. Held for stuckMs with nothing else on that
+// controller touched, while the VR controllers are in use, it is set aside
+// until it is let go. Whatever its owner does with it (another button, a
+// stick, a trigger) gives it back at once: a gadget wheel held open on a real
+// controller, with its stick moving, is play.
+class IdlePad {
+  public:
+    static constexpr uint64_t stuckMs = 3000;
+    // A stick's and a trigger's own unrest while nobody touches them, and the
+    // trigger's pull the game takes for a press.
+    static constexpr int stickNoise = 2500, triggerNoise = 12, triggerDown = 30;
+    // now: milliseconds. vr: the VR controllers send the game something now.
+    // Returns `real` without what is set aside.
+    State update(uint64_t now, const State& real, bool vr) {
+        if (vr)
+            vrAt_ = now;
+        const auto moved = [](int a, int b, int noise) { return std::abs(a - b) > noise; };
+        const bool used = !seen_ || (real.buttons & ~last_.buttons) ||
+                          moved(real.leftTrigger, last_.leftTrigger, triggerNoise) ||
+                          moved(real.rightTrigger, last_.rightTrigger, triggerNoise) ||
+                          moved(real.thumbLX, last_.thumbLX, stickNoise) ||
+                          moved(real.thumbLY, last_.thumbLY, stickNoise) ||
+                          moved(real.thumbRX, last_.thumbRX, stickNoise) ||
+                          moved(real.thumbRY, last_.thumbRY, stickNoise);
+        const uint16_t held = real.buttons;
+        const bool left = real.leftTrigger >= triggerDown, right = real.rightTrigger >= triggerDown;
+        if (used) {
+            seen_ = true;
+            last_ = real;
+            since_ = now;
+            aside_ = 0;
+            asideLeft_ = asideRight_ = false;
+        }
+        // One let go of leaves the others as they are.
+        last_.buttons = held;
+        aside_ &= held;
+        asideLeft_ = asideLeft_ && left;
+        asideRight_ = asideRight_ && right;
+        if ((held || left || right) && now - since_ >= stuckMs && vrAt_ && now - vrAt_ <= stuckMs) {
+            const bool more = (held & ~aside_) || (left && !asideLeft_) || (right && !asideRight_);
+            times_ += more;
+            aside_ = held;
+            asideLeft_ = left;
+            asideRight_ = right;
+        }
+        State out = real;
+        out.buttons &= static_cast<uint16_t>(~aside_);
+        if (asideLeft_)
+            out.leftTrigger = 0;
+        if (asideRight_)
+            out.rightTrigger = 0;
+        return out;
+    }
+    // What is set aside now: its buttons, and bit 16 the left trigger, bit 17 the right.
+    uint32_t aside() const {
+        return aside_ | (asideLeft_ ? 1u << 16 : 0u) | (asideRight_ ? 1u << 17 : 0u);
+    }
+    // How often something was set aside.
+    uint32_t times() const {
+        return times_;
+    }
+
+  private:
+    State last_{};
+    uint64_t since_{}, vrAt_{};
+    uint16_t aside_{};
+    bool seen_{}, asideLeft_{}, asideRight_{};
+    uint32_t times_{};
+};
 // The game played on its own screen (the SPIDY VR tab's VIEW: GAME SCREEN):
 // every control as on an Xbox controller, as on the game screen
 // (Mapping::menus), and the two that no VR controller but the Steam Frame's
@@ -1873,4 +1994,8 @@ Telemetry telemetry();
 // game's Settings (0.8.5) and nothing turned, with an "XBOX 360 For Windows"
 // controller also in his game log.
 uint16_t realButtons();
+// What of that controller is set aside now, held down with nobody using it
+// (IdlePad::aside), and how often it came to that.
+uint32_t setAside();
+uint32_t timesSetAside();
 } // namespace spidy::game_pad

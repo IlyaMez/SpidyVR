@@ -75,6 +75,26 @@ struct StrikeWish {
     Vec3 called{};
     // With combat visuals off, an upward/downward swing needs no cue.
     bool freeDirections{};
+    // Enemies fight near the player though none is offered as a target (no
+    // mark: he looks at nobody). A swing then counts as Refusal::unmarked.
+    bool fight{};
+};
+// Why a fist swung in a fight opened no strike, for the session's report and
+// the combat lesson: one for each swing, as it ends, the furthest it came.
+// In the order a swing passes them. A swing that landed a punch, opened a
+// strike or had no enemy near counts nowhere.
+enum class Refusal : std::uint8_t {
+    none,
+    weak,     // thrown at the marked enemy, too slow (or fast for too short)
+    across,   // fast enough, but not away from the player: a hook, a wave
+    webHand,  // that hand was shooting a web or had just let one go
+    cooldown, // a strike was under way or had just ended
+    unmarked, // no enemy marked: the player looked at nobody
+    aside,    // fast and outward, too far off the marked enemy's line
+    range,    // at him, but nearer or farther than a strike flies
+    sight,    // at him, with something fixed in between
+    other,    // at another enemy than the marked one
+    count,
 };
 struct WebStrikeConfig {
     // A strike opens with a fist at least this fast relative to the player
@@ -100,6 +120,9 @@ struct WebStrikeConfig {
     // swing's takeoff, October 4). The flight's clock waits for that jump
     // (wait()), for maxWait at most.
     float liftOff = .6f, maxWait = .7f;
+    // A fist that goes out at the marked enemy from weakSpeed on, and never
+    // fast enough, was meant to strike (Refusal::weak).
+    float weakSpeed = 1.7f;
     // Thrown at an enemy: the cosine between its motion and the line from
     // the fist to his middle (37 degrees), wider for the one enemy this
     // hand's web holds. Of several, the one it points at best.
@@ -172,6 +195,13 @@ class WebStrike {
     // marked one, and opened none.
     std::uint64_t passedOver() const {
         return passedOver_;
+    }
+    // Swings that opened nothing, by Refusal, and the latest one's.
+    const std::array<std::uint64_t, static_cast<size_t>(Refusal::count)>& refused() const {
+        return refused_;
+    }
+    Refusal lastRefused() const {
+        return lastRefused_;
     }
     // The player's own flight into the marked enemy: a dive (WebStrikeConfig
     // above) opens a strike whose hand is diveHand, its flight starting with
@@ -246,6 +276,12 @@ class WebStrike {
     std::array<float, 2> freeFor_{}, thrownFor_{}, sincePress_{100, 100};
     std::array<bool, 2> armed_{true, true}, pressed_{}, passed_{};
     std::uint64_t passedOver_{};
+    // The swing in progress of each hand: how far it came, and whether it is
+    // answered for (it opened a strike or landed a punch).
+    std::array<Refusal, 2> came_{};
+    std::array<bool, 2> answered_{};
+    std::array<std::uint64_t, static_cast<size_t>(Refusal::count)> refused_{};
+    Refusal lastRefused_{};
 };
 // The fist speed whose blow has this strength (PunchEvent::strength).
 float speedOf(const PunchConfig& config, float strength);

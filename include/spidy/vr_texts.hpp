@@ -25,14 +25,28 @@ struct Entry {
     // player reads instead. Both texts are the game's markup: [BTN_A] and its other tokens draw its icons.
     uint32_t hash;
     std::string_view tag, english, vr;
+    // The wording with WEB BUTTON: TRIGGER, where that changes it: there the triggers are the webs' and the grips
+    // answer what the game names LT, RT, LB and RB (game_pad::NamedPress). "Squeeze a grip to shoot a web" was wrong
+    // for those players, and so was "your right trigger" for an RB. `always`: on the game's screen too, where the
+    // webs' own button is meant; a trigger the game asks for by name is the trigger itself there.
+    std::string_view trigger{};
+    bool always{};
 };
+// How the player's controllers stand as a text is looked up: WEB BUTTON: TRIGGER, and VR play (not the game screen).
+struct Setting {
+    bool triggerWebs{}, play{};
+};
+// What `e` says in that setting.
+constexpr std::string_view wording(const Entry& e, Setting s) {
+    return s.triggerWebs && !e.trigger.empty() && (e.always || s.play) ? e.trigger : e.vr;
+}
 // Every entry, in the order of their hashes.
 std::span<const Entry> all();
 // The entry for `hash`; null for a text with no VR wording.
 const Entry* find(uint32_t hash);
 // The VR wording of text `hash` whose words are `original`; null where there is none, or where the words are not
 // the English ones it was written for.
-const char* forText(uint32_t hash, std::string_view original);
+const char* forText(uint32_t hash, std::string_view original, Setting setting = {});
 // What a text the game shows asks for, where that text is a VR wording (by its pointer, the table's own string, or
 // by its words where the game copied them on): the buttons the game's own English words named, all of them where
 // one wording stands for several texts (the gadget wheel's variants name LB, RB or LB as a toggle; the VR player

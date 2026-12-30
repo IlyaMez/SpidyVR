@@ -554,7 +554,7 @@ Settings loadSettings() {
         else if (key == "disable_theater_screen")
             o.disableTheater = number() != 0;
         // wall_run (before October 25) and stand_on_walls (written until then, read until October 15) are no
-        // longer read: the swing's walls and the view on them are always on.
+        // longer read: the swing's walls are always on, and VIEW ON WALLS is the tab's own (spidy_vr.ini).
         else if (key == "game_depth_of_field") o.gameDepthOfField = number() != 0;
         else if (key == "game_sharpening") o.gameSharpening = number() != 0;
         // physical_webs (before October 15) is no longer read: webs are always physical.

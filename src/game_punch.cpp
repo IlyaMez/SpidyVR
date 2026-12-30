@@ -173,6 +173,8 @@ void publishStrikes(uint32_t status) {
     tally.cueLeft = 0;
     tally.locked = lock.locked() ? lock.target() : 0;
     tally.passedOver = strike.passedOver();
+    std::copy(strike.refused().begin(), strike.refused().end(), tally.refused);
+    tally.lastRefused = static_cast<uint32_t>(strike.lastRefused());
     for (const auto& e : enemies)
         if (lock.target() && e.id == lock.target()) {
             tally.cueTarget = e.id;
@@ -378,6 +380,7 @@ void endCombo(const game_targets::Candidate& bot) {
     game_guard::log(line);
 }
 void blockedBlow(const game_targets::Candidate& bot, const PunchEvent& e, bool attacking) {
+    ++tally.blocked;
     endCombo(bot);
     touchBlocked(bot, e, attacking);
     // Off the ground and on no web, the player stays up for the next blow.
@@ -915,6 +918,7 @@ Opened game_punch::update(float seconds, const Input& in, const Player& player, 
     // With a look to mark by, a strike needs its mark: nobody marked, nobody
     // to fly to. (Without one, from an older headset module, the fist picks.)
     const bool looking = finite(in.look) && length(in.look) > .5f;
+    wish.fight = !enemies.empty();
     const std::span<const FightTarget> strikeable =
         looking && !wish.target ? std::span<const FightTarget>{} : std::span<const FightTarget>{enemies};
     if (const auto strikeOpened = strike.open(seconds, fists, head, player.feet, strikeable, world, wish)) {

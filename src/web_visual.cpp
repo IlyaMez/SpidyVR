@@ -512,6 +512,67 @@ void appendPadLayerSign(std::vector<Vertex>& out, Pose hand, Vec3 viewer, float 
         print.text(padLayerHint, {from(padLayerHint, hint), block * -.5f}, hint, .16f, plate::ink);
     });
 }
+void combat_lesson::appendLesson(std::vector<Vertex>& out, const View& view, Vec3 viewer, float pixelAngle,
+                                 UiStyle style) {
+    if (style == UiStyle::tech)
+        return tech::appendLesson(out, view, viewer, pixelAngle);
+    if (!view.shown || !finite(view.panel.position) || !finite(viewer) || !std::isfinite(pixelAngle) ||
+        pixelAngle <= 0)
+        return;
+    const auto& q = view.panel.orientation;
+    const Vec3 c = view.panel.position, right = q.rotate({1, 0, 0}), up = q.rotate({0, 1, 0});
+    const Vec3 front = q.rotate({0, 0, 1});
+    const float px = pixelAngle * std::max(length(viewer - c), .3f);
+    const Words say = words(view);
+    // A caption box: paper keyed in ink with a red drop, the title in red.
+    constexpr float corner = .024f, high = .13f, wide = halfWidth;
+    Print print(out, c, right, up, front, px);
+    print.layers(.005f, .009f, plate::red, 0, [&] {
+        // Its rim, round at the corners, and broader strokes that fill it.
+        const float x = wide - corner, y = high - corner;
+        print.line({-x, y}, {x, y}, corner, plate::paper);
+        print.line({x, y}, {x, -y}, corner, plate::paper);
+        print.line({x, -y}, {-x, -y}, corner, plate::paper);
+        print.line({-x, -y}, {-x, y}, corner, plate::paper);
+        for (int i = -1; i <= 1; ++i)
+            print.line({-x + .02f, .068f * i}, {x - .02f, .068f * i}, .04f, plate::paper);
+    });
+    const auto line = [&](const char* words, float y, float height, float weight, Vec3 color, float room) {
+        TextStyle text;
+        text.height = fittedHeight(words, height, room);
+        text.weight = weight;
+        text.color = color;
+        text.soft = .85f * px;
+        appendText(out, words, c + right * (-wide + .035f) + up * y, right, up, text);
+    };
+    constexpr float room = 2 * wide - .07f;
+    const bool done = view.step == Step::done;
+    const float height = fittedHeight(say.title, .034f, done ? room : room - .16f);
+    print.layers(height * .05f, 0, {}, 0, [&] {
+        print.text(say.title, {-wide + .035f, .074f}, height, .17f, plate::red);
+    });
+    // The four steps, top right: done ones filled, this one ringed.
+    if (!done)
+        print.layers(.0035f, 0, {}, 0, [&] {
+            for (int i = 0; i < steps; ++i) {
+                const Flat at{wide - .135f + .033f * static_cast<float>(i), .092f};
+                const int now = static_cast<int>(view.step);
+                print.disc(at, .0105f, i < now || (i == now && view.passed) ? plate::red
+                                       : i == now                           ? plate::yellow
+                                                                            : plate::paper);
+            }
+        });
+    line(say.first, .022f, .026f, .15f, plate::ink, room);
+    line(say.second, -.024f, .026f, .15f, plate::ink, room);
+    line(view.passed ? "GOT IT" : say.hint, -.071f, .026f, .18f, view.passed ? plate::ink : plate::red, room);
+    line(say.foot, -.111f, .015f, .13f, plate::ink, room);
+    // The skip, filling along the bottom edge as the stick is held in.
+    if (view.skip > 0)
+        print.layers(.002f, 0, {}, 0, [&] {
+            print.line({-wide + corner, -high}, {-wide + corner + 2 * (wide - corner) * view.skip, -high}, .005f,
+                       plate::yellow);
+        });
+}
 void appendImpact(std::vector<Vertex>& out, const ImpactView& impact, Vec3 viewer, float pixelAngle,
                   UiStyle style) {
     if (style == UiStyle::tech)

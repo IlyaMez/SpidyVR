@@ -219,6 +219,17 @@ struct Targets {
     // toward his up - instead of keeping the game's pose in the air.
     bool kick{};
     Vec3 kickAt{};
+    // SWING LEGS (leg_weight.hpp): in the air the legs hang along `way` from
+    // the hips (model space, level as the rest of these), the knees drawn up
+    // by `tuck`, over `share` of the game's pose. On, the feet also pass from
+    // the air to the ground and back rather than jump there, and stand flat
+    // where the game crouches the hero (a perch) under a player who stands.
+    // Only what hangs from the hips turns for any of it.
+    struct Legs {
+        bool on{};
+        Vec3 way{0, -1, 0};
+        float tuck{}, share{};
+    } legs;
     // Contact-driven upper-spine motion without replacing native vent legs
     // or enabling outdoor foot placement / back-facing stance changes.
     bool surfaceHands{};
@@ -319,6 +330,8 @@ struct Config {
     // How fast the body takes over from the game's pose and gives it back
     // (shares per second).
     float blendSpeed = 4;
+    // SWING LEGS: how long a foot takes from the air to the ground, seconds.
+    float footLanding = .2f;
 };
 struct State {
     CrawlFeet crawlFeet;
@@ -346,6 +359,14 @@ struct State {
         std::array<float, 2> contactDepth{.035f, .035f};
         bool pending{}, outward{};
     } crawlReach;
+    // SWING LEGS: each foot as last solved, from its hip in the body's frame
+    // (its forward, up and left), and the way from there to where it belongs
+    // since it left the air or the ground.
+    struct Stance {
+        bool set{}, ground{};
+        float left{};
+        std::array<Vec3, 2> last{}, from{};
+    } stance;
     bool yawSet{};
     // Each hand as last tracked: from the eyes in the body's frame (its
     // forward, up and left), and its orientation in that frame.

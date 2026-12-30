@@ -50,7 +50,7 @@ static_assert(sizeof(Hand) == 32 && sizeof(Data) == 168);
 // strikes and every blow landed, for the headset's feedback and the session
 // report.
 struct Strikes {
-    uint32_t magic = 0x53535452, version = 3, bytes = sizeof(Strikes), status{};
+    uint32_t magic = 0x53535452, version = 4, bytes = sizeof(Strikes), status{};
     int64_t sequence{};
     // Strikes opened; those whose blow landed, and those that ended without
     // it (a wall in the way, the target gone); of the opened, those at the
@@ -97,8 +97,14 @@ struct Strikes {
     Vec3 knockoutPoint{};
     uint32_t cueLocked{};
     uint64_t swung{}, strikeCalled{}, passedOver{};
+    // Version 4, why a swing or a blow came to nothing: the fists' swings in
+    // a fight that opened no strike, by Refusal (web_strike.hpp), the latest
+    // one's, and the blows an enemy's guard stopped.
+    uint64_t refused[static_cast<size_t>(Refusal::count)]{};
+    uint64_t blocked{};
+    uint32_t lastRefused{}, reserved{};
 };
-static_assert(sizeof(Strikes) == 328);
+static_assert(sizeof(Strikes) == 424);
 // Starts the bot watch and the main-thread damage requests.
 uint32_t start(uintptr_t base);
 uint32_t stop();

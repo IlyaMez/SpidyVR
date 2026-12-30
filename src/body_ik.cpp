@@ -553,6 +553,12 @@ Result solve(Pose& pose, const Rig& rig, const Targets& targets, const Config& c
     const Vec3 footAxes[2][2] = {{pose.direction(legs[0].foot, {1, 0, 0}), pose.direction(legs[0].foot, {0, 1, 0})},
                                  {pose.direction(legs[1].foot, {1, 0, 0}), pose.direction(legs[1].foot, {0, 1, 0})}};
     const Vec3 hips = pose.position(rig.pelvis) * s;
+    // How tall the game's own pose stands on its legs: 1 straight, half that
+    // in a crouch.
+    const auto standing = [&](Vec3 pelvis, float lowestFoot) {
+        const float leg = (rig.thigh[0] + rig.shin[0] + rig.thigh[1] + rig.shin[1]) * .5f * s;
+        return (dot(pelvis, up) - lowestFoot) / std::max(leg, .01f);
+    };
     const Vec3 hipsForward = level(pose.direction(rig.pelvis, rig.pelvisForward));
     // Feet stand on the ground only while the hero itself stands upright -
     // or on the player's own floor, planted, whichever way the hero is turned.
@@ -1041,16 +1047,118 @@ Result solve(Pose& pose, const Rig& rig, const Targets& targets, const Config& c
         const Vec3 wander = level(pose.position(rig.pelvis) - hips);
         const float far = length(wander);
         const Vec3 carried = far > c.footReach * s ? wander * ((far - c.footReach * s) / far) : Vec3{};
+        // SWING LEGS: how much the game crouches where the player stands.
+        float flatten = 0;
+        if (t.legs.on) {
+            const float game = standing(hips, lowest), player = standing(pose.position(rig.pelvis), lowest);
+            flatten = std::clamp((.85f - game) / .25f, 0.f, 1.f) * std::clamp((player - game - .15f) / .2f, 0.f, 1.f);
+        }
         for (int i = 0; i < 2; ++i) {
             const auto& leg = legs[i];
             // Turned about the up through the hips and carried across it, a
             // foot keeps its height.
-            const Vec3 foot = hips + turn.rotate(feet[i] - hips) + carried;
+            Vec3 foot = hips + turn.rotate(feet[i] - hips) + carried;
+            const auto asTheGameHasIt = [&] {
+                return between(pose.direction(leg.foot, {1, 0, 0}), pose.direction(leg.foot, {0, 1, 0}),
+                               turn.rotate(footAxes[i][0]), turn.rotate(footAxes[i][1]));
+            };
+            if (flatten <= 0) {
+                limb(pose, rig, leg.upper, leg.lower, leg.foot, foot, forward, w);
+                pose.turn(rig.below[leg.foot], partial(asTheGameHasIt(), w), pose.position(leg.foot));
+                continue;
+            }
+            // The game crouches there, up on its toes, and the player stands:
+            // the foot goes down flat about its ball, which stays on what it
+            // stands on.
+            const Quat back = asTheGameHasIt();
+            const Vec3 toe = back.rotate(pose.direction(leg.foot, rig.footForward[i]));
+            const Vec3 sole = back.rotate(pose.direction(leg.foot, rig.footUp[i]));
+            Vec3 ahead = level(toe);
+            ahead = length(ahead) > .3f ? normalized(ahead) : forward;
+            const float ankle = rig.ankleHeight[i] * s, ball = rig.forefootLength[i] * s;
+            const Vec3 contact = foot + normalized(toe) * ball - normalized(sole) * ankle;
+            const Vec3 flat = contact - ahead * ball + up * ankle;
+            foot += (flat - foot) * flatten;
             limb(pose, rig, leg.upper, leg.lower, leg.foot, foot, forward, w);
-            const Quat back = between(pose.direction(leg.foot, {1, 0, 0}), pose.direction(leg.foot, {0, 1, 0}),
-                                      turn.rotate(footAxes[i][0]), turn.rotate(footAxes[i][1]));
-            pose.turn(rig.below[leg.foot], partial(back, w), pose.position(leg.foot));
+            const Quat stand = partial(between(toe, sole, ahead, up), flatten);
+            pose.turn(rig.below[leg.foot],
+                      partial(between(pose.direction(leg.foot, rig.footForward[i]),
+                                      pose.direction(leg.foot, rig.footUp[i]), stand.rotate(toe), stand.rotate(sole)),
+                              w),
+                      pose.position(leg.foot));
         }
+    } else if (t.legs.on && t.legs.share > 0 && length(t.legs.way) > .5f) {
+        // SWING LEGS: hung from the hips by the weight the player would feel,
+        // never folded back or across further than legs go.
+        const Vec3 way = normalized(t.legs.way);
+        const float down = -dot(way, up), out = dot(way, left);
+        const float pitch = std::clamp(std::atan2(dot(way, forward), down), -.85f, 1.1f);
+        const float side = std::clamp(std::atan2(out, std::hypot(down, dot(way, forward))), -.45f, .45f);
+        const float share = std::clamp(t.legs.share, 0.f, 1.f) * w, tuck = std::clamp(t.legs.tuck, 0.f, 1.f);
+        for (int i = 0; i < 2; ++i) {
+            const auto& leg = legs[i];
+            const Vec3 hip = pose.position(leg.upper);
+            // The left knee leads and the right leg trails it, as the hero
+            // hangs; drawn up, both come forward.
+            const float bent = std::clamp(i ? tuck * .85f : tuck * 1.1f + .1f, 0.f, 1.f);
+            const float ahead = std::clamp(pitch + (i ? .45f * bent - .1f : .55f * bent + .1f), -.95f, 1.4f);
+            const float apart = side + (i ? -.07f : .07f);
+            const Vec3 along = (forward * std::sin(ahead) - up * std::cos(ahead)) * std::cos(apart) +
+                               left * std::sin(apart);
+            Vec3 foot = hip + along * ((rig.thigh[i] + rig.shin[i]) * s * (.985f - .5f * bent));
+            // Level, nothing under the hero's own feet is air for certain.
+            if (!tilted)
+                foot += up * std::max(0.f, rig.ankleHeight[i] * s - dot(foot, up));
+            limb(pose, rig, leg.upper, leg.lower, leg.foot, foot, forward, share);
+            const Vec3 shin = normalized(pose.position(leg.foot) - pose.position(leg.lower));
+            Vec3 front = across(forward, shin);
+            front = length(front) > .2f ? normalized(front) : normalized(across(up, shin));
+            if (length(front) < .5f)
+                continue;
+            // The toes point, half way down the shin.
+            const Vec3 toe = front * std::cos(.75f) + shin * std::sin(.75f);
+            const Vec3 top = front * std::sin(.75f) - shin * std::cos(.75f);
+            pose.turn(rig.below[leg.foot],
+                      partial(between(pose.direction(leg.foot, rig.footForward[i]),
+                                      pose.direction(leg.foot, rig.footUp[i]), toe, top),
+                              share),
+                      pose.position(leg.foot));
+        }
+    }
+    // SWING LEGS: from the air to the ground and back each foot takes its
+    // way there, not a jump.
+    if (auto& stance = state.stance;
+        !t.legs.on || !wanted || t.crawl || t.wallRun || t.kick || t.plant || t.surfaceHands) {
+        stance = {};
+    } else {
+        if (stance.set && stance.ground != r.grounded) {
+            stance.left = 1;
+            stance.from = stance.last;
+        }
+        stance.left = std::max(0.f, stance.left - dt / std::max(c.footLanding, .01f));
+        const float still = stance.left * stance.left * (3 - 2 * stance.left);
+        for (int i = 0; i < 2; ++i) {
+            const auto& leg = legs[i];
+            const Vec3 hip = pose.position(leg.upper);
+            Vec3 foot = pose.position(leg.foot) - hip;
+            if (still > 0) {
+                const Vec3 from = forward * stance.from[i].x + up * stance.from[i].y + left * stance.from[i].z;
+                foot += (from - foot) * still;
+                const Vec3 knee = pose.position(leg.lower) - hip;
+                const Vec3 toe = pose.direction(leg.foot, rig.footForward[i]);
+                const Vec3 sole = pose.direction(leg.foot, rig.footUp[i]);
+                limb(pose, rig, leg.upper, leg.lower, leg.foot, hip + foot, knee + forward * (.2f * s), 1);
+                // The foot keeps the turn it had.
+                pose.turn(rig.below[leg.foot],
+                          between(pose.direction(leg.foot, rig.footForward[i]),
+                                  pose.direction(leg.foot, rig.footUp[i]), toe, sole),
+                          pose.position(leg.foot));
+                foot = pose.position(leg.foot) - hip;
+            }
+            stance.last[i] = {dot(foot, forward), dot(foot, up), dot(foot, left)};
+        }
+        stance.ground = r.grounded;
+        stance.set = true;
     }
     Quat fullTurn;
     bool rememberShoulders = false;

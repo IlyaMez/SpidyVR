@@ -227,7 +227,7 @@ constexpr Named vrControls[] = {
     {"B", held(padB)},
     {"Y", held(padY)},
     {"MENU BUTTON", held(padStart)},
-    {"PHONE, MENU", held(padBack)},
+    {"MENU BUTTON", held(padBack)},
     {"X", held(shoulders)},
     {"RIGHT STICK UP", pulled(true, true)},
     {"RIGHT STICK DOWN", held(padDpadDown)},

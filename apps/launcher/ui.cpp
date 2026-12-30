@@ -367,7 +367,7 @@ std::string App::summary() {
         // The game's row, without its path.
         const std::string version = scan_.gameVersion.empty() ? "" : " " + scan_.gameVersion;
         if (scan_.gameExe.empty())
-            facts.game = scan_.epicFound ? "only the Epic Games Store version, which Spidy does not work with"
+            facts.game = scan_.epicFound ? "only an Epic Games Store copy, its folder unknown"
                                          : "not found";
         else if (scan_.build == Build::supported)
             facts.game = scan_.gameSource + ", supported version" + version;
@@ -1412,8 +1412,7 @@ void App::setupCard(float width) {
         const std::string path = narrow(scan_.gameExe);
         if (scan_.done && scan_.gameExe.empty()) {
             mark = Mark::error;
-            detail = scan_.epicFound ? "The Epic Games Store has it installed, but not where. Show Spidy where "
-                                       "Spider-Man.exe is."
+            detail = scan_.epicFound ? spidy::launcher::epicCopy({}, scan_.expectedVersion)
                                      : "Not found in your Steam or Epic Games Store libraries. Show Spidy where "
                                        "Spider-Man.exe is.";
         } else if (scan_.done) {
@@ -1427,15 +1426,18 @@ void App::setupCard(float width) {
                 break;
             case Build::sameVersion:
                 mark = Mark::warning;
-                detail = "Version " + scan_.gameVersion + ", but not Steam's file (" + scan_.gameSource +
-                         "): Spidy tries it, and stops with a code if the game's code differs" +
-                         (scan_.gameRunning ? ". Running now" : "") + "\n" + path;
+                detail = (scan_.gameSource == "Epic Games Store"
+                              ? spidy::launcher::epicCopy(scan_.gameVersion, scan_.expectedVersion)
+                              : "Version " + scan_.gameVersion + ", but not Steam's file (" + scan_.gameSource +
+                                    "): Spidy tries it, and stops with a code if the game's code differs.") +
+                         (scan_.gameRunning ? " Running now." : "") + "\n" + path;
                 break;
             case Build::unsupported:
                 mark = Mark::error;
                 detail = scan_.gameSource == "Epic Games Store"
-                             ? "Epic Games Store, version " + scan_.gameVersion + ". Spidy works with version " +
-                                   scan_.expectedVersion + ".\n" + path
+                             ? spidy::launcher::epicCopy(scan_.gameVersion.empty() ? "unknown" : scan_.gameVersion,
+                                                         scan_.expectedVersion) +
+                                   "\n" + path
                              : spidy::launcher::unsupportedGame(scan_.gameVersion, scan_.expectedVersion,
                                                                 scan_.steamApp) +
                                    "\n" + path;
@@ -1859,6 +1861,10 @@ void App::options(ImVec2 origin, ImVec2 size) {
                       "The edge of your view darkens while you swing, fall or turn, so less of the city rushes past "
                       "at the corner of your eye. Helps with motion sickness.",
                       S(150), [&] { tabCombo("##vignette", Item::comfortVignette); });
+        settingOption(Item::wallView, "View on walls",
+                      "Wall is floor: walking or resting on a wall, your view turns so the wall is under your "
+                      "feet. Stay upright: the horizon stays level and you see the wall beside you.",
+                      S(150), [&] { tabCombo("##wallview", Item::wallView); });
         settingOption(Item::smoothTurn, "Smooth turn", "Turn steadily while you hold the right stick; off, it snap turns.", S(150), [&] {
             stepCombo("##smooth", kSmoothTurns, kSmoothValues, static_cast<int>(std::size(kSmoothValues)),
                       &o.smoothTurn);
@@ -2021,8 +2027,16 @@ void App::options(ImVec2 origin, ImVec2 size) {
         settingOption(Item::ropeSteering, "Hand rope steering",
                "Hold your web with the free hand too and pull sideways to turn your swing.", S(42),
                [&] { tabToggle("##ropesteering", Item::ropeSteering); });
+        settingOption(Item::swingLegs, "Swing legs (experimental)",
+               "Your body's legs stretch at the bottom of a swing, trail your speed, tuck at the top and reach for "
+               "the ground. Only the legs you see change: not your view, hands, webs or path.",
+               S(42), [&] { tabToggle("##swinglegs", Item::swingLegs); });
     });
     group(3, 0, "Running", [&] {
+        settingOption(Item::pumpSprint, "Pump to sprint (experimental)",
+               "Swing your arms like a runner while the left stick takes you forward, and you sprint; stop and you "
+               "jog. Only on the ground with free hands, never in a fight. The stick's own sprint stays.",
+               S(42), [&] { tabToggle("##pumpsprint", Item::pumpSprint); });
         settingOption(Item::nativeRun, "Native run (experimental)",
                "The game's sprint, vaults and wall runs. Starts at the stick threshold below; releases "
                "20 percentage points lower. Spidy run separately preserves fast landing momentum.",
@@ -2098,6 +2112,11 @@ void App::options(ImVec2 origin, ImVec2 size) {
                [&] { tabToggle("##wallruncameratilt", Item::wallRunCameraTilt); });
     });
     group(3, 1, "Combat", [&] {
+        settingOption(Item::combatLesson, "Combat lesson",
+               "Your next fight asks for four things, one at a time, on a small panel under your view: a web "
+               "strike, a yank, a dodge and a counter. Hold the right stick in to skip it. It turns itself off "
+               "once you are through.",
+               S(42), [&] { tabToggle("##combatlesson", Item::combatLesson); });
         settingOption(Item::combatResponsive, "Combat responsive (experimental)",
                "In a fight the game moves you for every blow and dodge: Spidy run and the landing carry "
                "neither start nor go on, native run holds no RT, and A is the game's jump at once. "

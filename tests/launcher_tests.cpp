@@ -50,6 +50,17 @@ int main() {
         check(folders.size() == 1 && folders[0] == "Marvel's Spider-Man Remastered", "installdir");
         check(vdfValues(R"("a" { "installdir" })", "installdir").empty(), "a key without a value");
     });
+    test("an Epic copy: made for Steam, tried at the same version, not run at another", [] {
+        const auto has = [](const std::string& text, const char* words) { return text.find(words) != std::string::npos; };
+        const auto same = epicCopy("4.630.0.0", "4.630.0.0"), other = epicCopy("4.700.0.0", "4.630.0.0"),
+                   lost = epicCopy({}, "4.630.0.0");
+        check(has(same, "tested with the Steam version") && has(same, "try this one") && !has(same, "does not run"),
+              "the same version");
+        check(has(other, "4.700.0.0") && has(other, "Steam version, 4.630.0.0") && has(other, "does not run on this one"),
+              "another version");
+        check(has(lost, "but not where") && has(lost, "Show Spidy where") && has(lost, "tested with the Steam version"),
+              "its folder unknown");
+    });
     test("Epic manifests are JSON, but read the same way", [] {
         const auto folders =
             vdfValues(R"({"DisplayName": "Marvel's Spider-Man Remastered", "InstallLocation": "D:\\Epic\\MarvelsSpiderMan"})",
@@ -348,7 +359,8 @@ int main() {
                   options.screenDepth == 3 && options.arcadeWebs && options.bodyHaptics == 25 &&
                   options.screenSize == 2,
               "every value, the last one before a carriage return");
-        // ... and `stand_on_walls` in that line is no longer one of them, nor an older session's wall_run.
+        // ... and `stand_on_walls` in that line is not one of them (VIEW ON WALLS is spidy_vr.ini's), nor an
+        // older session's wall_run.
         {
             const auto before = options;
             check(!headsetSettings("VR settings from the headset: stand_on_walls=1 wall_run=0", options) &&
@@ -706,7 +718,8 @@ int main() {
                                  row.item == Item::height || row.item == Item::recordingFov ||
                                  row.item == Item::eyeAim || row.item == Item::recordingSmoothing ||
                                  row.item == Item::flipReprojection ||
-                                 row.item == Item::steadyHud;
+                                 row.item == Item::steadyHud || row.item == Item::combatLesson ||
+                                 row.item == Item::swingLegs || row.item == Item::pumpSprint;
             check(std::count_if(begin, end, [&](const ProfileSetting& s) { return s.item == row.item; }) ==
                       (leftOut ? 0 : 1),
                   row.title);
@@ -717,7 +730,8 @@ int main() {
         for (size_t line = 0; line < tabOnly.size(); line = tabOnly.find('\n', line) + 1) {
             const std::string key = tabOnly.substr(line, tabOnly.find('=', line) - line);
             if (key == "recording_fov" || key == "recording_smoothing" || key == "height_cm" ||
-                key == "eye_aim" || key == "flip_reprojection" || key == "steady_hud")
+                key == "combat_lesson" || key == "eye_aim" || key == "flip_reprojection" || key == "steady_hud" ||
+                key == "swing_legs" || key == "pump_sprint")
                 continue;
             ++lines;
             check(at(key) < std::size(profileSettings) &&
@@ -859,6 +873,7 @@ int main() {
         t.slingshotSpeed = 200;
         t.recordingSmoothing = 50;
         t.comfortVignette = 2;
+        t.standOnWalls = false;
         t.twoHandZip = t.ropeSteering = true;
         t.webRange = 500;
         t.webSpeed = 2;
@@ -882,7 +897,7 @@ int main() {
                   "soft_release=0\nswing_assist=0\nweb_slingshot=0\nslingshot_speed=0\n"
                   "better_climbing=0\nsingle_hand_yank_percent=100\ntwo_hand_zip=0\nrope_steering=0\nwall_"
                   "run=1\nsnap_turn=30\n"
-                  "smooth_turn=0\ncomfort_vignette=0\nhaptics=100\nreel_haptics=0\nswing_haptics=0\nblow_sounds=0\npc_media=0\n"
+                  "smooth_turn=0\ncomfort_vignette=0\nstand_on_walls=1\nhaptics=100\nreel_haptics=0\nswing_haptics=0\nblow_sounds=0\npc_media=0\n"
                   "body_haptics=100\nbody_haptics_webs=1\nbody_haptics_wind=1\n"
                   "body_haptics_combat=1\nbody_haptics_movement=1\nscreen_size=1\nscreen_depth=2\nhud=2\n"
                   "ui_style=0\ncombat_visuals=1\nnear_clip_mm=20\nseated=0\nflips=0\ncontrolled_flips="
@@ -935,8 +950,7 @@ int main() {
                   !o.stockMonitorView && o.gameDepthOfField && o.gameSharpening && o.eyeHeightMm == 1630 &&
                   o.armLengthMm == 590 && !o.calibrationPrompt,
               "graphics or the calibration changed");
-        check(other.tab.standOnWalls == before.tab.standOnWalls &&
-                  other.tab.swingSpeed == before.tab.swingSpeed &&
+        check(other.tab.swingSpeed == before.tab.swingSpeed &&
                   other.tab.flatScreen == before.tab.flatScreen,
               "what no profile holds changed");
     });
@@ -960,8 +974,9 @@ int main() {
               "a setting the message lacks changed");
         const auto line = readProfile("VR settings from the headset: aim_markers=0 web_grab=1 air_webs=0 "
                                       "swing_speed=48 weight=150 stand_on_walls=0 eye_height_mm=1700");
-        check(line && line->count() == 4 && line->name.empty() && line->madeWith.empty(),
-              "a session's line: the profile's four, not web grab, the wall view or the body");
+        check(line && line->count() == 5 && line->name.empty() && line->madeWith.empty() &&
+                  line->values[at("stand_on_walls")] == 0,
+              "a session's line: the profile's five, not web grab or the body");
         const auto ini = readProfile("\xEF\xBB\xBFgame=C:\\Games\\Spider-Man.exe\ngravity_percent=80\n"
                                      "render_scale=150\neye_height_mm=1700\nupdate_check=0\n");
         check(ini && ini->count() == 1 && ini->values[at("weight")] == 80, "launcher.ini: the weight alone");
