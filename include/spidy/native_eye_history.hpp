@@ -60,6 +60,7 @@ struct NativeEyeFrame {
     SlowMotionView slow{};
     // COMFORT VIGNETTE: how far the view's edge is closed (Grade::vignette).
     float vignette{};
+    float danger{}; // the red at the edge of the view (danger_rim.hpp)
     // The pad layer is on (game_pad::PadLayer): its sign over the right wrist.
     bool padLayer{};
     // The gadget wheel, open while X is held (gadget_wheel.hpp).

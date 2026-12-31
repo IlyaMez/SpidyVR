@@ -5,6 +5,7 @@
 #include <spidy/launcher_profile.hpp>
 #include <spidy/launcher_presets.hpp>
 #include <spidy/launcher_text.hpp>
+#include <spidy/season.hpp>
 #include <windows.h>
 #include <array>
 #include <chrono>
@@ -81,6 +82,8 @@ struct Settings {
     bool updateCheck = true;
     // The settings profile last used or saved (its name), to which changes made since can be saved.
     std::string profile;
+    // Dress up for Christmas while it is the time (spidy/season.hpp); a click on Spidy's disc turns it off.
+    bool christmas = true;
 };
 Settings loadSettings();
 void saveSettings(const Settings& settings);
@@ -222,6 +225,10 @@ bool createShortcuts(std::string& error);
 // Starts this launcher again as administrator (Windows asks first); the new one waits for this one to
 // close. False when it did not start, with `error` empty when the player declined Windows' question.
 bool restartAsAdministrator(std::string& error);
+// This PC's date; a day in SPIDY_TODAY (2026-12-24) stands in for it, to see another day's look.
+spidy::season::Date today();
+// Whether Windows' animation effects are on (Settings > Accessibility > Visual effects).
+bool animationsOn();
 std::wstring newReportPath(const std::wstring& root);
 std::wstring newStopEventName();
 

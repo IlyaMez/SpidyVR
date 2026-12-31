@@ -581,7 +581,7 @@ def watch_stop_event(name):
 PRESENTATIONS = {0: 'none', 1: 'immersive', 2: 'flat', 3: 'game_screen', 4: 'game_screen_3d'}
 # Why a frame had no gameplay (game_xr.cpp GateReason).
 GATE_REASONS = ((1, 'no_player'), (2, 'bridge_stopped'), (4, 'no_camera_commit'), (8, 'other_camera'),
-                (16, 'tracking'))
+                (16, 'tracking'), (32, 'stopped_for_line'), (64, 'menu'), (128, 'examining'))
 # Camera movers (Camera2 vtables, image offsets) the gate has names for.
 CAMERA_MOVERS = {0x3871fd8: 'follow', 0x38720d0: 'combat', 0x38727f0: 'death', 0x3872860: 'exterior',
                  0x38721e0: 'look', 0x38728f0: 'look_game', 0x3872a08: 'melee_animation',
@@ -643,9 +643,10 @@ class ViewSwitches:
             self._keep('pressed', button)
         sent = int(sample.get('pad_buttons') or '0', 16)
         self._keep('sent', demand_name(sent))
-        # What the game asks for by a button of its own: the triggers' and sticks' asks are not in pad_buttons.
-        wanted = demand & 0xffff
-        if not wanted or sent & wanted:
+        # What the game asks for by a button or a trigger of its own (LT bit 16, RT 17); a stick's way is not in
+        # pad_buttons. A line that stands while the player is in a menu asks for nothing there.
+        wanted = demand & 0x3ffff
+        if not wanted or sent & wanted or 'menu' in sample.get('gate', ()):
             self.asked_since = 0
             self.pressed_since_ask.clear()
             return None
@@ -787,7 +788,7 @@ def eye_aim_line(eye_aim, runtime_name=None):
     if tracking == 'tracker':
         if wanted:
             return f"Eye aim: the headset's eye tracker aims {' and '.join(wanted)}."
-        return 'Eye tracking: this headset tracks the eyes. SPIDY VR > EYE AIM can aim web balls and zips with them.'
+        return 'Eye tracking: this headset tracks the eyes. VR WEBS > EYE AIM can aim web balls and zips with them.'
     if tracking and wanted:
         why = ('this VR runtime offers no eye tracking' if tracking == 'none' else
                'the VR runtime has no eye tracker for this headset')
@@ -832,7 +833,8 @@ def demand_name(word):
         if way:
             names.append(back if way == 1 else forward)
     # A QTE that asks for a stick to be moved any way, and a prompt that named
-    # a key or a mouse button (prompt_buttons packs those in bits 27 to 29).
+    # a key or a mouse button (prompt_buttons packs those in bits 27 to 29; 30
+    # and 31 say that a line in VR wording asks, and that it asks for a web).
     if word >> 27 & 1:
         names.append('left stick (any way)')
     if word >> 28 & 1:
@@ -873,8 +875,10 @@ def named_controls(word, trigger_webs=False):
     """What a player in a headset presses for a packed demand, or None for nothing. The game's right stick is
     not among them: in VR play that stick turns the player. Both bumpers together are X's (since October 24),
     unless the game names its own X too; a trigger is its bumper only when that one is named alone. With
-    `trigger_webs` (WEB BUTTON: TRIGGER) the grips answer for the triggers, which shoot the webs."""
+    `trigger_webs` (WEB BUTTON: TRIGGER) the grips answer for the triggers, which shoot the webs. Where the
+    game's RT is its web swing (bit 31: a line in VR wording about a web), a web is the answer."""
     controls = []
+    web = word >> 31 & 1
     pair = word & 0x300 == 0x300 and not word & 0x4000
     for bit, control in NAMED_CONTROLS:
         if pair and bit in (0x100, 0x200):
@@ -884,7 +888,7 @@ def named_controls(word, trigger_webs=False):
     if pair:
         controls.append('X')
     for shift, control in ((16, 'the left trigger'), (17, 'the right trigger')):
-        if word >> shift & 1 and control not in controls:
+        if word >> shift & 1 and control not in controls and not (web and shift == 17):
             controls.append(control)
     for shift, back, forward in PAD_STICKS[:2]:
         way = word >> shift & 3
@@ -892,10 +896,12 @@ def named_controls(word, trigger_webs=False):
             controls.append(back if way == 1 else forward)
     if word >> 27 & 1:
         controls.append('the left stick (any way)')
-    if not controls:
-        return None
     if trigger_webs:
         controls = [control.replace('trigger', 'grip') for control in controls]
+    if web:
+        controls.append(f"a web, either hand's {'trigger' if trigger_webs else 'grip'}")
+    if not controls:
+        return None
     return ' + '.join(controls) + (', held' if word >> 18 & 1 else '')
 
 
@@ -1095,11 +1101,12 @@ def snapshot(game, address):
         # have been for it, draws begun, phones out, draws too slow or let go of on the way, presses that began
         # none by why (POCKET_MISSES), and the latest such miss (0 none, else its POCKET_MISSES index + 1): why,
         # the hand from the neck in the body's level axes (m: x right, y up, z ahead), how long the headset had
-        # lost it and how far the head looked from the body's way (degrees, left positive).
+        # lost it and how far the head looked from the body's way (degrees, left positive). Then what the other
+        # hand's finger pressed on its screen (PhoneTouch; 0 in builds before December 31).
         (p_presses, p_begun, p_draws, p_slow, p_let_go, *p_missed, p_last, p_x, p_y, p_z, p_lost,
-         p_look) = struct.unpack_from('<5I6II3iIi', raw, 1216)
+         p_look, p_touches) = struct.unpack_from('<5I6II3iIiI', raw, 1216)
         result.update(pocket=dict(
-            presses=p_presses, begun=p_begun, draws=p_draws, too_slow=p_slow, let_go=p_let_go,
+            presses=p_presses, begun=p_begun, draws=p_draws, too_slow=p_slow, let_go=p_let_go, touches=p_touches,
             missed={name: count for name, count in zip(POCKET_MISSES, p_missed) if count},
             last_miss=None if not 0 < p_last <= len(POCKET_MISSES) else dict(
                 why=POCKET_MISSES[p_last - 1], hand_m=[p_x/1000, p_y/1000, p_z/1000], lost_s=p_lost/1000,
@@ -1684,18 +1691,41 @@ def pace_snapshot(game, address):
 
 
 def blur_snapshot(game, address):
-    """SpidyBlurData (stereo_probe.cpp): the game's speed blur, which the eyes go without."""
-    raw = game.read(address, 48)
-    if len(raw) != 48:
+    """SpidyBlurData (stereo_probe.cpp): the game's speed blur and its effects that rework the picture on the screen
+    (the aim's ripple, a dive's smear, low health's red), which the eyes go without."""
+    raw = game.read(address, 1088)
+    if len(raw) != 1088:
         return None
-    if struct.unpack_from('<3I', raw) != (0x424c5552, 1, 48):
+    if struct.unpack_from('<3I', raw) != (0x424c5552, 2, 1088):
         raise RuntimeError('Speed blur protocol mismatch')
     on, keep = struct.unpack_from('<2I', raw, 12)
-    game_views, left_out, kept = struct.unpack_from('<3Q', raw, 24)
+    game_views, left_out, kept, parts_left_out, parts_kept = struct.unpack_from('<5Q', raw, 24)
+    effects = {}
+    for at in range(64, 1088, 64):
+        ident, draws, name = struct.unpack_from('<2Q48s', raw, at)
+        if ident:
+            effects[name.split(b'\0')[0].decode('latin1') or f'{ident:x}'] = draws
     # How often the game asked its blur, a frame and a view at a time: of its own views, and of an eye, which
     # went without it (eyes_left_out) or, kept for a comparison, had it (eyes_kept).
-    return dict(on=bool(on), eyes_keep=bool(keep), game_views=game_views, eyes_left_out=left_out,
-                eyes_kept=kept)
+    # screen_effects: the draws of the others the eyes went without, by effect.
+    return dict(on=bool(on & 1), eyes_keep=bool(keep & 1), game_views=game_views, eyes_left_out=left_out,
+                eyes_kept=kept, screen_effects=dict(on=bool(on & 2), eyes_keep=bool(keep & 2),
+                                                    left_out=parts_left_out, kept=parts_kept, seen=effects))
+
+
+def sight_snapshot(game, address):
+    """SpidySightData (native_sight.hpp): what the player sees, where the game asks for it."""
+    raw = game.read(address, 80)
+    if len(raw) != 80:
+        return None
+    if struct.unpack_from('<3I', raw) != (0x54484753, 1, 80):
+        raise RuntimeError('Sight protocol mismatch')
+    on, mode = struct.unpack_from('<2I', raw, 12)
+    asked, taken, lookups, answers, seen, boxes, lines = struct.unpack_from('<7Q', raw, 24)
+    # The left eye for the resting game view: things asked about and those in its picture; counts asked for, those
+    # there were, and those with some of the thing in sight; a photo's boxes. And looks that started at the eyes.
+    return dict(questions=bool(on & mode & 1), looks=bool(on & mode & 2), asked=asked, in_view=taken,
+                lookups=lookups, answers=answers, seen=seen, photo_boxes=boxes, look_lines=lines)
 
 
 def reproject_snapshot(game, address):
@@ -1766,10 +1796,15 @@ def rgb_rows(data, row_pitch, left, top, width, height, step=1):
     return columns, len(out), b''.join(out)
 
 
-def remove_eye_files(folder, files):
+def remove_pictures(folder, files):
+    """Delete a snapshot's pictures. One that another program holds (a sync client, a virus scan) stays: its
+    lock must not end the session, as it did on December 30, 2026."""
     for name in files.values():
         if isinstance(name, str):
-            (folder/name).unlink(missing_ok=True)
+            try:
+                (folder/name).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def crop_origin(center, size, limit):
@@ -1846,6 +1881,69 @@ def hud_capture_snapshot(game, address):
                     snapshots=snapshots, pixels=pixels, row_pitch=row_pitch, swap=bool(swap), staged=staged,
                     layer_copies=layer_copies, layer_frames=layer_frames, registered=registered,
                     stage_skip=HUD_CAPTURE_SKIPS[stage_skip] if stage_skip < len(HUD_CAPTURE_SKIPS) else stage_skip)
+    return None
+
+
+COSTUME_STATUS = ('off', 'on', 'stopped', 'no_hook')
+COSTUME_SKIPS = ('dressed', 'no_man', 'lost_man', 'no_head', 'no_camera', 'no_picture', 'other_format', 'preparing',
+                 'no_shapes', 'no_draw')
+
+
+def costume_snapshot(game, address):
+    """The main menu's Spider-Man dressed (include/spidy/native_costume.hpp): whether he was found, on how many of the
+    menu's pictures he wore it, and why the last one went without."""
+    for _ in range(8):
+        raw = game.read(address, 96)
+        if len(raw) != 96:
+            return None
+        if struct.unpack_from('<3I', raw) != (0x54534f43, 1, 96):
+            raise RuntimeError('Menu costume protocol mismatch')
+        sequence = struct.unpack_from('<Q', raw, 16)[0]
+        if sequence & 1 or raw[16:24] != game.read(address+16, 8):
+            continue
+        status, = struct.unpack_from('<I', raw, 12)
+        found, hat, frames, drawn, skip, detail = struct.unpack_from('<2I2Q2I', raw, 32)
+        width, height, fmt, look, x, y, metres, micros = struct.unpack_from('<4I3fI', raw, 64)
+        return dict(status=COSTUME_STATUS[status] if status < len(COSTUME_STATUS) else status, found=found, hat=bool(hat),
+                    frames=frames, drawn=drawn, last=COSTUME_SKIPS[skip] if skip < len(COSTUME_SKIPS) else skip,
+                    detail=detail, width=width, height=height, format=fmt, look_ms=look, at=[round(x, 1), round(y, 1)],
+                    metres=round(metres, 3), micros=micros)
+    return None
+
+
+PHONE_STATUS = ('off', 'on', 'stopped', 'failed')
+PHONE_SKIPS = ('in_hand', 'out_of_view', 'no_hand', 'no_pose', 'no_images', 'preparing', 'no_shapes', 'no_draw')
+
+
+def phone_snapshot(game, address):
+    """The phone in the hero's hand (include/spidy/native_phone.hpp): of how many eyes' surfaces it was to be one, was
+    one and shone in, how often it was drawn over the eyes instead, why the last eye went without, and in how many the
+    HUD was behind it (`panel`: why the last one's was not; 0 it was). `tip`: the other hand's index fingertip in the
+    phone's own frame, metres, and in how many frames there was one (`fingers`); on the glass, where the player's own
+    hand has it, and `stopped`: how far the glass held the drawn one back from there."""
+    for _ in range(8):
+        raw = game.read(address, 184)
+        if len(raw) != 184:
+            return None
+        if struct.unpack_from('<3I', raw) != (0x4e4f4850, 1, 184):
+            raise RuntimeError('Phone protocol mismatch')
+        sequence = struct.unpack_from('<Q', raw, 16)[0]
+        if sequence & 1 or raw[16:24] != game.read(address+16, 8):
+            continue
+        status, = struct.unpack_from('<I', raw, 12)
+        (steps, bodies, screens, pictures, skip, detail, gave_up, hand, share,
+         lit) = struct.unpack_from('<4Q3Ii2f', raw, 24)
+        width, height, *formats = struct.unpack_from('<7I', raw, 80)
+        x, y, metres, apart, bias, step, body, paint, picture = struct.unpack_from('<4fi4I', raw, 108)
+        behind, panel, panel_format, *tip, fingers, stopped = struct.unpack_from('<Q2I3fIf', raw, 144)
+        return dict(status=PHONE_STATUS[status] if status < len(PHONE_STATUS) else status, steps=steps, bodies=bodies,
+                    screens=screens, pictures=pictures, gave_up=gave_up,
+                    last=PHONE_SKIPS[skip] if skip < len(PHONE_SKIPS) else skip, detail=detail,
+                    hand={0: 'left', 1: 'right'}.get(hand), share=round(share, 3), lit=round(lit, 3), width=width,
+                    height=height, formats=formats, at=[round(x, 1), round(y, 1)], metres=round(metres, 3),
+                    apart=round(apart, 4), bias=bias, step_micros=step, body_micros=body, paint_micros=paint,
+                    picture_micros=picture, behind=behind, panel=panel, panel_format=panel_format,
+                    tip=[round(v, 4) for v in tip], fingers=fingers, stopped=round(stopped, 4))
     return None
 
 
@@ -2454,7 +2552,7 @@ def main():
                         'as before (the pad layer still gives the whole controller)')
     p.add_argument('--no-aim-markers', action='store_true',
                    help="Start with the aim markers (where each hand's web would land) hidden; AIM MARKERS in the "
-                        "SPIDY VR tab shows them")
+                        "game's Settings, VR WEBS, shows them")
     p.add_argument('--no-eye-occlusion', action='store_true',
                    help='Each eye draws everything in its view, hidden behind buildings or not (builds before '
                         'October 6 did; about half the frame rate)')
@@ -2470,8 +2568,8 @@ def main():
                    help="Your arm in millimetres from a T-pose calibration, from Spider-Man's shoulder at your size "
                         'to the wrist (with --eye-height)')
     p.add_argument('--no-calibration-prompt', action='store_true',
-                   help='Without a calibration, do not ask for the T-pose at the first gameplay (the SPIDY VR tab '
-                        'in the game\'s Settings still offers it)')
+                   help='Without a calibration, do not ask for the T-pose at the first gameplay (CALIBRATE BODY in '
+                        'the game\'s Settings, VR SETUP, still offers it)')
     p.add_argument('--no-first-setup', action='store_true',
                    help="No first-time setup: without it, a session pauses at its first moments of play on the "
                         "game's Settings, SET UP SPIDY VR alone (the player's first session; Settings > VR SETUP "
@@ -2699,8 +2797,9 @@ def session(a, startup):
                                            'SpidyBodyData', 'SpidySlowMotionData', 'SpidyHudData',
                                            'SpidySteamData', 'SpidyPromptData', 'SpidyDiagData', 'SpidyImpostorReach',
                                            'SpidyHapticsData', 'SpidyStreamData', 'SpidyPaceData',
-                                           'SpidyEyePacing', 'SpidyBlurData',
-                                           'SpidyReprojectData', 'SpidyHudCapture', 'SpidyLineRopeData'))
+                                           'SpidyEyePacing', 'SpidyBlurData', 'SpidySightData',
+                                           'SpidyReprojectData', 'SpidyHudCapture', 'SpidyLineRopeData',
+                                           'SpidyCostumeData', 'SpidyPhoneData'))
         stage_haptics(xr_hash)
         saved = vr_display.Registry().read(('ScreenSpaceReflections', 'RTReflections'))
         reflections, reflections_line = eye_reflections(saved.get('ScreenSpaceReflections'), a.no_eye_reflections,
@@ -2771,7 +2870,7 @@ def session(a, startup):
         hud_folder = a.output.with_name(a.output.stem+'-hud')
         hud_shot_count = 0
         hud_capture = None
-        appearance = streaming = paced = blurred = reprojection = None
+        appearance = streaming = paced = blurred = sight = reprojection = None
         # The player's body and fists: the latest of each, and a sample when punches land.
         body = punch = None
         punch_samples = deque(maxlen=2000)
@@ -2963,6 +3062,7 @@ def session(a, startup):
                     if paced:
                         sample['pacing'] = {k: paced[k] for k in ('frames', 'waits', 'timeouts')}
                     blurred = blur_snapshot(game, xr['SpidyBlurData']) or blurred
+                    sight = sight_snapshot(game, xr['SpidySightData']) or sight
                     if blurred:
                         sample['speed_blur'] = {k: blurred[k] for k in ('game_views', 'eyes_left_out')}
                     streaming = stream_snapshot(game, xr['SpidyStreamData']) or streaming
@@ -3057,9 +3157,8 @@ def session(a, startup):
                                 hud_coverage.append([sample['seconds'], files.get('covered')])
                                 hud_shots.append(dict(seconds=sample['seconds'], files=files))
                                 while len(hud_shots) > HUD_SHOTS:
-                                    for name in ('color', 'alpha'):
-                                        (hud_folder/hud_shots[0]['files'][name]).unlink(missing_ok=True)
-                                    hud_shots.popleft()
+                                    files = hud_shots.popleft()['files']
+                                    remove_pictures(hud_folder, {k: files[k] for k in ('color', 'alpha')})
                     if hud:
                         hud_last = hud
                         sample['hud'] = {k: hud[k] for k in ('placed_frames', 'layer_frames', 'marker_projections',
@@ -3197,7 +3296,7 @@ def session(a, startup):
                             eye_shots.append(dict(seconds=sample['seconds'], files=files,
                                                   **{k: shot[k] for k in EYE_SHOT_FIELDS}))
                             while len(eye_shots) > EYE_SHOTS:
-                                remove_eye_files(eye_folder, eye_shots.popleft()['files'])
+                                remove_pictures(eye_folder, eye_shots.popleft()['files'])
                     # Which layout the runtime uses for the controllers, once it says and when it changes.
                     layout = controllers_line(sample['controllers'], runtime.get('name'))
                     if layout and layout != printed_controllers:
@@ -3276,47 +3375,41 @@ def session(a, startup):
         if (felt := haptics_snapshot(game, xr['SpidyHapticsData'])) and felt['written']:
             haptics_last = felt
         render_stop = call_remote(process, render_module['SpidyRenderMemoryStop']) if render_module else 0
-        result = dict(pid=game.pid, module_base=hex(game.base), bridge_hash=bridge_hash, xr_hash=xr_hash,
-            eye_size=a.size,render_scale=a.render_scale,eyes=eye_options,capture_images=a.capture_images,
-            timing=timing_snapshot(game,xr['SpidyXrTimingData']),
-            ray_hash=ray_hash, ray_samples=list(ray_samples), rays=ray_snapshot(game, rays['SpidyRayData']),
-            motion_hash=motion_hash, swing_speed=a.swing_speed, vr_settings=settings_start, xr_runtime=runtime,
-            game_settings_refused=startup.fields.get('game_settings_refused'),
-            swing_samples=list(swing_samples),
-            grab_samples=list(grab_samples), tie_samples=list(tie_samples), state_log=dict(state_log), line_samples=list(line_samples), line_ropes=dict(line_ropes), support=dict(support), grab=grab_snapshot(game, rays['SpidyGrabData']),
+        # What every session's report has (the view's switches, the network, a freeze among it), with the counters
+        # as they stand now that VR has stopped.
+        prompt_last = prompt_snapshot(game, xr['SpidyPromptData']) or prompt_last
+        result = session_report()
+        result.update(module_base=hex(game.base), bridge_hash=bridge_hash, capture_images=a.capture_images,
+            timing=timing_snapshot(game,xr['SpidyXrTimingData']), rays=ray_snapshot(game, rays['SpidyRayData']),
+            grab=grab_snapshot(game, rays['SpidyGrabData']),
             body=body_snapshot(game, xr['SpidyBodyData']) or body,
-            punch=punch_snapshot(game, rays['SpidyPunchData']) or punch, punch_samples=list(punch_samples),
-            strikes=strike_snapshot(game, rays['SpidyStrikeData']) or strikes, strike_samples=list(strike_samples),
+            punch=punch_snapshot(game, rays['SpidyPunchData']) or punch,
+            strikes=strike_snapshot(game, rays['SpidyStrikeData']) or strikes,
             focus=focus_snapshot(game, rays['SpidyFocusData']) or focus,
             sound=sound_snapshot(game, rays['SpidySoundData']) or sound,
             dodge=dodge_snapshot(game, rays['SpidyDodgeData']) or dodge,
-            sense=sense_snapshot(game, rays['SpidySenseData']) or sense, sense_samples=list(sense_samples),
+            sense=sense_snapshot(game, rays['SpidySenseData']) or sense,
             ropes=rope_snapshot(game, rays['SpidyRopeData']) or ropes,
             steam_guard=steam_snapshot(game, xr['SpidySteamData']) or steam,
             shooter=shooter_snapshot(game, rays['SpidyShooterData']) or shooter,
-            shooter_samples=list(shooter_samples),
             slow_motion=slow_motion_snapshot(game, xr['SpidySlowMotionData']) or slow_motion,
-            slow_motion_samples=list(slow_motion_samples), haptics=haptics_last,
-            motion_samples=list(motion_samples), appearance=appearance_snapshot(game,xr['SpidyAppearanceData']),
+            appearance=appearance_snapshot(game,xr['SpidyAppearanceData']),
             streaming=stream_snapshot(game, xr['SpidyStreamData']) or streaming,
             pacing=pace_snapshot(game, xr['SpidyPaceData']) or paced,
             speed_blur=blur_snapshot(game, xr['SpidyBlurData']) or blurred,
+            sight=sight_snapshot(game, xr['SpidySightData']) or sight,
             flip_reprojection=reproject_snapshot(game, xr['SpidyReprojectData']) or reprojection,
             hud=hud_snapshot(game, xr['SpidyHudData']),
             hud_capture=hud_capture_snapshot(game, xr['SpidyHudCapture']) or hud_capture,
-            hud_captures=list(hud_shots), hud_coverage=list(hud_coverage), hud_capture_folder=str(hud_folder) if hud_shots else None,
-            prompts=prompt_snapshot(game, xr['SpidyPromptData']),
+            menu_costume=costume_snapshot(game, xr['SpidyCostumeData']),
+            phone=phone_snapshot(game, xr['SpidyPhoneData']),
             eye_jobs=frame_snapshot(game, xr['SpidyStereoFrames']) or eye_jobs,
-            render_memory=final_render_memory or render_memory, scene_pool=scene_pool(), render_stop=render_stop,
-            free_commit_mb=dict(start=start_commit, lowest=lowest_commit),
+            render_memory=final_render_memory or render_memory, render_stop=render_stop,
             swing=swing_snapshot(game,rays['SpidySwingData']),
-            samples=list(samples), final=snapshot(game, xr['SpidyXrData']), gpu=gpu_snapshot(game, xr['SpidyGpuData']),
-            eye_snapshots=list(eye_shots), eye_snapshot_folder=str(eye_folder) if eye_shots else None,
+            final=snapshot(game, xr['SpidyXrData']), gpu=gpu_snapshot(game, xr['SpidyGpuData']),
             bridge=bridge_snapshot(game, bridge['SpidyBridgeData']), xr_stop=xr_stop, bridge_stop=bridge_stop)
         result['game_entries_restored'] = all(game.read(game.base+rva,16) == code
                                               for rva,code in original_entries.items())
-        result['frame_rates'] = frame_rates(list(samples))
-        result['launcher'] = launcher_cost()
         a.output.parent.mkdir(parents=True, exist_ok=True)
         try:
             if a.capture_images:

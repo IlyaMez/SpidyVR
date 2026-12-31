@@ -20,9 +20,10 @@ class PcMedia {
         // volume this is (a browser that names itself apart from its process,
         // as Firefox does, has none to find).
         bool volumeKnown{};
-        int volume{};      // percent
-        char song[64]{};   // ARTIST - TITLE (phoneMediaSong)
-        char source[24]{}; // its app (phoneMediaSource)
+        int volume{}; // percent
+        char title[96]{}, artist[96]{}; // UTF-8
+        char source[24]{};              // its app (phoneMediaSource)
+        float position{}, length{};     // seconds, where the app says; 0 where not
     };
     PcMedia();
     ~PcMedia();

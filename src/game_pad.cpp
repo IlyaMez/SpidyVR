@@ -195,7 +195,9 @@ Telemetry game_pad::telemetry() {
     t.active = active;
     t.installed = hooked;
     AcquireSRWLockShared(&lock);
-    t.buttons = GetTickCount64() < deadline ? submitted.buttons : 0;
+    if (GetTickCount64() < deadline)
+        t.buttons = submitted.buttons | (submitted.leftTrigger >= IdlePad::triggerDown ? 1u << 16 : 0u) |
+                    (submitted.rightTrigger >= IdlePad::triggerDown ? 1u << 17 : 0u);
     ReleaseSRWLockShared(&lock);
     return t;
 }

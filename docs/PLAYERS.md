@@ -84,11 +84,13 @@ PLAY
    You can change all of these later: Settings > SPIDY VR SETUP at the title
    screen, or VR SETUP in the pause menu's Settings. "Show again" in the
    launcher's Options > Setup brings the setup back next session.
-5. The T-pose: stand tall, look ahead, stretch both arms straight out to
-   the sides and hold both triggers until the bar fills, about a second and
-   a half. Spider-Man then has your height and arm length, so his hands sit
-   on your controllers. B skips it. The launcher remembers it; "Redo" on its
-   Options tab, or CALIBRATE BODY in VR SETUP (below), does it again.
+5. The T-pose: a panel asks for it once you play and have stood still for a
+   moment, out of a fight and off any web. Stand tall, look ahead, stretch
+   both arms straight out to the sides and hold both triggers until the bar
+   fills, about a second and a half. Spider-Man then has your height and arm
+   length, so his hands sit on your controllers. B skips it. The launcher
+   remembers it; "Redo" on its Options tab, or CALIBRATE BODY in VR SETUP
+   (below), does it again.
    Playing seated? Switch SEATED on first, then calibrate sitting up.
 
 Keep the game window in front on the desktop: the game pauses while another
@@ -491,16 +493,26 @@ Moving
                          GADGETS YET
   Phone ................ squeeze a grip with that hand behind your hip and
                          bring it up in front, still squeezed: your phone
-                         opens in that hand. Reach for your back pocket,
-                         not the side of your hip, squeeze once you are
-                         there (not on the way), and bring the hand up
-                         within 1.5 s. With SEATED on, the pocket is on
-                         the seat, beside or behind your hip. You can
-                         look at the pocket; a look back past about 70
-                         degrees turns it with you.
+                         is in that hand and lights up. Reach for your
+                         back pocket, not the side of your hip, squeeze
+                         once you are there (not on the way), and bring
+                         the hand up within 1.5 s. With SEATED on, the
+                         pocket is on the seat, beside or behind your hip.
+                         You can look at the pocket; a look back past
+                         about 70 degrees turns it with you.
                          Still nothing? The session's report says why
-                         (`pocket`). The stick picks an app, A
-                         opens it, B goes back or puts the phone away.
+                         (`pocket`).
+                         Tap it with your other hand: near the screen that
+                         hand's index finger comes out, and on the glass it
+                         stops, however far your own goes. Tap an app or a
+                         button, slide along the volume, draw the gadget
+                         list up and down, tap an app's name at the top to
+                         go back. Or without the other hand: the stick
+                         picks, A opens or presses, B goes back or puts
+                         the phone away, the triggers turn the music down
+                         (left) and up (right). It goes back into the
+                         pocket too: that hand behind your hip again, its
+                         grip squeezed.
                          MUSIC plays the Music folder's songs, or with
                          PC MEDIA on what the PC plays (Spotify...).
                          MENU puts it away and opens the game menu (map,
@@ -551,6 +563,9 @@ Moving
   fist thrown down is both: the Ground Strike. A button you were already
   holding as the prompt came up goes on doing what it did, and the grips
   stay your webs, so you can still swing.
+  Now and then the game stops and waits for its button (a new game's first
+  swing), and the headset shows it on a screen. The control the line names
+  works there as well: "Squeeze a grip to shoot a web" takes a grip.
   The Ground Strike also needs no prompt: in a fight, in the air, throw both
   fists down together, hard (no web in either hand, and none let go of in
   the moment before). That is the game's X and A held, and it takes you from
@@ -637,13 +652,13 @@ vent or a door you ask for, and inside vents and ducts)
                          wall holds you there for a zip or the reel up it
   The wall's top ....... go up over it and you hop onto the roof; at a walk
                          you step round a corner onto the next wall
-  A vent or a door ..... point a hand at it. A turning ring round it, in that
-                         hand's colour, and a tick in the hand: you can use it
-                         from where you are, up to a couple of metres off. A
-                         faint ring: come closer. Press Y and the game's own
-                         crawl takes you to it on the wall for a moment and
-                         does it - into the vent, the door open. The stick
-                         waits until it has
+  A vent or a door ..... point a hand at it or, with your hands down, look at
+                         it. A turning ring round it, in a hand's colour, and
+                         a tick in the hand: you can use it from where you
+                         are, up to a couple of metres off. A faint ring: come
+                         closer. Press Y and the game's own crawl takes you to
+                         it on the wall for a moment and does it - into the
+                         vent, the door open. The stick waits until it has
   In a vent or a duct .. the game crawls you through it, as in the plain game;
                          stand up or jump out at its end and the walls are
                          Spidy's again
@@ -806,6 +821,12 @@ your head moves a little, and glides back in front of you when you look
 further away. A marker sits over its target while the target is inside that
 frame; otherwise the game's edge arrow points the way. HUD in Settings > VR DISPLAY (or "HUD" in the launcher's options) makes it SMALL, MEDIUM or LARGE, or
 switches it OFF.
+
+Below a quarter of your health the edge of your view turns red, more so the
+less you have left, and brighter for a moment as a blow lands. The game's own
+red stays out of the headset, and so do its other effects that bend or smear
+the whole picture (the ripple while it aims, the streaks of a dive, water on
+the lens): they are made for one flat screen and look different in each eye.
 
 VR settings
   Pause, choose Settings, then one of the seven VR category tabs after the
@@ -1276,6 +1297,18 @@ bHaptics vest, sleeves and visor
   pattern and says what it should feel like.
 
 
+CHRISTMAS
+---------
+From December 1 to January 6, by your PC's date, the launcher dresses up: snow,
+a string of lights, a Santa hat on Spidy's disc. Click the disc to turn it off,
+and again to have it back.
+The Spider-Man of the game's main menu wears a VR headset all year, and a Santa
+hat on the same days, unless you turned Christmas off in the launcher. To have
+him as the game does, close the game and add this line to
+%APPDATA%\Spidy\spidy_vr.ini:
+  menu_costume=0
+
+
 IF SOMETHING IS WRONG
 ---------------------
 - "This game version is not supported": the launcher's game line names your
@@ -1497,8 +1530,18 @@ IF SOMETHING IS WRONG
 - B no longer interacts, or Y no longer opens the game menu: the buttons
   moved to make room for the dodge. B dodges and Y interacts (as the game's
   prompts say), and the game menu is your phone's MENU.
+- The phone in your hand looks wrong (see-through, flickering, lit as nothing
+  around it is) or the game stutters while it is out: close the game and add
+  this line to %APPDATA%\Spidy\spidy_vr.ini, and please send the session's
+  report. The phone is then drawn over the view as it was up to 0.8.8, and
+  works with the stick, A, B and the triggers:
+    phone_in_game=0
+- The phone does not feel your other hand: it takes the finger you see. That
+  hand has to be tracked, and to come down on the screen rather than along it.
+  With BODY off there is no finger: use the stick, A, B and the triggers.
 - X no longer opens the game menu (since October 23): draw your phone (a
-  grip squeezed behind your hip, brought up in front) and press A on MENU.
+  grip squeezed behind your hip, brought up in front) and tap MENU, or pick
+  it with the stick and press A.
   Held, X still opens the gadget wheel.
 - The right stick's click no longer pulls a door or a grate (since October
   24): X does where the game shows LB + RB, and its prompt shows X there,
@@ -1526,17 +1569,18 @@ IF SOMETHING IS WRONG
   and hold X until it is thrown. Being shot during the
   first second and a half stops the yank, as in the plain game: web both
   turrets first, or wait until they reload. The webbing lasts four seconds.
-- You cannot tell a web strike from a yank: switch COMBAT LESSON on (SPIDY VR
+- You cannot tell a web strike from a yank: switch COMBAT LESSON on (Settings
   > VR SETUP in the pause menu, or Options > Combat in the launcher). A panel
   under your view asks for each in your next fight and says what went wrong
   with a try that did nothing. To fly to an enemy, punch at the one with the
   ring. To bring an enemy to you, web them and pull back sharply. Hold the
   right stick's click for a second to skip it; it goes off by itself when done.
 - The view turning onto a wall makes you uneasy: set VIEW ON WALLS to STAY
-  UPRIGHT (SPIDY VR > VR SETUP in the pause menu, or Options > Comfort in the
+  UPRIGHT (Settings > VR SETUP in the pause menu, or Options > Comfort in the
   launcher). The horizon then stays level on every wall, with the wall beside
   you instead of under your feet. Your flips are other settings (VR FLIPS).
-- A vent or a door on a wall does nothing: point a hand at it and press Y.
+- A vent or a door on a wall does nothing: point a hand at it, or look at it
+  with your hands down, and press Y.
   No ring round it means the game does not offer it from where you stand -
   come closer; a faint ring means you nearly are. A ring and still nothing:
   send the session's report, whose "offers" counts every press and how it

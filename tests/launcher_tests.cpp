@@ -2,6 +2,7 @@
 #include "spidy/launcher_presets.hpp"
 #include "spidy/launcher_text.hpp"
 #include "spidy/launcher_update.hpp"
+#include "spidy/season.hpp"
 #include <functional>
 #include <iostream>
 #include <stdexcept>
@@ -731,7 +732,8 @@ int main() {
             const std::string key = tabOnly.substr(line, tabOnly.find('=', line) - line);
             if (key == "recording_fov" || key == "recording_smoothing" || key == "height_cm" ||
                 key == "combat_lesson" || key == "eye_aim" || key == "flip_reprojection" || key == "steady_hud" ||
-                key == "swing_legs" || key == "pump_sprint")
+                key == "swing_legs" || key == "pump_sprint" ||
+                key == "menu_costume" || key == "phone_in_game") // neither has a row
                 continue;
             ++lines;
             check(at(key) < std::size(profileSettings) &&
@@ -1186,6 +1188,32 @@ int main() {
                 check(i && summary[i - 1] == '\xC3', "the other half");
         const size_t last = summary.find("\nLast session: ") + 15, error = summary.find("\nLast error: ");
         check(error - last >= 50 && summary.size() - error >= 50, "room for both of the session's lines");
+    });
+    test("Christmas is from December 1 to January 6, every year", [] {
+        using namespace spidy::season;
+        for (int year : {2026, 2027, 2040}) {
+            check(!christmas({year, 11, 30}) && christmas({year, 12, 1}), "it starts on December 1");
+            check(christmas({year, 12, 24}) && christmas({year, 12, 31}) && christmas({year, 1, 1}), "over the year's end");
+            check(christmas({year, 1, 6}) && !christmas({year, 1, 7}), "it ends with January 6");
+        }
+        int days = 0;
+        for (int month = 1; month <= 12; ++month)
+            for (int day = 1; day <= 31; ++day)
+                days += christmas({2026, month, day});
+        check(days == 31 + 6, "no other day of the year");
+        check(std::string(greeting({2026, 12, 1})) == greeting({2026, 12, 26}), "Christmas until Boxing Day");
+        check(std::string(greeting({2026, 12, 27})) == greeting({2027, 1, 6}), "then the New Year");
+        check(std::string(greeting({2026, 12, 26})) != greeting({2026, 12, 27}), "two greetings");
+    });
+    test("a day set by hand is a day of the calendar, or none", [] {
+        using namespace spidy::season;
+        check(parse("2026-12-24") == Date{2026, 12, 24}, "a day");
+        check(parse("2028-02-29") == Date{2028, 2, 29} && !parse("2027-02-29") && !parse("2100-02-29") &&
+                  parse("2000-02-29"),
+              "leap years");
+        for (const char* text : {"", "2026-12", "2026-13-01", "2026-00-10", "2026-12-32", "2026-04-31", "2026-12-00",
+                                 "24.12.2026", "2026-12-24 ", "2026/12/24", "202a-12-24"})
+            check(!parse(text), text);
     });
     std::cout << (total - failed) << '/' << total << " launcher checks passed\n";
     return failed ? 1 : 0;

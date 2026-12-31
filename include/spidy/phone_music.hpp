@@ -21,7 +21,10 @@ class PhoneMusic {
         // The song is one none of them would play from: none plays.
         bool failed{};
         int volume = phoneVolume; // percent
-        char song[64]{};          // its shown name (phoneSongName)
+        // The song by its own tags, or else by its file's name (song_name.hpp),
+        // how far into it the music is and how long it is (seconds).
+        char title[96]{}, artist[96]{};
+        float position{}, length{};
     };
     PhoneMusic();
     // Stops the music.

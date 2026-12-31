@@ -88,10 +88,17 @@ gradient would. `ui.cpp` draws it with ImGui's draw lists.
   session that fails marks the step it reached, and its error, offers (copy
   the log, ask on the Discord, restart as administrator, close the game) and
   the narrator's red line take the steps' place when the panel is short.
+- **Christmas:** from December 1 to January 6 by the PC's date
+  (`include/spidy/season.hpp`), `christmas.cpp` adds snow, a string of lights
+  on a strand of web, a Santa hat on the disc and a greeting. It holds still
+  where Windows' animation effects are off. A click on the disc turns it off
+  and on (`christmas=` in `launcher.ini`), and the hat of the main menu's
+  Spider-Man with it. A day in the environment's `SPIDY_TODAY` (`2026-12-24`)
+  stands in for the date, in the launcher only.
 - **The controls pictures** are the README's four, compiled in:
   `docs/images/readme/controls-quest3.jpg` (the buttons), `controls-moves.jpg`
-  (what the body does, by where you are), `controls-phone.jpg` (the phone's
-  draw and apps) and `controls-others.jpg` (the buttons on a Steam Frame, an
+  (what the body does, by where you are), `controls-phone.jpg` (the phone: its
+  draw, its apps, the finger) and `controls-others.jpg` (the buttons on a Steam Frame, an
   Index and PS VR2 controllers), drawn one under another in that order. `main.cpp`
   decodes each with WIC and scales it to the pixels it is drawn at, since
   ImGui's DX11 sampler reads one mip level only. When a control changes, the
@@ -293,6 +300,9 @@ of impact:
   opens a guard, the counter, the block pose, the view recoil and guard.txt. No game needed.
 - `spidy_graphics_test.exe`: actual D3D12 stereo rendering and pixel readback,
   usable without a headset.
+- `spidy_phone_tests.exe`: the phone's screens as they are painted: letters inside
+  their boxes, a new picture for every change the player can see and for no other.
+- `spidy_phone_preview.exe`: the phone and its screens as pictures, without the game.
 - `spidy_headset_probe.exe`: checks for a connected OpenXR headset without
   creating a session. The game VR tool runs this before any game injection.
 - `spidy_sim.exe`: a reproducible pendulum/release simulation written as CSV to stdout.
@@ -311,8 +321,8 @@ of impact:
 - `Launch Spidy VR.cmd`: checks the headset, starts Steam Spider-Man with its
   launcher skipped, and attaches VR when your save has loaded. It stays running
   until game exit or Ctrl+C in its console. Eye resolution follows the active
-  runtime recommendation, times `-RenderScale`. VIEW in the game's Settings >
-  SPIDY VR switches between VR and a flat game screen inside the headset
+  runtime recommendation, times `-RenderScale`. SWITCH TO GAME SCREEN in the
+  pause menu switches between VR and a flat game screen inside the headset
   (a click of both thumbsticks did until October 12).
 - `spidy_render_memory.dll`: replaces the game's 128 MB per-frame render memory
   with a 512 MB ring where the game creates it, and reports how much of it
@@ -671,7 +681,12 @@ pose (`ventHands`); on its floor they kneel. The head cap itself
 `FloorCrawlRoof` (`game_tracking.hpp`) holds it once the game's floor crawl
 has gone on `crawlSettleSeconds` and the headroom ray has seen a roof within
 `ductRoof` (1.5 m) of the feet, and keeps it to the crawl's end, so a duct
-whose roof the ray loses in places stays capped. The game's floor-crawl flag
+whose roof the ray loses in places stays capped. Since December 30 the ray
+takes any fixed surface over a crawl, not only what the body meets: the roof
+of the auction house's attic (filter `0x43b`) lets the body through, and the
+head stood out of it. A crawl unseen for less than `crawlGapSeconds` is still
+that crawl, and where a strut crosses the way the head goes under it at once
+and comes up `duckSeconds` after the last. The game's floor-crawl flag
 (the mover's bit 0x1, as in the first mission's duct) is also where it
 crouches its hero under anything low: the user's October 24 session took 958
 frames on the street and under a rooftop's beams for a duct (the cap in 670),
@@ -756,10 +771,12 @@ from a reel or a menu shoots only after a release. Start with
 since October 8 neither the VR settings nor the launcher's options have that
 switch.
 
-**VR settings** are a tab of the game's own Settings: pause (the menu
-button), choose Settings, then **SPIDY VR**, after KEY MAPPING (Up from GAME
-reaches it; the list wraps). The game builds and draws it with its own option
-code, so it handles like its other tabs: choose the WEB BUTTON (GRIP or
+**VR settings** are tabs of the game's own Settings: pause (the menu
+button), choose Settings, then one of **VR SETUP** to **VR DISPLAY**, after
+KEY MAPPING (Up from GAME reaches them; the list wraps). Until 0.8.4 they were
+one tab, SPIDY VR, and that is what they are called together here. The game
+builds and draws them with its own option
+code, so they handle like its other tabs: choose the WEB BUTTON (GRIP or
 TRIGGER; `GameTrackingRig::triggerWebs`, XrConfig options bit 12, XrData
 settings bit 64), switch the aim markers and webs in
 open air, or step the swing speed limit, weight, snap turn, smooth turn,
@@ -962,7 +979,8 @@ it took; the session log prints the first once the runtime says. A Frame on
 `touch` with `steam_frame` among the layouts taken is a binding the player
 chose in SteamVR; without it there, a SteamVR that lacks the extension.
 
-VIEW in the SPIDY VR tab (GAME SCREEN, or VR) switches between immersive VR
+SWITCH TO GAME SCREEN and SWITCH TO VR, a row of the pause menu's first page
+(VR VIEW), switch between immersive VR
 and the game as it is on the game screen inside the headset; until October 12
 a click of both thumbsticks did, which a player hit by accident (each stick's
 click had a use of its own: slow motion, and until October 24 the game's
@@ -1151,6 +1169,51 @@ combined headset check was deferred at the user's request. Returning to VR
 after stopping the launcher is not yet seamless. Restart the game before
 reattaching after a stopped session or a rebuilt DLL.
 
+### Play, or the game's screen
+
+The headset shows the two eyes while the player's own camera is at work, and
+the game's screen otherwise. The rules are in `presentation_gate.hpp`, pure and
+covered by the core tests; `game_xr.cpp` asks them once a headset frame. Playing
+a new game on the simulated headset added these (December 30):
+
+- `PlayerCamera`: in play the camera that follows the player takes its place
+  frame after frame. As the last shot of a scene ends it does so once, and VR
+  opened for a tenth of a second on that.
+- `HeldShot`: a scene can end on a shot that stays until the player gives the
+  controls something to do. Two signs of it: the player's camera took its place
+  once and stopped, or the hero is in one of play's resting states
+  (`game_player::waits`) while the picture has rested for a second. The game's
+  camera stick is pushed for 0.12 s then, which lets the shot go and moves
+  nobody.
+- `Examining`: over a desk or a picture on a wall, the player's camera is back at
+  work for 1.1 s as a thing is laid back. While the hero is in
+  `HeroStateObserve` (`game_player::examines`) that is no play yet, for 3 s at
+  most.
+- `WorldStop`: the game stops its own world until it gets the button one of its
+  lines asks for, and a menu stops it as well. What opens a menu tells them
+  apart: the pause menu's first page built, or the game's Back sent, within the
+  1.5 s before the stop.
+- `bodyHoldMs`: Spider-Man goes back to the game's pose 150 ms after play's last
+  camera, so a scene finds him with his head on.
+
+The report's `view_switches` has each stay on the screen with its reasons:
+`no_camera_commit`, `other_camera`, `no_player`, `tracking`, `stopped_for_line`,
+`menu`, `examining`.
+
+On that screen the VR controllers are an Xbox controller, and a line in VR words
+("Squeeze a grip to shoot a web") names a VR control. The control it names sends
+what the line asks for there as well (`game_pad::WordedPress`). The game's shot
+(its web shooter's, a gadget's, the camera's shutter) fires as RB comes up within
+a quarter of a second and not from one held longer, so a control that stands for
+RB sends a tap of 0.1 s (`shoots`, `shotSeconds`). While the game aims, its LT
+down without its RT (`gameAims`), its camera follows the head to half a degree
+instead of four (`CameraLook::shot`): what it shoots, photographs or zips to is
+in the middle of that camera's picture, which nobody sees in VR.
+
+The T-pose is asked for by `Standstill` (`body_calibration.hpp`): VR play, out of
+a fight and off any web, with the feet within 15 cm for 1.5 s. It leaves when the
+game takes the player on.
+
 ### Launch options
 
 `Launch Spidy VR.cmd` passes its arguments to `tools\launch-game-vr.ps1`:
@@ -1172,13 +1235,13 @@ reattaching after a stopped session or a rebuilt DLL.
 | `-NoWebGrab` | Webs swing only; they do not catch props or thugs |
 | `-NoAirWebs` | A web that meets nothing within 100 m misses instead of holding in open air |
 | `-NoWebShooter` | The trigger only reels |
-| `-NoAimMarkers` | Start with the aim markers hidden (AIM MARKERS in the SPIDY VR tab shows them) |
+| `-NoAimMarkers` | Start with the aim markers hidden (AIM MARKERS in Settings > VR WEBS shows them) |
 | `-Flips` | Experimental flips on (off by default): in the air the left stick turns you over, and a tap of A flips you |
 | `-FlipSpeed 240` | How fast a flip turns you at full tilt of the left stick, degrees a second (90-480, default 180) |
 | `-TriggerWebs` | The trigger shoots and holds webs, and the grip reels them in and shoots web balls (WEB BUTTON: TRIGGER) |
 | `-ArcadeWebs` | Arcade webs (WEB STYLE: ARCADE): webs go through lamp posts, signs, cars and other thin or loose things, and swings stay 6 m above the street |
 | `-EyeHeight 1630 -ArmLength 590` | Your T-pose calibration in millimetres (the console's last "VR settings from the headset" line has it): Spider-Man's body takes your eye height and arm length, and the first gameplay asks for none |
-| `-NoCalibrationPrompt` | Without a calibration, do not ask for the T-pose at the first gameplay (Settings > SPIDY VR > CALIBRATE BODY still does it) |
+| `-NoCalibrationPrompt` | Without a calibration, do not ask for the T-pose at the first gameplay (Settings > VR SETUP > CALIBRATE BODY still does it) |
 | `-NoBody` | Hide the hero (no hands are drawn) |
 | `-NoPunch` | Fists pass through thugs |
 | `-OverlayWebs` | Spidy's overlay strands instead of the game's web lines |
@@ -1253,7 +1316,9 @@ and ambient occlusion; not its ray-traced reflections, its motion blur (an
 eye's buffers have no motion blur targets, so MotionBlurApply returns at
 once), its speed blur (the radial blur its visual effects ask of every view,
 which Spidy leaves out of the eyes since November 1: `radialBlur` in
-`src/stereo_probe.cpp`), its anti-aliasing and upscaling, nor the distances
+`src/stereo_probe.cpp`), its full-screen effects that rework the picture (see
+[What the eyes go without](#what-the-eyes-go-without)), its anti-aliasing and
+upscaling, nor the distances
 it judges detail by, which Spidy sets for them. For each eye, Spidy sets
 only:
 
@@ -1558,6 +1623,95 @@ fast-moving edges. A refresh rate the frame rate divides evenly, such as 72 or
 the game at half the refresh rate and synthesizes the frames in between; at 90 Hz
 that is 45 frames per second, close to the rate measured above, so most frames it
 receives are new rather than repeats.
+
+### What the eyes go without
+
+Some of the game's effects stand on the screen instead of in the world
+(`screen_effects.hpp`). Those that bend, smear or drain the finished picture are
+made for one flat picture. In VR each eye got one of its own about the middle of
+its own picture, some 12 degrees off straight ahead, and the two never met.
+`drawPart` in `src/stereo_probe.cpp` (a hook at `19f0e40`, which draws one part of
+an effect for one view) leaves such a part out of the eyes: one that follows the
+screen (flags `300` at +18 of its record) and whose shader reads the picture,
+asked as the game asks it for every draw (`174c8e0`). The aim's ripple, the
+streaks of a dive and of a burst of speed, water on the lens and the red of low
+health go that way. What only lies on the picture stays (a flash, smoke), and so
+does everything in the world.
+
+Two are kept, by their asset's id (`askedFor`), because the player asked for what
+they show: the grey of MJ's look for clues, and High Contrast Background in the
+game's accessibility settings. An effect a player turns out to need belongs in
+that list. The report's `speed_blur.screen_effects` names every effect the eyes
+went without, and how often. `SpidyEyeSpeedBlur` changes it in a running game: 0
+the rule, 1 keeps the speed blur, 2 the screen effects, 3 both.
+
+Two of the game's pictures Spidy draws itself, over each eye's finished picture
+(`D3D12Renderer::Grade`), by direction instead of by pixel, so that both eyes have
+them in the same places. The red edge at little health (`danger_rim.hpp`) starts
+where the game's own does, just under a quarter of the most hit points the hero
+can have (`HeroHealth` +88 over +80). The game's fade to black (`screen_fade.hpp`)
+is read off its HUD movie's FadeOut and FadeIn, whose black box lay on the HUD's
+panel in the middle of the world.
+
+### What the player sees while the game's view rests
+
+The game asks its own view whether a thing is in sight: `1890880` takes the
+question, that view's render job draws the thing against the scene's depth and
+counts, and `188e4e0` has the count of one of the last three frames. In VR that
+view rests, so every answer was "not seen": a lesson that waits for a look never
+went on, and a photo had something in its way (GitHub #88). Every view has
+questions of its own (view `+1df0`), so the left eye answers while the game's view
+rests (`native_sight.hpp`, the hooks in `src/stereo_probe.cpp`). A script that asks
+whether the player looks at something (`1e35630`, `1e359a0`, `1e6c870`, `1e35230`)
+draws a line instead, from the game's camera, two metres behind the head; that
+line starts at the eyes. The report's `sight` counts questions, answers and looks.
+`SpidySight` switches the two in a running game, to see a fault come back: 0
+neither, 1 the questions, 2 the looks, 3 both.
+
+### The phone in the hero's hand
+
+The phone (`phone.hpp`) is a body among the game's own surfaces
+(`native_phone.hpp`), not a picture over the finished eye. The game keeps, for
+every pixel, the surface its light is to fall on: normal, colour, gloss,
+distance and motion (docs/REFERENCE.md). Spidy draws the phone into those images
+behind the last of the game's surfaces, with the depth the game has there. All
+that comes after is the game's: the sun, lamps, shadows, reflections and the
+anti-aliasing. The fingers in front of it stay in front. Its lit screen goes onto
+the finished pair of eyes at the headset's full resolution
+(`PhoneRenderer::screen`), wherever nothing is nearer than the glass.
+
+- **Order.** A frame's steps have two of Spidy's (`native_phone::queue`): one
+  between the surfaces and the depth the rest of the frame reads, one behind the
+  HUD, whose image is emptied where the phone is in front. The GPU gets the
+  drawing in the game's own order (`native_order.hpp`). Handed to the D3D12 queue
+  directly it overtakes lists the game has still waiting.
+- **Place.** The hand's joints are read once the frame's preparation is over
+  (`makeHook`), when no pose changes any more; `phone_grip.hpp` lays the phone in
+  them, and `body_ik.cpp` bends the fingers round it (`Hand::hold`), both fitted
+  to the suit's glove.
+- **Screen.** `phone_screen.cpp` paints it with the processor from the launcher's
+  fonts, on a thread of its own (`PhonePainting`), about 30 ms a picture and only
+  when it is to show something else.
+- **The finger.** Where the other hand's index fingertip is in the phone's own
+  frame, `native_phone::finger` takes from the same poses the picture is made
+  from, so what is seen to touch it does. `PhoneTouch` makes presses of it,
+  `PhoneUi::touch` what they do. That hand points as it comes near
+  (`Hand::point`).
+- **The glass.** Nothing stops the player's own hand there, so the solver does it
+  for the hero's: `stopAtGlass` (`body_ik.cpp`) moves the wrist out of the screen
+  by as much as the fingertip is too deep, turned as it is, once both arms are
+  posed. Only a finger that came through the screen from the front; slid off an
+  edge, the hand is the player's again over 0.1 s. `finger` still says where the
+  player's own hand has the tip (`Result::heldBack` off again), so presses, slides
+  and lifts are read from that.
+- **When it cannot be.** Anything not as known, for longer than a moment, or no
+  body to hold it (BODY off): `here()` says so, and `appendPhone` draws it over
+  the eyes, as `phone_in_game=0` in `spidy_vr.ini` does always.
+
+It costs the game about a frame a second in the open street (56 with it, 57
+without). The report has it as `phone` (how many eyes it was to be in and was, why the
+last one went without, what a step took) and under `pocket` (draws, misses,
+`touches`).
 
 ## The HUD in VR
 
@@ -1895,12 +2049,26 @@ python tools\sim_headset.py picture opening    # both eyes, as reports\sim-heads
 
 `sim_headset.Headset()` moves the head and hands and holds sticks, grips and
 triggers from a script. Back up the saves first, and play on an empty profile: the
-game saves over the one it has.
+game saves over the one it has. Steam set to offline mode keeps the test saves out
+of its cloud. The game reads controllers only while its window is in front, so
+nothing else can use the PC meanwhile. In its menus a short tap of a stick is one
+row; look at a picture before each A. A copy of the profile's `slotN-s.save`, taken
+right after a checkpoint and put back before a start, brings a session to the same
+spot again. To show that a change is what cures a fault, switch it off there and
+see the fault come back (`SpidySight`, `SpidyEyeSpeedBlur`; `call_remote` in
+`tools/observe_game.py` calls such an export from outside).
+
+`spidy_costume_preview out.bmp hat` draws what the main menu's Spider-Man wears
+without the game (in it, the report's `menu_costume` says how often he was found and
+drawn, and what stood in the way). Its shaders stay at shader model 5.0: the game brings an old
+compiler of its own, which knows no later one.
 
 A session's report says what stood in the way: `view_switches` (each stay on the
 game's screen with its reasons, asks, presses and what the game got), `strikes`
-with `refused`, `blocked` and `came_to_nothing`, and in a session that never
-started VR `problem`: `windows_policy`, `antivirus`, `administrator` or
+with `refused`, `blocked` and `came_to_nothing` (a fist is too slow only when it
+went 0.3 m at the marked enemy at 1.7 m/s or more, and its hand shot no web within
+0.3 s: an arm coming up into the guard or out to aim is no try), and in a session
+that never started VR `problem`: `windows_policy`, `antivirus`, `administrator` or
 `game_restart`.
 
 For the next integration session, load free roam and run
@@ -1944,7 +2112,11 @@ still requires a running game or headset.
 | `src/impact_sound.cpp` | The headset's own blow sounds (BLOW SOUNDS: SPIDY, and GAME while the game's are not there) and a strike's rush, synthesized as WAVs in memory |
 | `src/game_sound.cpp`, `tools/probe_sound.py` | The game's own melee impact for Spidy's blows: the Melee Impact Event's five switches (where on him, how hard, the flow's count, in the air, a fist or a web strike) set on the one struck's sound sources (the player's when he has none) and its hit sound played on him, on the game's main thread; the BLOW SOUNDS row says whether (`SpidySoundMode`), `SpidySoundData` whether the game plays them (`live`) |
 | `include/spidy/game_pad.hpp` (`TemplePress`, `SuitPowerPress`, `NamedPress`) | The VR gestures that press the virtual controller: a hand at the temple with its trigger (the game's R3, its scan), both hands at the chest with both triggers (its L3 + R3, the suit power), the controls of the names the game shows (its prompts) |
-| `src/phone.cpp`, `src/phone_music.cpp`, `apps/phone_preview.cpp` | Spidy's phone, drawn from a back pocket: MUSIC (the songs in the Music folder), MENU (the game's Back, its menu of the map, suits and skills; `Walk::menu`), GEAR (the gadgets) and CAMERA (its D-pad up, its camera). Its body (`appendPhone`: a rounded slab 9 mm deep, the frame, the back, the camera bump, the side buttons, lit as it turns) is overlay geometry; its screen (`appendPhoneScreen`, drawn flat) is rendered once a frame into a picture of its own and laid on the glass (`D3D12Renderer::Picture`: 960 x 2048, sRGB, its layers by depth, 6 mip levels, sampled anisotropically on a quad at `phoneScreenCorners`). Until October 24 every layer of the screen was its own sheet in the scene, a fraction of a millimetre over the last, and they fought for depth at arm's length. `game_xr.cpp` draws the whole overlay about the eyes' middle (`about`), not the world's origin: 1-2 km out in the city, the eye's view-projection in single floats is off by a tenth of a millimetre per vertex, and the screen, 0.3 mm over the glass, lost to it at 293 of 8242 points in the GPU test's check (none about the eye) |
+| `src/phone.cpp`, `src/phone_music.cpp`, `src/phone_pc_media.cpp`, `src/song_name.cpp` | What Spidy's phone does: its draw from a back pocket and the way back (`PocketDraw`), whose controls are whose (`PhoneHold`), the stick's steps and the finger's touches on its screens (`PhoneUi`, `PhoneTouch`, `phone_layout`), MUSIC (the songs in the Music folder, their names from their tags; or what the PC plays), MENU (the game's Back, its menu of the map, suits and skills; `Walk::menu`), GEAR (the gadgets) and CAMERA (its D-pad up, its camera) |
+| `src/native_phone.cpp`, `src/phone_renderer.cpp`, `src/phone_model.cpp`, `include/spidy/phone_grip.hpp`, `src/native_order.cpp` | The phone as a thing of the game's world ([The phone in the hero's hand](#the-phone-in-the-heros-hand)): its steps in the game's frame, its drawing into the game's surfaces and of its lit screen, its shape and materials (pure), how it lies in a hand (pure), and work of Spidy's in the game's order on the GPU |
+| `src/phone_screen.cpp`, `src/phone_painting.cpp`, `apps/phone_fonts.rc`, `apps/phone_preview.cpp`, `tests/phone_screen_tests.cpp` | Its screens, painted (pure), the thread that keeps them painted, their fonts, a preview and the tests |
+| `src/safe_read.cpp` | The game's memory copied without a fault and without asking Windows about it first |
+| `src/phone.cpp` (`appendPhone`), `src/d3d12_renderer.cpp` (`Picture`) | The phone drawn over the eyes where the game cannot have it: its body in triangles, its painted screen laid on the glass (6 mip levels, sampled anisotropically on a quad at `phoneScreenCorners`, its corners round). Until October 24 every layer of the screen was its own sheet in the scene, a fraction of a millimetre over the last, and they fought for depth at arm's length. `game_xr.cpp` draws the whole overlay about the eyes' middle (`about`), not the world's origin: 1-2 km out in the city, the eye's view-projection in single floats is off by a tenth of a millimetre per vertex, and the screen, 0.3 mm over the glass, lost to it at 293 of 8242 points in the GPU test's check (none about the eye) |
 | `src/body_haptics.cpp`, `src/bhaptics_output.cpp`, `apps/haptics_test.cpp` | Body haptics on a bHaptics vest, sleeves and visor: the patterns (pure, in the core tests), the bHaptics SDK on a thread of its own, and the test tool without the game ([Body haptics](#body-haptics-bhaptics)) |
 | `src/shooter.cpp`, `src/game_shooter.cpp` | The web shooter: trigger pulls and their aim, and the game's own web-shooter shot fired from the hand |
 | `include/spidy/throw_aim.hpp`, `src/game_throw.cpp` | The game's throw of a prop aimed by the free hand: the hand's aim made a throw's (pure, in the core tests), and the hooks on the aim manager's getters that hand it to the game's throw (`SpidyThrowAim`, `SpidyThrowData`, `SpidyThrowStart` for a probe) |
@@ -1958,8 +2130,14 @@ still requires a running game or headset.
 | `src/game_fp.cpp`, `include/spidy/game_fp.hpp` | First-person cutscenes (launcher: FIRST-PERSON CUTSCENES, CUTSCENE HEAD TRACKING, DISABLE THEATER SCREEN ENTIRELY; options bits 22, 23 and 24; `sceneCamera`: the scene's own camera, level, as the "head" where none is found or by choice): a worker thread finds the skeleton that plays the scene's character (the hero's entity, or the stand-in and its body twin while the hero is parked) through the entity pool (base pointer `0x7a44380`, count `0x7a4439c`, 0xc0 bytes an entry), the render thread samples its head joint (hash `0x37519912` through `0x1775a80`) once a game frame and keeps what sits at that joint hidden (DrawOff `0x191afb0`, DrawOn `0x191b880`); eye command `anchored 2` (`native_eyes::onHead`) puts the XR worker's relative eyes on that head in `stereo_probe.cpp`'s `resolveScene` |
 | `src/vr_texts.tsv`, `src/vr_texts_table.inc`, `src/vr_texts.cpp`, `include/spidy/vr_texts.hpp`, `tools/game_texts.py` | The game's tutorials, help lines, prompts, hint cards, loading tips, Moves List and skills in VR wording, buttons in plain text: 668 texts by tag, each with the hash the game's lookup takes and the English it replaces (only those words, so another language or a changed line keeps the game's own), and what a VR wording asks for (`asked`: the game's own buttons, which NamedPress sends). Pure and covered by the core tests; the TSV is the source, `game_texts.py table` writes the `.inc` |
 | `src/game_prompts.cpp`, `tools/probe_prompts.py` | What the game is asking for now: the prompt and QTE interface watched through `game_menu`'s hooks on the UI's call wrapper, its text lookup and its HUD prompt widget (show `0x7793d0`, hide `0x77a1e0`), the live demand the interact button sends, the rewritten copies of prompt texts the game is handed, the counters a session report carries; plus the October 11 research exports (for a game with no VR session running) |
-| `src/game_offers.cpp`, `src/game_warp.cpp`, `include/spidy/offer_pointing.hpp`, `tools/research_warp.py` | The game's interactions on Spidy's wall: the hero's offer processor, each offer's check and a vent's own check answered as the game's crawl would where the swing holds the player, and the offers it gathered near him; a hand pointing at one and the interact's use of it - the game's own crawl entry under him (`game_warp`), its pick, then its Y; the in-game check (`research_warp.py --use`) |
+| `src/game_offers.cpp`, `src/game_warp.cpp`, `include/spidy/offer_pointing.hpp`, `tools/research_warp.py` | The game's interactions on Spidy's wall: the hero's offer processor, each offer's check and a vent's own check answered as the game's crawl would where the swing holds the player, and the offers it gathered near him; a hand pointing at one (or the look, where neither hand does) and the interact's use of it - the game's own crawl entry under him (`game_warp`), its pick, then its Y; the in-game check (`research_warp.py --use`) |
 | `src/game_xr.cpp`, `src/game_tracking.cpp` | Native eye presentation and Quest controls |
+| `include/spidy/presentation_gate.hpp` | When the headset shows play and when the game's screen ([Play, or the game's screen](#play-or-the-games-screen)) |
+| `include/spidy/native_sight.hpp`, `include/spidy/screen_effects.hpp` | What the player sees, answered by the left eye while the game's view rests; the game's full-screen effects the eyes go without (the hooks for both are in `src/stereo_probe.cpp`) |
+| `include/spidy/danger_rim.hpp`, `include/spidy/screen_fade.hpp` | The red edge at little health and the game's fade to black, drawn over each eye by `D3D12Renderer::Grade` |
+| `src/title_costume.cpp`, `src/costume_renderer.cpp`, `src/native_costume.cpp`, `apps/costume_preview.cpp` | The main menu's Spider-Man in a VR headset, and over Christmas a Santa hat: the shapes (pure), their drawing, finding him in the game and drawing onto its picture before its menu goes over it (`SpidyCostumeData`), and a preview without the game |
+| `include/spidy/season.hpp`, `apps/launcher/christmas.cpp` | Christmas by the PC's date: the launcher's snow, lights, hat and greeting |
+| `apps/sim_headset.cpp`, `tools/sim_headset.py` | The simulated headset: an OpenXR runtime for tests that shows its frames to nobody, and the script side that moves its head and hands and takes pictures ([Verify without a headset](#verify-without-a-headset)) |
 | `include/spidy/wall_roll.hpp`, `src/swing.cpp` (`climbInputs`) | Hand wall climbing: palms that hold the wall and pull, the two-grip roll of the view |
 | `include/spidy/flip_reprojection.hpp` | FLIP REPROJECTION: each eye pair's layer poses turned by the tracking space's turn in the world since it was rendered (`NativeEyeFrame::rigTurn` against this frame's), about the head, and the overlay's held things (hands, aims, phone, gadget wheel, calibration panel) turned back so they stay with it; `SpidyReprojectData` for the report's `flip_reprojection` |
 | `include/spidy/steady_hud.hpp` | STEADY HUD: the HUD panel as an OpenXR quad layer of its own (`XrRuntime::fillHud`/`hudQuad`), placed in the tracking space where `native_hud::Follow` holds it, as wide as the panel showed; the panel's texture copied with each eye pair (`native_gpu::wantHudLayer`/`latestHud`/`fillHudLayer`) and left out of the eyes while the layer shows (`native_hud::layered`) |

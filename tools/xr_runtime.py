@@ -113,11 +113,14 @@ def runtimes(listing=registered, virtual_desktop=VIRTUAL_DESKTOP):
 
 
 def choose(requested=None, listing=registered, virtual_desktop=VIRTUAL_DESKTOP):
-    """The manifest asked for, else the one detect asks first: Virtual Desktop, else Windows' active one."""
+    """The manifest asked for, else the one detect asks first: Virtual Desktop, else Windows' active one.
+
+    Always a whole path: the game opens it, and looks for a relative one in its own folder.
+    """
     if requested:
         if not pathlib.Path(requested).is_file():
             raise RuntimeError(f'The OpenXR runtime {requested} is not installed.')
-        return pathlib.Path(requested)
+        return pathlib.Path(requested).absolute()
     installed = runtimes(listing, virtual_desktop)
     if not installed:
         raise RuntimeError(NONE_INSTALLED)

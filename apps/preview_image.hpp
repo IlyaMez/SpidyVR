@@ -99,17 +99,20 @@ struct Camera {
 };
 // Draws the vertices into the cell (x0, y0, w, h) of `image`, camera pixel
 // (u0, v0) at the cell's corner: a sample at each pixel's centre, blended by
-// the vertices' opacity as the overlay's translucent pass blends.
+// the vertices' opacity as the overlay's translucent pass blends. nearest: a
+// zero for each of the image's pixels to begin with, and what is behind
+// something drawn before is hidden, as in the overlay's opaque pass.
 inline void draw(Image& image, const std::vector<Vertex>& vertices, const Camera& camera, float u0, float v0,
-                 int x0, int y0, int w, int h) {
+                 int x0, int y0, int w, int h, std::vector<float>* nearest = nullptr) {
     for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
-        float x[3], y[3];
+        float x[3], y[3], one[3];
         bool ahead = true;
         for (int k = 0; k < 3 && ahead; ++k) {
             const Vec3 p = vertices[i + k].position;
             ahead = p.z < -.01f;
             x[k] = camera.cx + camera.f * p.x / -p.z - u0 + static_cast<float>(x0);
             y[k] = camera.cy - camera.f * p.y / -p.z - v0 + static_cast<float>(y0);
+            one[k] = 1 / -p.z;
         }
         const float area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
         if (!ahead || std::abs(area) < 1e-9f)
@@ -130,6 +133,13 @@ inline void draw(Image& image, const std::vector<Vertex>& vertices, const Camera
                 const float b2 = 1 - b0 - b1;
                 if (b0 < 0 || b1 < 0 || b2 < 0)
                     continue;
+                if (nearest) {
+                    float& was = (*nearest)[static_cast<size_t>(py) * image.w + px];
+                    const float now = one[0] * b0 + one[1] * b1 + one[2] * b2;
+                    if (now <= was)
+                        continue;
+                    was = now;
+                }
                 const float a = std::clamp(
                     vertices[i].alpha * b0 + vertices[i + 1].alpha * b1 + vertices[i + 2].alpha * b2, 0.f, 1.f);
                 const Vec3 c = vertices[i].color * b0 + vertices[i + 1].color * b1 + vertices[i + 2].color * b2;

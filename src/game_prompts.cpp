@@ -1,6 +1,8 @@
 // The game's prompt texts on their way to its markup resolver (game_prompts.hpp).
 #include "spidy/game_prompts.hpp"
 #include "spidy/diag_log.hpp"
+#include "spidy/safe_read.hpp"
+#include "spidy/screen_fade.hpp"
 #include "spidy/vr_texts.hpp"
 #include <MinHook.h>
 #include <algorithm>
@@ -45,53 +47,13 @@ Trace trace;
 Rule rule;
 std::atomic<bool> hooked{};
 
-size_t readable(const void* p, size_t want);
-// Memory of the game's, read only where Windows says it can be (readable): the
-// guard below is a second line, not the first.
+// Memory of the game's, and a text of its, as far as they can be read: by Windows (safe_read.hpp), for a fault would
+// be the game's end.
 bool read(uintptr_t p, void* out, size_t n) {
-    if (p < 0x10000 || readable(reinterpret_cast<const void*>(p), n) < n)
-        return false;
-    __try {
-        std::memcpy(out, reinterpret_cast<void*>(p), n);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-// The text, as far as it can be read and no longer than the game's own lines.
-// How much can be read at `p` before the end of the region it belongs to; 0 if
-// it cannot be read at all. A guarded read catches a fault, but the game keeps
-// its own handler for those and takes the process down before ours is reached,
-// so the answer is to not fault at all: ask Windows first.
-size_t readable(const void* p, size_t want) {
-    if (reinterpret_cast<uintptr_t>(p) < 0x10000)
-        return 0;
-    MEMORY_BASIC_INFORMATION info{};
-    if (!VirtualQuery(p, &info, sizeof(info)) || info.State != MEM_COMMIT)
-        return 0;
-    constexpr DWORD any = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
-                          PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-    if (!(info.Protect & any) || (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
-        return 0;
-    const auto here = static_cast<const char*>(p);
-    const auto base = static_cast<const char*>(info.BaseAddress);
-    const size_t left = info.RegionSize - static_cast<size_t>(here - base);
-    return left < want ? left : want;
+    return safe_read::copy(p, out, n);
 }
 size_t copyText(const char* text, char* out, size_t capacity) {
-    size_t n = 0;
-    // Only to the end of the text's own region, so the walk cannot run off it
-    // even where the string has no terminator.
-    const size_t room = capacity ? readable(text, capacity - 1) : 0;
-    __try {
-        while (n < room && text[n])
-            out[n] = text[n], ++n;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        n = 0;
-    }
-    if (capacity)
-        out[n] = 0;
-    return n;
+    return safe_read::text(reinterpret_cast<uintptr_t>(text), out, capacity);
 }
 // Adds a line to the list (the lock held); one that begins as `seen` does for
 // `same` characters is replaced, and the oldest goes when the list is full.
@@ -507,6 +469,10 @@ constexpr uintptr_t cameraShown = 0x3894818, cameraHidden = 0x3894830, hudShutdo
 // category, subtype), POIInteractAvailable(id, on, text) and ClearPOI(id),
 // each name the one literal of its kind in the supported Spider-Man.exe.
 constexpr uintptr_t addPoiName = 0x38a02a0, poiAvailableName = 0x38982c8, clearPoiName = 0x4f646e0;
+// The game's fade to black and back over the whole window (screen_fade.hpp):
+// FadeOut(seconds, ..) and FadeIn(seconds, ..), one literal each too.
+constexpr uintptr_t fadeOutName = 0x3adde78, fadeInName = 0x3adde6c;
+ScreenFade fade; // under demandLock
 // What the first text among a call's arguments that names a button names
 // (readPromptText); 0 for none. A call this does not know by name.
 uint32_t namedInAnyText(const GfxValue* args, uint32_t count) {
@@ -527,6 +493,21 @@ void game_prompts::observeCall(uintptr_t imageBase, const char* name, const void
     const uintptr_t offset = at - imageBase;
     const auto values = static_cast<const GfxValue*>(args);
     const bool reads = reading.load(std::memory_order_relaxed);
+    if (offset == fadeOutName || offset == fadeInName) {
+        double seconds{};
+        readNumber(values, count, 0, seconds);
+        AcquireSRWLockExclusive(&demandLock);
+        fade.to(offset == fadeOutName, seconds, GetTickCount64());
+        ReleaseSRWLockExclusive(&demandLock);
+        census(name, values, count, false, false);
+        char line[callChars];
+        formatCall(name, values, count, line, sizeof(line));
+        diag_log::write(line);
+        AcquireSRWLockExclusive(&callLock);
+        keepLine(line);
+        ReleaseSRWLockExclusive(&callLock);
+        return;
+    }
     unsigned index = 0;
     while (index < callNames && promptCalls[index].name != offset)
         ++index;
@@ -813,6 +794,18 @@ prompt_buttons::Demand game_prompts::demand() {
     AcquireSRWLockExclusive(&demandLock);
     const auto out = liveDemands.demand(GetTickCount64());
     ReleaseSRWLockExclusive(&demandLock);
+    return out;
+}
+prompt_buttons::Demand game_prompts::wordedDemand() {
+    AcquireSRWLockExclusive(&demandLock);
+    const auto out = liveDemands.demand(GetTickCount64(), true);
+    ReleaseSRWLockExclusive(&demandLock);
+    return out;
+}
+float game_prompts::screenFade() {
+    AcquireSRWLockShared(&demandLock);
+    const float out = fade.cover(GetTickCount64());
+    ReleaseSRWLockShared(&demandLock);
     return out;
 }
 

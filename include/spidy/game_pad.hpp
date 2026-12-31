@@ -783,6 +783,12 @@ class ZipPress {
     float time_{}, lapse_{};
     uint32_t aims_{}, releases_{};
 };
+// How closely the game's camera follows a look (CameraLook, CameraPitch): it
+// starts to turn beyond `start` degrees and rests within `stop`. pitch: what
+// the pitch's way still to go counts for on the stick, the turn's being 1.
+struct Follow {
+    float start, stop, pitch = 1;
+};
 // The game's own camera, kept looking where the player looks. VR shows the
 // world from the headset; the game's follow camera is still there, turns
 // with the right stick alone (which in VR play turns the player's view with
@@ -802,17 +808,22 @@ class ZipPress {
 // was within 4 in 1.4 s and stayed there. It starts beyond startDegrees and
 // rests within stopDegrees: a head that looks about turns nothing.
 //
-// precise: EYE AIM's zip (EyeZip), the camera brought onto what the eyes look
-// at, which is the point the game zips to: it starts beyond
-// preciseStartDegrees and rests within preciseStopDegrees.
+// Closer (Follow) where what the game does goes to the middle of that camera's
+// picture: EYE AIM's zip (EyeZip), at what the eyes look at, and the game's own
+// aim (gameAims).
 class CameraLook {
   public:
     static constexpr float startDegrees = 12, stopDegrees = 4, fullRate = 180, seconds = .25f, floor = .45f;
-    static constexpr float preciseStartDegrees = 2.5f, preciseStopDegrees = 1;
+    // glances: play's own. eyes: EYE AIM's zip. shot: the game's own aim, where
+    // nobody sees the camera turn: closer still, and its pitch, which answers
+    // the stick half as fast as its turn (measured aiming on December 30,
+    // degrees a second: 5.5 and 11 at 0.6, 21 and 48 at 0.8, 77 and 160 at full
+    // tilt), as fast as its turn.
+    static constexpr Follow glances{startDegrees, stopDegrees}, eyes{2.5f, 1}, shot{1.2f, .5f, 2};
     // look: where the head looks; camera: the game camera's forward (both in
     // the world). steer: VR play, with that camera the player's own. Returns
     // the right stick's X, -1..1.
-    float update(Vec3 look, Vec3 camera, bool steer, bool precise = false) {
+    float update(Vec3 look, Vec3 camera, bool steer, const Follow& follow = glances) {
         look.y = camera.y = 0;
         // Straight up or down says no way to look.
         if (!steer || !finite(look) || !finite(camera) || length(look) < .3f || length(camera) < .3f) {
@@ -825,8 +836,7 @@ class CameraLook {
         // To the camera's right, as the game takes the stick: cross(forward, up).
         error_ = std::atan2(dot(look, cross(camera, {0, 1, 0})), dot(look, camera)) * 57.29578f;
         const float off = std::abs(error_);
-        const bool turn = off > (precise ? (turning_ ? preciseStopDegrees : preciseStartDegrees)
-                                         : (turning_ ? stopDegrees : startDegrees));
+        const bool turn = off > (turning_ ? follow.stop : follow.start);
         turns_ += turn && !turning_;
         turning_ = turn;
         if (!turn)
@@ -862,9 +872,9 @@ class CameraPitch {
   public:
     static constexpr float lowest = -80, highest = 62;
     // look: where the head looks; camera: the game camera's forward (both in
-    // the world). steer and precise: as CameraLook's. Returns the right
+    // the world). steer and follow: as CameraLook's. Returns the right
     // stick's Y, -1..1.
-    float update(Vec3 look, Vec3 camera, bool steer, bool precise = false) {
+    float update(Vec3 look, Vec3 camera, bool steer, const Follow& follow = CameraLook::glances) {
         if (!steer || !finite(look) || !finite(camera) || length(look) < .5f || length(camera) < .5f) {
             turning_ = false;
             error_ = 0;
@@ -873,14 +883,12 @@ class CameraPitch {
         const auto pitch = [](Vec3 v) { return std::asin(std::clamp(v.y / length(v), -1.f, 1.f)) * 57.29578f; };
         error_ = std::clamp(pitch(look), lowest, highest) - pitch(camera);
         const float off = std::abs(error_);
-        const bool turn =
-            off > (precise ? (turning_ ? CameraLook::preciseStopDegrees : CameraLook::preciseStartDegrees)
-                           : (turning_ ? CameraLook::stopDegrees : CameraLook::startDegrees));
+        const bool turn = off > (turning_ ? follow.stop : follow.start);
         turns_ += turn && !turning_;
         turning_ = turn;
         if (!turn)
             return 0;
-        const float rate = std::min(1.f, off / (CameraLook::fullRate * CameraLook::seconds));
+        const float rate = std::min(1.f, off * follow.pitch / (CameraLook::fullRate * CameraLook::seconds));
         return std::copysign(CameraLook::floor + (1 - CameraLook::floor) * std::cbrt(rate), error_);
     }
     // From the camera's pitch to the head's, degrees (the head higher: more
@@ -901,8 +909,8 @@ class CameraPitch {
 // camera has in view (its aim "snaps to zip-to-perch targets": ZipPress), and
 // that camera follows the head's level look loosely (CameraLook,
 // CameraPitch). With the eyes aiming zips it follows them instead, closely
-// (`precise`), from the moment the stick goes up for one to the zip's end,
-// at the point the eyes meet as seen from where that camera stands. A zip
+// (CameraLook::eyes), from the moment the stick goes up for one to the zip's
+// end, at the point the eyes meet as seen from where that camera stands. A zip
 // made at once (a tap of the stick) would leave before the camera got
 // there, so the zip waits for it - within settledDegrees each way - for
 // waitSeconds at most past the stick's own holdSeconds; a hold that turned
@@ -949,14 +957,26 @@ class EyeZip {
     uint32_t settled_{}, late_{};
 };
 // Where the game's camera must look for its centre to be on `target`, seen
-// from where it stands: the eyes' point (game_swing::AimData::gaze) from the
+// from where it stands: the look's point (game_swing::AimData::gaze) from the
 // camera, which stands behind and above the head. A point too near the camera
-// to say (under a metre), or none, is the eyes' own direction.
+// to say (under a metre), or none, is the look's own direction.
 inline Vec3 cameraLookAt(Vec3 camera, Vec3 target, bool hasTarget, Vec3 gaze) {
     const Vec3 to = target - camera;
     if (hasTarget && finite(to) && length(to) >= 1)
         return normalized(to);
     return gaze;
+}
+// Whether `pad` has the game aiming: its LT down without its RT, for a
+// prompt's shot ("Hold [BTN_LT] and tap [BTN_RB]"), its photo camera or a zip
+// held on (ZipPress). What it shoots, photographs or zips to then is in the
+// middle of its own camera's picture, from 2 m behind and above the eyes, so
+// that middle goes where the player looks (CameraLook::shot, cameraLookAt).
+// Measured on December 30 at the gallery's stealth lesson, where the player is
+// to shoot a web at a point on the floor 8 m below: with the camera 4 degrees
+// short of the head's look, where a glance leaves it, the web landed 0.9 m past
+// the point, and the lesson never went on.
+constexpr bool gameAims(const State& pad) {
+    return pad.leftTrigger > 127 && pad.rightTrigger <= 127;
 }
 // Y held, to reach what it is for. The game takes its Y only close to the
 // thing: a door of the first mission showed "Open Door" 1.1 m from its middle
@@ -1428,6 +1448,25 @@ class ScreenControls {
     bool menuDown_{}, menuSpent_{}, clickDown_{}, clickSpent_{}, dpad_{}, chord_{};
     float menuHeld_{}, startTap_{}, thumbTap_{}, chordHeld_{}, chordTap_{};
 };
+// `to` with what `s` holds down as well.
+inline void add(State& to, const State& s) {
+    to.buttons |= s.buttons;
+    to.leftTrigger = std::max(to.leftTrigger, s.leftTrigger);
+    to.rightTrigger = std::max(to.rightTrigger, s.rightTrigger);
+}
+// The game's shot - its web shooter's, a gadget's, its camera's shutter - is a
+// tap of its RB: it fires as RB comes up within a quarter of a second, and not
+// at all from one held longer (measured in the game on December 30, in VR and
+// on its own screen: 0.25 s fired, 0.26 s did not). A VR trigger is down
+// longer than that as often as not, and "Pull your right trigger to fire" did
+// nothing then. So a control that stands for the RB a prompt names sends it for
+// shotSeconds, however long or short the pull - but for as long as it is held where
+// holding is what the prompt says of it ("Hold [BTN_RB] to Hack"; with LT named
+// too the word is LT's: "Hold [BTN_LT] and tap [BTN_RB]").
+constexpr float shotSeconds = .1f;
+constexpr bool shoots(const State& s, const prompt_buttons::Demand& d) {
+    return (s.buttons & bumpers) == rightShoulder && (!d.hold || d.leftTrigger);
+}
 // What the game asks for, pressed with the VR control of the same name
 // ("press what you see", October 20).
 //
@@ -1454,7 +1493,7 @@ class ScreenControls {
 //                      with WEB BUTTON: TRIGGER), the left hand's the left
 //                      ones, a bumper only where it is named alone: the
 //                      swing's webs stay where they are, and a mission that
-//                      asks for its triggers still swings
+//                      asks for its triggers still swings. RB is a tap (shoots)
 //   L3, R3             each thumbstick's click
 //   D-pad up, left,    the right thumbstick pushed that way (pushed down it is
 //   right              the heal's D-pad down already: StickPush)
@@ -1558,13 +1597,14 @@ class NamedPress {
         down_ = down;
         if (!play) {
             claimed_ = 0;
-            fistLeft_ = 0;
+            fistLeft_ = tap_ = 0;
             for (auto& hand : hands_)
                 hand = {};
             return {};
         }
-        // A claim lasts as long as its control is held.
-        claimed_ &= down;
+        // A claim lasts as long as its control is held, a shot's until its tap
+        // is over.
+        claimed_ &= down | (tap_ > 0 ? rightBall : 0u);
         for (unsigned c = 0; c < buttonControls; ++c) {
             const uint32_t bit = 1u << c;
             if (!(pressedNow & bit))
@@ -1575,12 +1615,17 @@ class NamedPress {
             claimed_ |= bit;
             sent_[c] = s;
             ++presses_;
+            if (bit == rightBall) {
+                shot_ = shoots(s, demand);
+                tap_ = shot_ ? shotSeconds : 0.f;
+            }
         }
         throwFists(dt, in, demand);
         State out;
         for (unsigned c = 0; c < buttonControls; ++c)
-            if (claimed_ & (1u << c))
+            if ((claimed_ & (1u << c)) && !((1u << c) == rightBall && shot_ && tap_ <= 0))
                 add(out, sent_[c]);
+        tap_ = std::max(0.f, tap_ - dt);
         if (fistLeft_ > 0) {
             claimed_ |= fist;
             add(out, fistSent_);
@@ -1664,11 +1709,6 @@ class NamedPress {
   private:
     // The controls with a button of their own (all but the fist).
     static constexpr unsigned buttonControls = 11;
-    static void add(State& to, const State& s) {
-        to.buttons |= s.buttons;
-        to.leftTrigger = std::max(to.leftTrigger, s.leftTrigger);
-        to.rightTrigger = std::max(to.rightTrigger, s.rightTrigger);
-    }
     // The way the right thumbstick is pushed, held until it is back at rest.
     uint32_t stickWay(float x, float y) const {
         x = std::isfinite(x) ? x : 0.f;
@@ -1754,6 +1794,325 @@ class NamedPress {
     State sent_[buttonControls]{}, fistSent_{};
     uint32_t down_{}, claimed_{}, presses_{}, blows_{}, slams_{};
     float fistLeft_{};
+    // The right ball's RB is a shot, and what is left of its tap.
+    bool shot_{};
+    float tap_{};
+};
+// A line in VR wording, answered as it says where nothing else answers it.
+//
+// The game's help lines name VR play's controls (vr_texts.hpp): "Squeeze a grip
+// to shoot a web" for its RT, "Raise a hand beside your head and pull its
+// trigger" for its R3, "Hold X to throw" for its LB + RB. In VR play NamedPress
+// and Spidy's gestures send those. But at some lines the game stops its world
+// until it gets its button - a new game's first swing, the first fight's web
+// strike - and the headset shows its screen then, where the controllers are an
+// Xbox controller's and a grip is a bumper. New games ended there (players'
+// reports in December): at the first swing's stop the grips, A, B, X, the menu
+// button and both thumbsticks did nothing, and the right trigger alone went on
+// (measured on December 30 with the simulated headset).
+//
+// So on the game's screen, while such a line stands, a control sends what the
+// line means by it:
+//   a grip            RT for a web, or its side's trigger where that is named
+//                     (the words of WEB BUTTON: TRIGGER)
+//   a trigger         RT for a web, its side's bumper (RB a tap: shoots), or R3
+//                     and any L3 beside it (the scan, the suit power)
+//   X                 LB + RB (a throw), or LB alone (the gadget wheel)
+//   right thumbstick  the D-pad the way it is pushed; up, LT + RT (the zip)
+// and with the world stopped for the line, where there is nothing else to do,
+// any other grip or trigger, X or Y sends all it names, and so does a fist
+// thrown for the game's X or Y (its blow, its web strike). A control whose own
+// button there the line names stays that button, and A and B are always
+// themselves: a hint card waits for them.
+//
+// In VR play a line about a web is the game's own swing, its RT, beside
+// Spidy's web: the web's button sends it too, until Spidy's web carries the
+// player and the line has gone. Where Spidy's web found nothing to hold, the
+// game's own swing has him for as long as the button is held.
+//
+// A control sends what it began with until it is let go, over the line's end
+// and the screen's change to VR, the right trigger's own RT with the others:
+// the game's own swing catches the player who falls out of that stop with a
+// grip held, which shoots no web of Spidy's (a grip held already is no new
+// shot). One held as the line comes is no answer to it, but for the web, which
+// the line asks to be held.
+class WordedPress {
+  public:
+    // Who has the controllers now.
+    enum class Where : uint8_t {
+        away,    // a menu, or not the game: nothing is claimed
+        passing, // VR play with its controls busy (the phone, the wheel): claims go on, none begins
+        screen,  // the game's screen, its world going on
+        stopped, // the game's screen, its world stopped for the line (WorldStop)
+        play,    // VR play
+    };
+    // As NamedPress has them.
+    static constexpr float pressed = .6f, released = .3f, pushed = .7f, rest = .5f;
+    enum Control : uint32_t {
+        leftGrip = 1u << 0,
+        rightGrip = 1u << 1,
+        leftPull = 1u << 2,
+        rightPull = 1u << 3,
+        controlX = 1u << 4,
+        controlY = 1u << 5,
+        stickUp = 1u << 6,
+        stickDown = 1u << 7,
+        stickLeft = 1u << 8,
+        stickRight = 1u << 9,
+    };
+    // frame: the controllers, without what a gesture has of them. triggerWebs:
+    // WEB BUTTON: TRIGGER. asked: what the lines in VR wording ask for
+    // (game_prompts::wordedDemand). carried: a web of Spidy's carries the
+    // player. Returns what the claimed controls send the game.
+    State update(float seconds, Where where, const XrFrame& frame, bool triggerWebs,
+                 const prompt_buttons::Demand& asked, bool carried) {
+        const float dt = std::isfinite(seconds) ? std::clamp(seconds, 0.f, .1f) : 0.f;
+        const uint32_t down = controlsDown(frame), fresh = down & ~down_;
+        down_ = down;
+        const bool blow = thrown(dt, frame);
+        lined_ = 0;
+        if (where == Where::away) {
+            claimed_ = 0;
+            fistLeft_ = 0;
+            std::fill(std::begin(tap_), std::end(tap_), 0.f);
+            return {};
+        }
+        const uint32_t webs = triggerWebs ? leftPull | rightPull : leftGrip | rightGrip;
+        // Held on, or a shot whose tap is not over (NamedPress's).
+        uint32_t held = down;
+        for (unsigned c = 0; c < controls; ++c)
+            held |= tap_[c] > 0 ? 1u << c : 0u;
+        claimed_ = where == Where::play && carried && !asked.web ? 0 : claimed_ & held;
+        const bool stopped = where == Where::stopped, onScreen = stopped || where == Where::screen;
+        for (unsigned c = 0; c < controls; ++c) {
+            const uint32_t bit = 1u << c;
+            const bool web = asked.web && (webs & bit);
+            State s;
+            if (onScreen)
+                s = sends(bit, asked, stopped);
+            else if (where == Where::play && web)
+                s.rightTrigger = 255;
+            if (s == State{})
+                continue;
+            const uint32_t itself = onScreen && s == own(bit) ? bit : 0;
+            lined_ |= bit & ~itself & (leftPull | rightPull);
+            if (!(down & bit) || (claimed_ & bit) || !((fresh & bit) || web))
+                continue;
+            claimed_ |= bit;
+            itself_ = (itself_ & ~bit) | itself;
+            sent_[c] = s;
+            presses_ += !itself;
+            const bool shot = !itself && shoots(s, asked);
+            shots_ = (shots_ & ~bit) | (shot ? bit : 0u);
+            tap_[c] = shot ? shotSeconds : 0.f;
+        }
+        if (blow && stopped && !asked.web && (asked.buttons & (x | y))) {
+            fistSent_ = all(asked);
+            fistLeft_ = asked.hold ? NamedPress::holdSeconds : NamedPress::tapSeconds;
+            ++presses_;
+        }
+        // One that is its own button there goes out as it is, a trigger's travel with it.
+        const uint32_t sending = onScreen ? claimed_ & ~itself_ : claimed_;
+        State out;
+        for (unsigned c = 0; c < controls; ++c) {
+            const uint32_t bit = 1u << c;
+            State s = sent_[c];
+            if ((shots_ & bit) && tap_[c] <= 0)
+                s.buttons &= static_cast<uint16_t>(~rightShoulder);
+            if (sending & bit)
+                add(out, s);
+            tap_[c] = std::max(0.f, tap_[c] - dt);
+        }
+        if (fistLeft_ > 0) {
+            fistLeft_ -= dt;
+            add(out, fistSent_);
+        }
+        return out;
+    }
+    // `pad`, an Xbox controller's as the controllers stand (Mapping::menus),
+    // without the own buttons of the controls a line has for something else. A
+    // trigger's goes already as it begins its travel.
+    State without(State pad) const {
+        const uint32_t has = (claimed_ & ~itself_) | lined_;
+        const auto drop = [&](uint32_t control, uint16_t button) {
+            if (has & control)
+                pad.buttons &= static_cast<uint16_t>(~button);
+        };
+        drop(leftGrip, leftShoulder);
+        drop(rightGrip, rightShoulder);
+        drop(controlX, x);
+        drop(controlY, y);
+        if (has & leftPull)
+            pad.leftTrigger = 0;
+        if (has & rightPull)
+            pad.rightTrigger = 0;
+        if (has & (stickUp | stickDown | stickLeft | stickRight))
+            pad.thumbRX = pad.thumbRY = 0;
+        return pad;
+    }
+    uint32_t claimed() const {
+        return claimed_;
+    }
+    // Presses a line had for something else than the control's own button
+    // there, fists among them.
+    uint32_t presses() const {
+        return presses_;
+    }
+    // What `control` is on the game's screen (Mapping::menus); {} for the stick.
+    static State own(uint32_t control) {
+        State s;
+        s.buttons = control == leftGrip    ? leftShoulder
+                    : control == rightGrip ? rightShoulder
+                    : control == controlX  ? x
+                    : control == controlY  ? y
+                                           : 0;
+        s.leftTrigger = control == leftPull ? 255 : 0;
+        s.rightTrigger = control == rightPull ? 255 : 0;
+        return s;
+    }
+    // What `control` sends on the game's screen for a line in VR wording that
+    // asks for `d`: its own button where that is named, {} where the line has
+    // nothing for it.
+    static State sends(uint32_t control, const prompt_buttons::Demand& d, bool stopped) {
+        State s;
+        if (!d.worded)
+            return s;
+        const bool left = control == leftGrip || control == leftPull;
+        const uint16_t shoulder = left ? leftShoulder : rightShoulder;
+        const bool trigger = left ? d.leftTrigger : d.rightTrigger;
+        const auto sides = [&] { (left ? s.leftTrigger : s.rightTrigger) = 255; };
+        switch (control) {
+        case leftGrip:
+        case rightGrip:
+            if (d.web)
+                s.rightTrigger = 255;
+            else if (d.buttons & shoulder)
+                s.buttons = shoulder;
+            else if (trigger)
+                sides();
+            else if (stopped)
+                return all(d);
+            break;
+        case leftPull:
+        case rightPull:
+            if (trigger)
+                sides();
+            else if (d.web)
+                s.rightTrigger = 255;
+            else if (d.buttons & shoulder)
+                s.buttons = shoulder;
+            else if (d.buttons & rightThumb)
+                s.buttons = static_cast<uint16_t>(d.buttons & (leftThumb | rightThumb));
+            else if (stopped)
+                return all(d);
+            break;
+        case controlX:
+            if (d.buttons & x)
+                s.buttons = x;
+            else if (d.buttons & leftShoulder)
+                s.buttons = static_cast<uint16_t>(d.buttons & bumpers);
+            else if (stopped)
+                return all(d);
+            break;
+        case controlY:
+            if (d.buttons & y)
+                s.buttons = y;
+            else if (stopped)
+                return all(d);
+            break;
+        case stickUp:
+            s.buttons = static_cast<uint16_t>(d.buttons & dpadUp);
+            if (!s.buttons && d.leftTrigger && d.rightTrigger)
+                s.leftTrigger = s.rightTrigger = 255;
+            break;
+        case stickDown:
+            s.buttons = static_cast<uint16_t>(d.buttons & dpadDown);
+            break;
+        case stickLeft:
+            s.buttons = static_cast<uint16_t>(d.buttons & dpadLeft);
+            break;
+        case stickRight:
+            s.buttons = static_cast<uint16_t>(d.buttons & dpadRight);
+            break;
+        default:
+            break;
+        }
+        return s;
+    }
+
+  private:
+    static constexpr unsigned controls = 10;
+    // Every button and trigger a line names, down together.
+    static State all(const prompt_buttons::Demand& d) {
+        State s;
+        s.buttons = d.buttons;
+        s.leftTrigger = d.leftTrigger ? 255 : 0;
+        s.rightTrigger = d.rightTrigger ? 255 : 0;
+        return s;
+    }
+    uint32_t controlsDown(const XrFrame& frame) const {
+        uint32_t down = 0;
+        const auto pull = [&](uint32_t control, float v) {
+            if (std::isfinite(v) && v > ((down_ & control) ? released : pressed))
+                down |= control;
+        };
+        pull(leftGrip, frame.hands[0].squeeze);
+        pull(rightGrip, frame.hands[1].squeeze);
+        pull(leftPull, frame.hands[0].trigger);
+        pull(rightPull, frame.hands[1].trigger);
+        if (frame.buttons & buttonX)
+            down |= controlX;
+        if (frame.buttons & buttonY)
+            down |= controlY;
+        // The way the right thumbstick is pushed, held until it is back at rest.
+        const float sx = std::isfinite(frame.hands[1].stickX) ? frame.hands[1].stickX : 0.f;
+        const float sy = std::isfinite(frame.hands[1].stickY) ? frame.hands[1].stickY : 0.f;
+        const float push = std::hypot(sx, sy);
+        const uint32_t was = down_ & (stickUp | stickDown | stickLeft | stickRight);
+        if (was && push >= rest)
+            down |= was;
+        else if (push >= pushed)
+            down |= std::abs(sx) > std::abs(sy) ? (sx > 0 ? stickRight : stickLeft)
+                                                : (sy > 0 ? stickUp : stickDown);
+        return down;
+    }
+    // A fist thrown, by either hand and any way: NamedPress's speeds.
+    bool thrown(float dt, const XrFrame& frame) {
+        bool any = false;
+        for (unsigned h = 0; h < 2; ++h) {
+            auto& f = fists_[h];
+            const auto& hand = frame.hands[h];
+            if (dt <= 0 || !hand.valid || !validTrackedPose(hand.grip) || !validTrackedPose(frame.head)) {
+                f = {};
+                continue;
+            }
+            const Vec3 at = hand.grip.position - frame.head.position;
+            if (f.seen)
+                f.velocity = f.velocity + ((at - f.at) * (1 / dt) - f.velocity) *
+                                              std::min(1.f, dt / NamedPress::smoothing);
+            f.at = at;
+            f.seen = true;
+            const float speed = length(f.velocity);
+            if (speed < NamedPress::rearmSpeed) {
+                f.armed = true;
+            } else if (speed >= NamedPress::blowSpeed && f.armed) {
+                f.armed = false;
+                any = true;
+            }
+        }
+        return any;
+    }
+    struct Fist {
+        Vec3 at{}, velocity{};
+        bool seen{}, armed{};
+    };
+    Fist fists_[2]{};
+    State sent_[controls]{}, fistSent_{};
+    // itself_: the claims that are the control's own button on the screen.
+    // lined_: the triggers a line has now, held or not. shots_: the claims
+    // whose RB is a tap, and what is left of each.
+    uint32_t down_{}, claimed_{}, itself_{}, lined_{}, shots_{}, presses_{};
+    float tap_[controls]{}, fistLeft_{};
 };
 // Handing the player back to the game for an interact.
 //
@@ -1985,6 +2344,8 @@ struct Telemetry {
     // The game's reads of controller 0 while Spidy served it, and how many of
     // them had a button, trigger or stick in use.
     uint64_t reads{}, active{};
+    // buttons: what it gets now; bit 16 is its left trigger pulled, bit 17 its
+    // right one, as prompt_buttons::pack has them.
     uint32_t installed{}, buttons{};
 };
 Telemetry telemetry();

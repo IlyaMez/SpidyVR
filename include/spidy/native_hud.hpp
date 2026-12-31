@@ -264,6 +264,12 @@ void layered();
 bool layered(uint64_t withinMs);
 // Installs the texture, second-movie and marker hooks; 0 or an error (95xx).
 uint32_t start(uintptr_t base);
+// `under` is called on the game's render thread right before it draws a frame's menus into its own picture
+// (native_costume.hpp): into the engine's current target when `current`, else into the render job's view.
+// start() has not run at the title screen: this puts the render command's hook in alone.
+// stopMenus: no more calls, and the hook out again unless start()'s are in. 0 or an error (95xx).
+uint32_t startMenus(uintptr_t base, void (*under)(bool current));
+void stopMenus();
 // The game's HUD follower (main thread), whose texture binding a new panel
 // texture needs.
 void follower(uintptr_t follower);

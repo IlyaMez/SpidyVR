@@ -174,7 +174,9 @@ struct Command {
     // Version 6, EYE AIM: where the eyes look (Input::gazeOrigin, gaze; gaze
     // zero: untracked, or EYE AIM off), and eyeAim bit 0: web balls go there
     // (Input::gazeShots). The aim previews say what the gaze meets (AimData::
-    // gaze) whenever there is one. Version 5 (commandBytesV5) ends before them.
+    // gaze) whenever there is one. While the game itself aims it is the head's
+    // look where the eyes give none (game_xr, game_pad::gameAims), bit 0 clear.
+    // Version 5 (commandBytesV5) ends before them.
     Vec3 gazeOrigin{}, gaze{};
     uint32_t eyeAim{}, reserved6{};
 };
@@ -624,8 +626,8 @@ struct AimData {
     int64_t sequence{};
     uint64_t serial{}; // the input command the aims were worked out from
     Aim hands[2];
-    // Version 2: what the eyes look at (Command::gaze; EYE AIM): anchor, the
-    // first surface on their line within gazeRange, at `point`; air, none,
+    // Version 2: what the eyes, or the head, look at (Command::gaze): anchor,
+    // the first surface on their line within gazeRange, at `point`; air, none,
     // `point` that far out along it; none, no gaze in the command.
     Aim gaze;
 };

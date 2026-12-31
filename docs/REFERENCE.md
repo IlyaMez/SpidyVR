@@ -437,6 +437,69 @@ then played from Spidy's call in the game with `tools/probe_sound.py`):
 | The melee impact: on each sound source of the one struck's `SoundSourceComponent` (count +0x154, object ids at +0x48 + 12 i) it sets five switches of the "Melee Impact Event" through SetSwitch (object, group id, value id, group name, value name, context; `0x196b920`): Enemy_Impact_Location from the entry data's +0x40 (kImpact_Head, kImpact_Torso, kImpact_Leg; table `0x4f90aa0`), Enemy_Impact_Intensity from +0x44 (kImpact_None, Light, Medium, Heavy, Extreme; `0x4f90af0`), Hero_Combo_Depth (Combo_0 to Combo_5; `0x393a430`), Hero_Elevation (Ground, Air; `0x393a390`), Hero_Attack_Type (BasicMelee, WebStrike; `0x393a3e0`); then plays the hit sound the entry data's +0x3c picks: 0 0x7b71909e, 1 0x9387aab9, 2 0xe21849db (the third also with the attacker's component); one struck the game does not spare (`0x1f16a40` on his handle) has the sound's +0x138 set to 1, flag 0x100 at +0x8 and +0x18 | `0x69ceb0`; `SoundSourceComponent` type `0x7a51f80` | The tables' value names read from the exe. From Spidy's call on the player (3 sound sources): every switch took (15) and every hit sound gave a sound object back |
 | The sound engine's ids: FNV-1 (32 bits, from 0x811c9dc5, multiply by 0x1000193 then xor) of the lowercased name | `0x1bb8a10` | Disassembly; `game_sound::audioId`, core test |
 
+What the game sees, asks and lays over its picture (December 30, read from
+the exe with dumpbin, then met in the game on the simulated headset):
+
+| Fact | RVA | Verification |
+|---|---:|---|
+| Whether a thing is in sight is a question to a view (its questions at +0x1df0): asked, `0x1890880` (a box `0x1890a40`, a new frame `0x1890790`); that view's render job draws the thing against the depth and counts (`0x188f390`, `0x188f6a0`, `0x188e790`), the results come in at `0x188eaf0`; the count for a key of view number, frame (`0x7a7fbf8` & 0x7ff) and handle, `0x188e4e0` | `0x1890880`, `0x188e4e0` | In the game: no count while the game's view rests; with the left eye asked, 54,851 of 54,863 had one, and #88's photo and the web lesson went on |
+| Look checks draw a line: from the place of the player's record (`0x1676930`) plus `HeroSyncedCameraData` (type `0x7c30ff0`, found by `0x16799a0`) +0x54, along the view's direction (`0x18a9040`, +0x20) | `0x1e35630`, `0x1e359a0`, `0x1e6c870`, `0x1e35230` | Those who ask, by name: `OnLookAtActorAction`, `OnLookAtActorByAngleAction`, `OnLookAtEachActorAction`, `LookAtOffer`, `PhotoSystem`, `WeaponPhotoGadget`, `BotPlummetRescuer`, `BlackCatFinaleEngagedBehavior`, `PhotomodeSystem`, `SunsetAmmoSpawnSystem` |
+| The views: a pointer each at `0x7a34e00` (Spidy's eyes in slots 0 and 1), which of them `0x7a34dd8`, how many `0x7a34de0`, the game's own `[0x7a34dd0]`; a view's player +0xf90 (-1 for an eye), its number +0xf94 | data | Read in the game |
+| Visual effects: the scene's objects at `[0x7a436e8]`, 16 bytes each (object, generation), count `0x7a43704`; one whose +0x5f is 5 is an effect: asset +0x108, a material of its own +0x110, flags +0x170. The asset: id +8 (the hash of its path), name +0x10, base +0x30, parts +0x4c (how many) from base plus +0x70, 0x1c0 each: material id +8, flags +0x18 (bit 0 drawn, 0x300 on the screen, bit 16 linked to the field of view), kind +0x17a | data | Listed while aiming, diving, hurt and scanning, against pictures of both eyes |
+| A material: map `0x6058208`, array `[0x6058240]` of 0xc0 bytes each, lookup `0x1bcf4e0`; name +0x10, shader +0x40, flags +0x60, constants +0xa8 (the CPU's copy: changing it changes nothing on the GPU) | `0x1bcf4e0` | In the game |
+| One view's effects are drawn by the job `0x19ee350`, one part of one by `0x19f0e40`; whether its shader reads the picture `0x174c8e0` | `0x19f0e40` | Hooked (`drawPart`) |
+| Effects met, by asset id: the aim's ripple `hero_timeslow_vignette_generic` b8e26ef7197e87f7; `hero_melee_impact_kill` 87416fa158848392; `hero_traversal_swinging_radialblur` a5e6ec03dd3b4429 and `hero_traversal_swinging_dive_const`; little health `hero_damage_state_health_critical`; MJ's look for clues `hero_mj_eagleeye_screenoverlay` 9c5b81d1f9a507de; High Contrast Background `hero_high_contrast_vignette_screenoverlay` 916695abd241ac48 | data | Seen in the game |
+| `Health` (a `HeroHealth` too): the most +0x80, the least +0x84, now +0x88, before the last change +0x8c; set, kept from 0 to the most, `0x1f16fc0`; the most set `0x1f172a0`; the share, (now - least) / (most - least), `0x1f166d0` | `0x1f166d0` | Disassembly; read and written in the game: his red warning from just under a quarter down, back at a quarter by himself within two seconds out of a fight |
+| A hero's states are components of his actor, there only while he is in them (the type's name at +0x60): Idle `0x6df7ea0`, AlertedIdle `0x6df74e0`, StrafeStand `0x6df9980`, PerchIdle `0x6df4330`, BeamIdle `0x6de3750`, WallCrawlIdle `0x6dff9d0`, WallCrawlPerch `0x6e00030`, CeilingHang `0x6dfe250`, WallRunIdle `0x6e02480`; a scene's Cinematic `0x6dde170`; a thing looked over, Observe `0x6df8f10` | data | Watched in the game (`game_player::waits`, `examines`) |
+| The game's shot is a tap of RB: it fires as RB comes up within 0.25 s (at 0.26 s not), the shot 50 to 80 ms later. Shots so far: `[0x656d9f0]` +0x43018 | data | Measured with a pad |
+| Its camera's turn while aiming, degrees a second by the stick's tilt: 0.6 at 0.45, 4 at 0.5, 7 at 0.55, 11 at 0.6, 23 at 0.7, 48 at 0.8, 131 at 0.9, 160 at 1; up and down about half | data | Measured with a pad |
+| The HUD movie's calls for a fade to black and back, `FadeOut` and `FadeIn` (seconds, ...) | names `0x3adde78`, `0x3adde6c` | Seen as they were called |
+| Work in order on the render threads: `0x18d83a0` (ring, function, argument), entries at `0x7a2cf10` + 0x60 a kind; a list submitted `0x18f0890`, `0x188bb10`. The menu's draw command `0x1d2b6c0`; the image being drawn into `[0x7a419a0]` (the title's `0x7a2f098`), set by `0x1871380` | `0x18d83a0` | Used for the menu's costume (`native_costume.cpp`) |
+| Skeletons: the main menu's Spider-Man 878b7eeabdc354a2 (212 joints), play's b742d90d7b153bdf (237), Peter 9a61012e52d29386 (181), MJ 80c52396f2470510 (287) | data | Read in the game |
+
+How a frame is made: its steps, the surfaces its light falls on, and its skins
+(December 31, read from the exe with capstone and from the game's shaders, then
+met in the game on the simulated headset; `native_phone.cpp`,
+`phone_renderer.cpp`):
+
+| Fact | RVA | Verification |
+|---|---:|---|
+| "RenderGateway": a frame is lists of steps, 16 bytes each: order (48 bits) with the command's id above it, and a pointer for its handler; those of a kind that follow each other go to it together, `(steps, count)`. Handlers `0x7a2d1a8` + 8 id, names `0x7a2d9b8` + 8 id; queue one `0x187e130` (list, command, order, pointer) | `0x7a2d140` | Ids with no handler by the code: 0x13-0x15, 0x17-0x19, 0x39, 0x4d, 0x71, 0xb6, 0xbb-0xc4, 0xf9, 0xfd-0xff. Spidy's steps are 0xfe and 0xfd |
+| A view has 67 such lists at +0x1210, 0x10 apart, run one after the other (the running one's index `0x7a2e68c`); their names are a table of 32 bytes each. From the start: Init, Water Simulation, Model Skinning Upload, Model Skinning, GUI Coherent, GBuffer Impostor, Deformable Surfaces, GBuffer Static, GBuffer Static ATest, GBuffer Decal, GBuffer Occl, Volumetric Clouds, GBuffer Impostor HQ, GBuffer Post Occl, GBuffer Dynamic, Lens Flare Occluder, Query Process, GBuffer Post Query, GBuffer Overlap Color, GBuffer Overlap Normal, Override Depth, Geom Override Velocity, Dynamic BVH Update, Debug Depth (+0x1380), Prepare Depth, Prepare Half-Res, Screen-Space Reflection, Ray-Tracing Finalize, VFX GPU Particles, Custom Query Process, Water Read-back Submit, Ambient Occlusion, Create Shadow Caches, Create Shadow Maps, Create CSM, Light Lookup Gen, Prepare Lighting, Debug GBuffer MRT 0 and 1, Create Gobo, Apply Lighting (+0x1490), Forward, Remove Hero ZBias, Decal Ray-Tracing, Placed Decals, Spawned Decals, Volumetric Fog, Water Rendering, Model Sorted IB Upload, Acc. Alpha Velocity, Query Finalize, Sky, Post Opaque, Decal Projected, Alpha Ray-Tracing, Alpha, Voxelize, Post Alpha, Srgb Overlay Setup (+0x15b0), Post Tone Mapping (+0x15c0: the HUD), Debug, Smaa, Pre GUI, GUI, Idle, Display, Tone Mapping and AA (+0x1630) | names `0x3d16210` | A step of Spidy's in Debug Depth, where the game has some of its own in every frame, ran in every frame of both eyes |
+| The end of a frame's preparation: it waits for the jobs, then `0x1787e90` (skin cache `0x7789d80`) makes up to 8 overridden skeletons anew and copies the frame's table of skins from [cache] to [cache + 0x10] (count +0x18) | `0x187e320` (called at `0x175acb4`) | Poses are final after it: `apart`, the hand as drawn against the hand as last posed, was 0 in the game |
+| The skin cache: a skin's record by its instance `0x1782510` (index: the word at instance +0x86, below the count; 16 bytes each: a handle at +4 that is the instance's +0x64, the record at +8): joints +2, the palette's offset +0xc. The palette (`0x178c4b0`): each joint's inverse bind (skeleton +0x20) times the joint (instance +0xd8), as rows, less the instance's place where bit 23 of the model's +0x40 is set; model instance +0x88, its skeleton +0x200, that one's joint count the word at +2 | `0x1782510`, `0x178c4b0` | The hero's hand to the frame |
+| Render targets of a view: [view + 0x1640], sets from +0x14a0, 0x1e8 each: RTVs +0, UAVs +0x40, DSV +0x80, the colours' texture blocks +0x88 (0x20 each), the depth's +0x188 and +0x1a8, how many colours +0x1c8, width and height +0x1cc and +0x1d0, name +0x1e0. kMrtHyperDepthStencil +0x2010, kMrtLinearDepth +0x21f8, kMrtForward +0x27b0, kMrtGBuffer +0x3ac0, kMrtGBufferVel +0x3e90, kMrtResolved +0x64b0. A texture's D3D12 image is behind the pointer at its +0x38 | data; set `0x1871380` | In kMrtGBufferVel: R16G16B16A16_UINT, R8G8B8A8_UNORM_SRGB, R32_FLOAT, R16G16_FLOAT, and a D32_FLOAT_S8X24_UINT depth, reversed (near is 1) and its stencil 0 |
+| The HUD goes onto an image of its own (R8G8B8A8_UNORM), emptied by the step PrepareSrgbOverlay (id 0x88, `0x18490d0`; the target set at `0x7a2f098`) and laid over the picture in the last list. For views with a negative number the game leaves that step out | `0x18490d0` | Spidy queues it for its eyes; what of the HUD is behind the phone is taken off that image |
+| A view's constants, 464 bytes: view to world +0, world (about the camera) to clip +0x40 (render job +0x140 with the anti-aliasing's jitter, +0x180 without), the last frame's +0x80 (job +0x6b0, jitter +0x428), the last camera's place +0xc0 (job +0x560), the image's size +0x190, one over it +0x1a0, near and far +0x1b0. Points are rows | `0x186e520` | The phone's surfaces, distances and motion agree with the game's in its own anti-aliasing |
+
+What the surfaces' images hold, by the shaders that fill and read them: n the
+unit normal in the world, `e = n.xy / sqrt(8 |n.z| + 8) * 5791.204590 + 2048`.
+The first: `e.x | 0x1000`; `e.y | 0x1000`, `| 0x8000` where n.z is negative,
+`| 0x2000` where the second image's alpha is ambient occlusion; the roots of what
+it mirrors, red over green and blue over its gloss, 8 bits each. The second:
+what it scatters, and in alpha the occlusion, or else how much it glows,
+`2^(5 a) - 1` times its colour. The third is the distance along the view, the
+fourth the way since the last frame in pixels, this frame's less the last's. A
+stencil of 128 marks what the anti-aliasing should not trust from the last
+frame.
+
+The game's `.model` files (a DAT1 behind 36 bytes; `tools/game_texts.py` opens
+the archives): joints `15df9d3b` (16 bytes: parent, index, hash, name), their
+poses `dcc88a19` (48 bytes each, then an inverse bind of 64), subsets `78d9cbde`
+(64: first vertex +20, first index +24, how many +28 and +32, material +38,
+first skin batch +40), indices `0859863d` (running differences), vertices
+`a98be69b` in blocks of 32,768 (the normals, then x, y, z, w, u and v, each a
+run of 16-bit words XORed with the one before; places in 1/4096 m), skin
+batches `c61b1ff5` and weights `dca379a2` (groups of 16 vertices), looks
+`06eb7efc`. A hero's fingers are `RT_` and `LF_finger_A` (index) to `_D`, joints
+`_A` to `_D` and `_D_end` at the tip.
+
+`VirtualQuery` answers for a whole region of pages that are alike, and takes as
+long as that is large: 4.5 ms for one gigabyte, 10 to 20 ms for three questions
+about the game's heap. The game's own fault handler ends the process before a
+reader's `__except` sees a fault. `ReadProcessMemory` on the own process does
+neither (`safe_read.cpp`).
+
 ## OpenXR
 
 Dependency: [Khronos OpenXR SDK 1.1.49](https://github.com/KhronosGroup/OpenXR-SDK/tree/977f6675bc0057d5a54ed290cb5c71c699b1c0ab),

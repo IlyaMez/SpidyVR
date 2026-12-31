@@ -594,6 +594,7 @@ Settings loadSettings() {
         else if (key == "hash") settings.hashValue = value;
         else if (key == "shortcuts_asked") settings.shortcutsAsked = number() != 0;
         else if (key == "update_check") settings.updateCheck = number() != 0;
+        else if (key == "christmas") settings.christmas = number() != 0;
         else if (key == "profile") settings.profile = value;
     }
     if (weight)
@@ -641,7 +642,8 @@ void saveSettings(const Settings& settings) {
          << "\nhash_path=" << narrow(settings.hashPath)
          << "\nhash_size=" << settings.hashSize << "\nhash_time=" << settings.hashTime
          << "\nhash=" << settings.hashValue << "\nshortcuts_asked=" << settings.shortcutsAsked
-         << "\nupdate_check=" << settings.updateCheck << "\nprofile=" << settings.profile << "\n";
+         << "\nupdate_check=" << settings.updateCheck << "\nchristmas=" << settings.christmas
+         << "\nprofile=" << settings.profile << "\n";
 }
 
 // --- Profiles ------------------------------------------------------------------
@@ -1299,6 +1301,22 @@ bool createShortcuts(std::string& error) {
     if (!made)
         error = "Windows did not create the shortcuts.";
     return made > 0;
+}
+
+spidy::season::Date today() {
+    char set[16]{};
+    const DWORD length = GetEnvironmentVariableA("SPIDY_TODAY", set, static_cast<DWORD>(std::size(set)));
+    if (length && length < std::size(set))
+        if (const auto date = spidy::season::parse({set, length}))
+            return *date;
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    return {now.wYear, now.wMonth, now.wDay};
+}
+
+bool animationsOn() {
+    BOOL on = TRUE;
+    return !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0) || on;
 }
 
 std::wstring newReportPath(const std::wstring& root) {

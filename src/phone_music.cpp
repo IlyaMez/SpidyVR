@@ -1,4 +1,5 @@
 #include "spidy/phone_music.hpp"
+#include "spidy/song_name.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -34,6 +35,33 @@ std::string utf8(const std::wstring& w) {
         WideCharToMultiByte(CP_UTF8, 0, w.c_str(), size, s.data(), bytes, nullptr, nullptr);
     return s;
 }
+// What a song's own file says it is.
+SongName tagsOf(const std::wstring& path) {
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return {};
+    LARGE_INTEGER size{};
+    GetFileSizeEx(file, &size);
+    SongFile song;
+    song.size = static_cast<uint64_t>(size.QuadPart);
+    song.read = [file](uint64_t at, void* to, size_t bytes) {
+        OVERLAPPED from{};
+        from.Offset = static_cast<DWORD>(at);
+        from.OffsetHigh = static_cast<DWORD>(at >> 32);
+        DWORD got{};
+        return ReadFile(file, to, static_cast<DWORD>(bytes), &got, &from) && got == bytes;
+    };
+    song.local = [](const std::string& text) {
+        const int bytes = static_cast<int>(text.size());
+        std::wstring wide(text.size(), L'\0');
+        wide.resize(static_cast<size_t>(MultiByteToWideChar(CP_ACP, 0, text.data(), bytes, wide.data(), bytes)));
+        return utf8(wide);
+    };
+    const auto name = songOfTags(song);
+    CloseHandle(file);
+    return name;
+}
 // phone.ini, beside the launcher's settings; empty without an APPDATA.
 std::wstring settingsFile() {
     PWSTR roaming{};
@@ -64,8 +92,13 @@ struct PhoneMusic::Player {
     // The thread's own.
     std::wstring alias = L"spidyphone" + std::to_wstring(players++), settings;
     std::vector<std::wstring> files;
-    std::vector<std::string> names;
+    struct Named {
+        SongName name;
+        bool asked{}; // its file was asked for its tags
+    };
+    std::vector<Named> names;
     int track{}, volume = phoneVolume;
+    float position{}, length{};
     // starting: a song is being opened to play, which the phone shows as
     // playing (no PAUSED for a moment at each change of song).
     bool opened{}, playing{}, failed{}, autoplay = true, starting{};
@@ -98,22 +131,44 @@ struct PhoneMusic::Player {
     bool mci(const std::wstring& command) const {
         return mciSendStringW(command.c_str(), nullptr, 0, nullptr) == 0;
     }
+    // One of the player's numbers (MCI_STATUS_...), -1 where it has none.
+    int64_t ask(DWORD item) const {
+        MCI_STATUS_PARMS status{};
+        status.dwItem = item;
+        return mciSendCommandW(device, MCI_STATUS, MCI_STATUS_ITEM, reinterpret_cast<DWORD_PTR>(&status))
+                   ? -1
+                   : static_cast<int64_t>(status.dwReturn);
+    }
+    float askSeconds(DWORD item) const {
+        return static_cast<float>(std::max<int64_t>(ask(item), 0)) / 1000;
+    }
     // What the thread knows, for the phone; the volume and AUTOPLAY are the
     // caller's own.
     void publish() {
+        const auto t = static_cast<size_t>(track);
+        if (t < names.size() && !names[t].asked) {
+            names[t].asked = true;
+            const auto tags = tagsOf(files[t]);
+            if (!tags.title.empty())
+                names[t].name = {tags.title, tags.artist.empty() ? names[t].name.artist : tags.artist};
+        }
         std::lock_guard guard(lock);
         shown.tracks = static_cast<int>(files.size());
         shown.track = track;
         shown.playing = playing || starting;
         shown.failed = failed;
-        const auto t = static_cast<size_t>(track);
-        strncpy_s(shown.song, t < names.size() ? names[t].c_str() : "", _TRUNCATE);
+        shown.position = position;
+        shown.length = length;
+        const SongName name = t < names.size() ? names[t].name : SongName{};
+        fill(shown.title, name.title);
+        fill(shown.artist, name.artist);
     }
     void close() {
         if (opened)
             mci(L"close " + alias);
         opened = playing = false;
         device = 0;
+        position = length = 0;
     }
     void applyVolume() {
         // MCI's volume runs 0 to 1000.
@@ -146,8 +201,10 @@ struct PhoneMusic::Player {
             opened = true;
             device = open.wDeviceID;
             applyVolume();
+            mci(L"set " + alias + L" time format milliseconds");
             if (mci(L"play " + alias)) {
                 playing = true;
+                length = askSeconds(MCI_STATUS_LENGTH);
                 starting = false;
                 publish();
                 return;
@@ -187,7 +244,7 @@ struct PhoneMusic::Player {
             return _wcsicmp(a.c_str(), b.c_str()) < 0;
         });
         for (const auto& n : songs) {
-            names.push_back(phoneSongName(utf8(n), static_cast<int>(files.size())));
+            names.push_back({songOfFile(utf8(n))});
             files.push_back(folder + L"\\" + n);
         }
         track = std::clamp(track, 0, std::max(0, static_cast<int>(files.size()) - 1));
@@ -211,15 +268,17 @@ struct PhoneMusic::Player {
     void poll() {
         if (!opened || !playing || !device)
             return;
-        MCI_STATUS_PARMS mode{};
-        mode.dwItem = MCI_STATUS_MODE;
-        if (mciSendCommandW(device, MCI_STATUS, MCI_STATUS_ITEM, reinterpret_cast<DWORD_PTR>(&mode))) {
+        const auto mode = ask(MCI_STATUS_MODE);
+        if (mode < 0) {
             close();
             publish();
             return;
         }
-        if (mode.dwReturn != MCI_MODE_STOP)
+        if (mode != MCI_MODE_STOP) {
+            position = askSeconds(MCI_STATUS_POSITION);
+            publish();
             return;
+        }
         if (autoplay && files.size() > 1) {
             start(track + 1, 1);
         } else {
@@ -298,7 +357,7 @@ struct PhoneMusic::Player {
                     break;
                 }
             }
-            // Twice a second while one plays: has it ended?
+            // Twice a second while one plays: where is it, and has it ended?
             if (playing && GetTickCount64() >= pollAt) {
                 pollAt = GetTickCount64() + 500;
                 poll();

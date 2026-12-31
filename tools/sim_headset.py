@@ -6,9 +6,11 @@ A VR session uses it when its manifest is asked for, and only then:
     python tools/sim_headset.py state                what the session shows: VR eyes or the game's screen
     python tools/sim_headset.py press menu           one press: a b x y menu trigger-l grip-r stick-l ...
     python tools/sim_headset.py press menu --hold 1  held for a second
+    python tools/sim_headset.py stick l 0 1 --hold 2 the left stick pushed ahead for two seconds
+    python tools/sim_headset.py head --yaw 30        the head turned 30 degrees to the left
     python tools/sim_headset.py picture NAME         both eyes as reports/sim-headset/NAME-0.png and -1.png
 
-As a module: Headset() with .head, .hand, .press, .picture and .state.
+As a module: Headset() with .head, .hand, .press, .push, .picture and .state.
 The layout mirrors include/spidy/sim_headset.hpp by offset; change both together.
 """
 import argparse
@@ -18,6 +20,7 @@ import mmap
 import pathlib
 import struct
 import time
+import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MANIFEST = ROOT/'build/windows-ninja/spidy_sim_headset.json'
@@ -55,6 +58,23 @@ def pointing(yaw=0, pitch=0, roll=0):
     # The grip's -y to -z (ahead) and its -z to +y (the thumb up).
     ahead = turn((1, 0, 0), 90)
     return times(times(turn((0, 1, 0), yaw), turn((1, 0, 0), pitch)), times(turn((0, 0, 1), roll), ahead))
+
+
+def save_png(path, width, height, rgba, shrink=1):
+    """RGBA rows as an opaque PNG, every `shrink`-th pixel of them (no imaging package: a clone has none)."""
+    rows = []
+    for y in range(0, height-shrink+1, shrink):
+        line = rgba[y*width*4:(y+1)*width*4]
+        rgb = bytearray(len(range(0, width, shrink))*3)
+        for c in range(3):
+            rgb[c::3] = line[c::4*shrink]
+        rows.append(b'\0'+bytes(rgb))
+
+    def chunk(name, payload):
+        return struct.pack('>I', len(payload))+name+payload+struct.pack('>I', zlib.crc32(name+payload))
+    size = struct.pack('>2I5B', len(range(0, width, shrink)), len(rows), 8, 2, 0, 0, 0)
+    pathlib.Path(path).write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR', size) +
+                                   chunk(b'IDAT', zlib.compress(b''.join(rows), 3))+chunk(b'IEND', b''))
 
 
 class Headset:
@@ -124,6 +144,13 @@ class Headset:
             self.set(control, False)
         time.sleep(after)
 
+    def push(self, hand, x, y, hold=.15, after=.15):
+        """A stick pushed and let go: a menu's step, or a walk of `hold` seconds."""
+        self.stick(hand, x, y)
+        time.sleep(hold)
+        self.stick(hand, 0, 0)
+        time.sleep(after)
+
     def focus(self, on=True):
         struct.pack_into('<I', self.memory, FOCUSED, int(on))
 
@@ -146,9 +173,9 @@ class Headset:
     def shows(self):
         return self.state()['shows']
 
-    def picture(self, stem, timeout=5):
-        """Both eyes' images of the next frame handed in, as PNG files `stem`-0.png and -1.png."""
-        from PIL import Image
+    def picture(self, stem, timeout=5, shrink=1, eyes=(0, 1)):
+        """The `eyes`' images of the next frame handed in, as PNG files `stem`-0.png and -1.png; `shrink` keeps
+        every so many pixels a side."""
         stem = pathlib.Path(stem).resolve()
         stem.parent.mkdir(parents=True, exist_ok=True)
         path = str(stem).encode()
@@ -169,10 +196,11 @@ class Headset:
             raw = pathlib.Path(f'{stem}.{eye}')
             data = raw.read_bytes()
             raw.unlink()
+            if eye not in eyes:
+                continue
             _, width, height, _ = struct.unpack_from('<4I', data)
-            image = Image.frombytes('RGBA', (width, height), data[16:]).convert('RGB')
             files.append(stem.with_name(f'{stem.name}-{eye}.png'))
-            image.save(files[-1])
+            save_png(files[-1], width, height, memoryview(data)[16:], shrink)
         return files
 
 
@@ -183,15 +211,30 @@ def main():
     press = commands.add_parser('press')
     press.add_argument('controls', nargs='+')
     press.add_argument('--hold', type=float, default=.12)
+    stick = commands.add_parser('stick')
+    stick.add_argument('hand', choices=('l', 'r'))
+    stick.add_argument('x', type=float)
+    stick.add_argument('y', type=float)
+    stick.add_argument('--hold', type=float, default=.15)
+    head = commands.add_parser('head')
+    head.add_argument('--yaw', type=float, default=0)
+    head.add_argument('--pitch', type=float, default=0)
+    head.add_argument('--height', type=float, default=1.7)
     picture = commands.add_parser('picture')
     picture.add_argument('name')
+    picture.add_argument('--shrink', type=int, default=1, help='keep every so many pixels a side')
+    picture.add_argument('--left', action='store_true', help='the left eye only')
     commands.add_parser('rest')
     args = parser.parse_args()
     headset = Headset()
     if args.command == 'press':
         headset.press(*args.controls, hold=args.hold)
+    elif args.command == 'stick':
+        headset.push({'l': LEFT, 'r': RIGHT}[args.hand], args.x, args.y, hold=args.hold)
+    elif args.command == 'head':
+        headset.head((0, args.height, 0), yaw=args.yaw, pitch=args.pitch)
     elif args.command == 'picture':
-        for file in headset.picture(OUTPUT/args.name):
+        for file in headset.picture(OUTPUT/args.name, shrink=args.shrink, eyes=(0,) if args.left else (0, 1)):
             print(file)
         return
     elif args.command == 'rest':

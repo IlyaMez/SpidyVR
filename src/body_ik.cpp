@@ -1,4 +1,6 @@
 #include "spidy/body_ik.hpp"
+#include "spidy/phone_grip.hpp"
+#include "spidy/phone_model.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -443,6 +445,243 @@ bool prepare(Rig& rig, std::span<const float> restPose) {
     return true;
 }
 
+void poseHand(Pose& pose, const Rig& rig, int i, const Targets::Hand& hand, const Config& c, float own,
+              float size) {
+    const auto& arm = rig.arms[i];
+    // Every finger joint past the palm turns about its own hinge to a set
+    // bend from the bone before it. (Bending each bone toward the palm's
+    // normal instead turned the last ones backward once a finger curled
+    // past it: a claw.)
+    // The phone in it leaves no fist and no shooting.
+    const float hold = std::clamp(std::isfinite(hand.hold) ? hand.hold : 0.f, 0.f, 1.f) * own;
+    const float point = std::clamp(std::isfinite(hand.point) ? hand.point : 0.f, 0.f, 1.f - hold) * own;
+    const float closed = std::clamp(std::isfinite(hand.fist) ? hand.fist : 0.f, 0.f, 1.f - hold) * own;
+    // Pointing, all of the hand but the index finger is a fist.
+    const float fist = std::max(closed, point);
+    const float shoot = std::clamp(std::isfinite(hand.shoot) ? hand.shoot : 0.f, 0.f, 1.f - hold - point) * own;
+    // Where the joint before `chain[k]` sends `local`: its hinge, and the
+    // joint's bend about it now (NaN when there is none).
+    const auto hingeAt = [&](const std::vector<int16_t>& chain, size_t k, Vec3 local, Vec3& hinge) {
+        hinge = normalized(pose.direction(chain[k - 1], local));
+        return length(hinge) > .5f ? bendAbout(pose, chain[k - 1], chain[k], chain[k + 1], hinge)
+                                   : std::numeric_limits<float>::quiet_NaN();
+    };
+    // Turns `chain[k]` and what hangs from it `share` of the way to
+    // `angle` from the bone before it.
+    const auto bendTo = [&](const std::vector<int16_t>& chain, size_t k, Vec3 local, float angle, float share) {
+        Vec3 hinge;
+        if (const float now = hingeAt(chain, k, local, hinge); std::isfinite(now))
+            pose.turn(rig.below[static_cast<size_t>(chain[k])], axisAngle(hinge, (angle - now) * share),
+                      pose.position(chain[k]));
+    };
+    // A closing finger gathers in: its first bone turns `share` of the
+    // way into the plane its knuckle bends in, about the knuckle. The rest
+    // pose spreads the fingers (the index 9 degrees one way, the ring and
+    // the little finger 12 and 16 the other), and a bend about each one's
+    // own hinge kept that spread: closed, their tips stood 4 cm apart where
+    // the knuckles are 2.3, a fanned claw ("when your hand closes your
+    // hand looks off", October 16). Gathered, the tips are as far apart
+    // as the knuckles.
+    const auto gather = [&](const std::vector<int16_t>& chain, Vec3 local, float share) {
+        if (share <= 0 || chain.size() < 3)
+            return;
+        const Vec3 hinge = normalized(pose.direction(chain[0], local));
+        const Vec3 bone = normalized(pose.position(chain[2]) - pose.position(chain[1]));
+        const Vec3 flat = bone - hinge * dot(bone, hinge);
+        if (length(hinge) < .5f || length(bone) < .5f || length(flat) < .17f)
+            return;
+        pose.turn(rig.below[static_cast<size_t>(chain[1])],
+                  partial(between(bone, normalized(flat)), share), pose.position(chain[1]));
+    };
+    const auto& hinges = rig.fingerHinges[i];
+    const size_t fingers = std::min(arm.fingers.size(), hinges.size());
+    // A finger's joints all bend about its knuckle's hinge, the one axis
+    // the rest pose gives all three (Rig::fingerHinges, across its bone in
+    // the palm and the palm's normal), so it curls in one plane: the
+    // knuckle's, once gathered too. About the hinges the joints past the
+    // knuckle carry, a gathered finger curled back out of it.
+    const auto bendFinger = [&](size_t f, size_t k, float angle, float share) {
+        const auto& chain = arm.fingers[f];
+        const Vec3 hinge = normalized(pose.direction(chain[0], hinges[f][0]));
+        const float now = length(hinge) > .5f
+                              ? bendAbout(pose, chain[k - 1], chain[k], chain[k + 1], hinge)
+                              : std::numeric_limits<float>::quiet_NaN();
+        if (std::isfinite(now))
+            pose.turn(rig.below[static_cast<size_t>(chain[k])], axisAngle(hinge, (angle - now) * share),
+                      pose.position(chain[k]));
+    };
+    // Open, holding nothing; a fist or the shooting pose closes over it.
+    // Its fingers lie closer than the rest pose's fan: each turns at its
+    // knuckle, about the palm's normal, toward the hand's way, or, round
+    // the phone, to its own place beside the others.
+    const Vec3 palmNormal = normalized(pose.direction(arm.hand, rig.handPalm[i]));
+    const Vec3 handWay = normalized(across(pose.direction(arm.hand, rig.handFingers[i]), palmNormal));
+    for (size_t f = 0; f < fingers; ++f) {
+        const auto& chain = arm.fingers[f];
+        if (chain.size() < 3 || length(handWay) < .5f)
+            continue;
+        const Vec3 bone = across(normalized(pose.position(chain[2]) - pose.position(chain[1])), palmNormal);
+        if (length(bone) < .17f)
+            continue;
+        const float off = std::atan2(dot(cross(handWay, bone), palmNormal), dot(handWay, bone));
+        // Toward the thumb is a positive turn on a left hand, a negative one on a right.
+        const float round = c.holdSpread[std::min<size_t>(f, 3)] * (i == 0 ? 1.f : -1.f);
+        pose.turn(rig.below[static_cast<size_t>(chain[1])],
+                  axisAngle(palmNormal, (off * (c.openSpread - 1) * (1 - hold) + (round - off) * hold) * own),
+                  pose.position(chain[1]));
+    }
+    for (size_t f = 0; f < fingers; ++f)
+        for (size_t k = 1; k <= 3 && k + 1 < arm.fingers[f].size(); ++k)
+            bendFinger(f, k, c.openBend[k - 1], own);
+    if (arm.thumbChain.size() >= 4)
+        for (size_t k = 1; k <= 2; ++k)
+            bendTo(arm.thumbChain, k, rig.thumbHinges[i][k - 1], c.openThumb, own);
+    if (fist > 0)
+        for (size_t f = 0; f < fingers; ++f) {
+            const float share = f == 0 ? closed * (1 - point) : fist;
+            gather(arm.fingers[f], hinges[f][0], share);
+            for (size_t k = 1; k <= 3 && k + 1 < arm.fingers[f].size(); ++k)
+                bendFinger(f, k, c.fistBend[k - 1], share);
+        }
+    if (point > 0 && fingers)
+        for (size_t k = 1; k <= 3 && k + 1 < arm.fingers[0].size(); ++k)
+            bendFinger(0, k, c.pointBend[k - 1], point);
+    // The thumb lies across the curled fingers, its tip on the middle
+    // bones of the first two (the second alone, the first one pointing),
+    // out of the fist: its last joint bends to a set bend, the one before
+    // it as far as puts the tip as far from the base as that place, and the
+    // base swings the tip there.
+    const auto& thumb = arm.thumbChain;
+    Vec3 onto{};
+    float middles = 0;
+    for (size_t f = 0; f < arm.fingers.size() && f < 2; ++f)
+        if (const auto& finger = arm.fingers[f]; finger.size() >= 4) {
+            const float weight = f == 0 ? 1 - point : 1.f;
+            onto += (pose.position(finger[2]) + pose.position(finger[3])) * (weight / 2);
+            middles += weight;
+        }
+    if (fist > 0 && thumb.size() >= 4 && middles > 0) {
+        const Vec3 palm = normalized(pose.direction(arm.hand, rig.handPalm[i]));
+        onto = onto / middles + palm * (c.thumbRest * size);
+        bendTo(thumb, 2, rig.thumbHinges[i][1], c.thumbBend, fist);
+        const Vec3 base = pose.position(thumb[0]), knuckle = pose.position(thumb[1]);
+        Vec3 hinge;
+        if (const float now = hingeAt(thumb, 1, rig.thumbHinges[i][0], hinge); std::isfinite(now)) {
+            const Vec3 tip = pose.position(thumb.back());
+            const float want = length(onto - base);
+            float best = std::clamp(now, 0.f, c.thumbBendMax), miss = std::numeric_limits<float>::infinity();
+            for (const float turn : turnsToDistance(knuckle, hinge, tip, base, want)) {
+                const float b = std::clamp(wrap(now + turn), 0.f, c.thumbBendMax);
+                const float off =
+                    std::abs(length(knuckle + axisAngle(hinge, b - now).rotate(tip - knuckle) - base) - want);
+                if (off < miss) {
+                    miss = off;
+                    best = b;
+                }
+            }
+            pose.turn(rig.below[static_cast<size_t>(thumb[1])], axisAngle(hinge, (best - now) * fist), knuckle);
+        }
+        pose.turn(rig.below[static_cast<size_t>(thumb[0])],
+                  partial(between(pose.position(thumb.back()) - base, onto - base), fist), base);
+    }
+    // Round the phone (phone_grip.hpp): each finger behind its back and over
+    // its far side, the thumb along the near one.
+    if (hold > 0) {
+        for (size_t f = 0; f < fingers; ++f)
+            for (size_t k = 1; k <= 3 && k + 1 < arm.fingers[f].size(); ++k)
+                bendFinger(f, k, c.holdBend[std::min<size_t>(f, 3)][k - 1], hold);
+        if (thumb.size() >= 4 && length(rig.handThumb[i]) > .5f) {
+            for (size_t k = 1; k <= 2; ++k)
+                bendTo(thumb, k, rig.thumbHinges[i][k - 1], c.holdThumbBend[k - 1], hold);
+            const Vec3 base = pose.position(thumb[0]);
+            const Vec3 way = normalized(normalized(pose.direction(arm.hand, rig.handFingers[i])) * c.holdThumb.x +
+                                        normalized(pose.direction(arm.hand, rig.handPalm[i])) * c.holdThumb.y +
+                                        normalized(pose.direction(arm.hand, rig.handThumb[i])) * c.holdThumb.z);
+            pose.turn(rig.below[static_cast<size_t>(thumb[0])],
+                      partial(between(pose.position(thumb.back()) - base, way), hold), base);
+            pose.turn(rig.below[static_cast<size_t>(thumb[0])],
+                      axisAngle(way, (i == 0 ? c.holdThumbRoll : -c.holdThumbRoll) * hold), base);
+        }
+    }
+    if (shoot <= 0)
+        return;
+    // Shooting a web, over whatever the fist left: the fingers between
+    // the first and the last press the web shooter's trigger in the palm,
+    // those two stay out, and the thumb straightens and points out to its
+    // side. All of the way at 1, however the hand was closed.
+    for (size_t f = 0; f < fingers; ++f) {
+        const bool out = fingers >= 3 && (f == 0 || f + 1 == fingers);
+        if (!out)
+            gather(arm.fingers[f], hinges[f][0], shoot);
+        for (size_t k = 1; k <= 3 && k + 1 < arm.fingers[f].size(); ++k)
+            bendFinger(f, k, (out ? c.shootOut : c.shootPress)[k - 1], shoot);
+    }
+    if (thumb.size() >= 3 && length(rig.handThumb[i]) > .5f) {
+        for (size_t k = 1; k <= 2 && k + 1 < thumb.size(); ++k)
+            bendTo(thumb, k, rig.thumbHinges[i][k - 1], c.shootThumbBend, shoot);
+        const Vec3 base = pose.position(thumb[0]);
+        const Vec3 along = normalized(pose.direction(arm.hand, rig.handFingers[i]));
+        const Vec3 aside = normalized(pose.direction(arm.hand, rig.handThumb[i]));
+        pose.turn(rig.below[static_cast<size_t>(thumb[0])],
+                  partial(between(pose.position(thumb.back()) - base,
+                                  along * std::cos(c.shootThumb) + aside * std::sin(c.shootThumb)),
+                          shoot),
+                  base);
+    }
+}
+
+namespace {
+// A finger that comes to the glass of the phone in the other hand stops there, and its hand with it ("make it a real
+// ingame object in my hand", December 31). Nothing stops the player's own, so this body's stays behind it by as much
+// as that is too deep, turned as it is, and goes along the glass with it. Only one that came through the screen from
+// the front: one from behind the phone or past its edge goes on where it goes.
+float stopAtGlass(Pose& pose, const Rig& rig, const Targets& t, const Config& c, State::Glass& glass, float own,
+                  float dt) {
+    const auto part = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.f, 1.f) : 0.f; };
+    const float holds[2]{part(t.hands[0].hold), part(t.hands[1].hold)};
+    const int holder = holds[1] > holds[0], other = 1 - holder;
+    const auto& arm = rig.arms[other];
+    if (holds[holder] <= 0 || arm.fingers.empty() || arm.fingers[0].empty() || length(rig.handThumb[holder]) < .5f) {
+        glass = {};
+        return 0;
+    }
+    // The phone as native_phone.cpp has it in that hand: straight, and of its own size.
+    const int hand = rig.arms[holder].hand;
+    const auto lies = phone_grip::lie({rig.handFingers[holder], rig.handPalm[holder], rig.handThumb[holder]});
+    const Vec3 out = normalized(pose.direction(hand, lies.out)), top = pose.direction(hand, lies.up);
+    const Vec3 up = normalized(top - out * dot(top, out)), right = cross(up, out);
+    const Vec3 off = pose.position(arm.fingers[0].back()) - pose.position(hand) - pose.direction(hand, lies.centre);
+    const Vec3 tip{dot(off, right), dot(off, up), dot(off, out) - phone_model::halfDepth};
+    const auto under = [&](Vec3 p) {
+        const float past = std::hypot(std::max(std::abs(p.x) - phone_model::halfWidth, 0.f),
+                                      std::max(std::abs(p.y) - phone_model::halfHeight, 0.f));
+        return std::clamp(1 - past / c.glassEdge, 0.f, 1.f);
+    };
+    if (tip.z >= 0)
+        glass.front = true;
+    else if (glass.known && glass.was.z >= 0) // through the glass's plane since then: where?
+        glass.front = under(glass.was + (tip - glass.was) * (glass.was.z / (glass.was.z - tip.z))) > 0;
+    else if (!glass.known || under(tip) <= 0)
+        glass.front = false;
+    glass.known = true;
+    glass.was = tip;
+    glass.share = std::max(glass.front ? under(tip) : 0.f, glass.share - dt / c.glassLets);
+    // It is stopped from the first third of its way to pointing on: a quick one is there before the hand has closed.
+    const float back = std::max(c.glassRest - tip.z, 0.f) * glass.share *
+                       std::min(part(t.hands[other].point) * 3, 1.f) * holds[holder] * own;
+    if (back <= 0)
+        return 0;
+    const auto way = [&](Vec3 local) { return pose.direction(arm.hand, local); };
+    const Vec3 fingers = way(rig.handFingers[other]), palm = way(rig.handPalm[other]);
+    const Vec3 wrist = pose.position(arm.hand);
+    limb(pose, rig, arm.upper, arm.lower, arm.hand, wrist + out * back,
+         pose.position(arm.lower) - pose.position(arm.upper), 1);
+    pose.turn(rig.below[arm.hand], between(way(rig.handFingers[other]), way(rig.handPalm[other]), fingers, palm),
+              pose.position(arm.hand));
+    return dot(pose.position(arm.hand) - wrist, out);
+}
+} // namespace
+
 Result solve(Pose& pose, const Rig& rig, const Targets& targets, const Config& c, State& state, bool wanted,
              float dt, float scale, float armScale) {
     Result r;
@@ -461,6 +700,7 @@ Result solve(Pose& pose, const Rig& rig, const Targets& targets, const Config& c
         state.crawlOutwardMotion = 0;
         state.outwardAnchor = {};
         state.crawlReach = {};
+        state.glass = {};
         return r;
     }
     // In a flip the body is solved for the player turned back level about the
@@ -1798,153 +2038,9 @@ Result solve(Pose& pose, const Rig& rig, const Targets& targets, const Config& c
         const float own = wanted ? 1.f : w;
         if (wanted)
             restHand(pose, rig, i);
-        // Every finger joint past the palm turns about its own hinge to a set
-        // bend from the bone before it. (Bending each bone toward the palm's
-        // normal instead turned the last ones backward once a finger curled
-        // past it: a claw.)
-        const float fist = std::clamp(std::isfinite(hand.fist) ? hand.fist : 0.f, 0.f, 1.f) * own;
-        const float shoot = std::clamp(std::isfinite(hand.shoot) ? hand.shoot : 0.f, 0.f, 1.f) * own;
-        // Where the joint before `chain[k]` sends `local`: its hinge, and the
-        // joint's bend about it now (NaN when there is none).
-        const auto hingeAt = [&](const std::vector<int16_t>& chain, size_t k, Vec3 local, Vec3& hinge) {
-            hinge = normalized(pose.direction(chain[k - 1], local));
-            return length(hinge) > .5f ? bendAbout(pose, chain[k - 1], chain[k], chain[k + 1], hinge)
-                                       : std::numeric_limits<float>::quiet_NaN();
-        };
-        // Turns `chain[k]` and what hangs from it `share` of the way to
-        // `angle` from the bone before it.
-        const auto bendTo = [&](const std::vector<int16_t>& chain, size_t k, Vec3 local, float angle, float share) {
-            Vec3 hinge;
-            if (const float now = hingeAt(chain, k, local, hinge); std::isfinite(now))
-                pose.turn(rig.below[static_cast<size_t>(chain[k])], axisAngle(hinge, (angle - now) * share),
-                          pose.position(chain[k]));
-        };
-        // A closing finger gathers in: its first bone turns `share` of the
-        // way into the plane its knuckle bends in, about the knuckle. The rest
-        // pose spreads the fingers (the index 9 degrees one way, the ring and
-        // the little finger 12 and 16 the other), and a bend about each one's
-        // own hinge kept that spread: closed, their tips stood 4 cm apart where
-        // the knuckles are 2.3, a fanned claw ("when your hand closes your
-        // hand looks off", October 16). Gathered, the tips are as far apart
-        // as the knuckles.
-        const auto gather = [&](const std::vector<int16_t>& chain, Vec3 local, float share) {
-            if (share <= 0 || chain.size() < 3)
-                return;
-            const Vec3 hinge = normalized(pose.direction(chain[0], local));
-            const Vec3 bone = normalized(pose.position(chain[2]) - pose.position(chain[1]));
-            const Vec3 flat = bone - hinge * dot(bone, hinge);
-            if (length(hinge) < .5f || length(bone) < .5f || length(flat) < .17f)
-                return;
-            pose.turn(rig.below[static_cast<size_t>(chain[1])],
-                      partial(between(bone, normalized(flat)), share), pose.position(chain[1]));
-        };
-        const auto& hinges = rig.fingerHinges[i];
-        const size_t fingers = std::min(arm.fingers.size(), hinges.size());
-        // A finger's joints all bend about its knuckle's hinge, the one axis
-        // the rest pose gives all three (Rig::fingerHinges, across its bone in
-        // the palm and the palm's normal), so it curls in one plane: the
-        // knuckle's, once gathered too. About the hinges the joints past the
-        // knuckle carry, a gathered finger curled back out of it.
-        const auto bendFinger = [&](size_t f, size_t k, float angle, float share) {
-            const auto& chain = arm.fingers[f];
-            const Vec3 hinge = normalized(pose.direction(chain[0], hinges[f][0]));
-            const float now = length(hinge) > .5f
-                                  ? bendAbout(pose, chain[k - 1], chain[k], chain[k + 1], hinge)
-                                  : std::numeric_limits<float>::quiet_NaN();
-            if (std::isfinite(now))
-                pose.turn(rig.below[static_cast<size_t>(chain[k])], axisAngle(hinge, (angle - now) * share),
-                          pose.position(chain[k]));
-        };
-        // Open, holding nothing; a fist or the shooting pose closes over it.
-        // Its fingers lie closer than the rest pose's fan: each turns at its
-        // knuckle, about the palm's normal, toward the hand's way.
-        const Vec3 palmNormal = normalized(pose.direction(arm.hand, rig.handPalm[i]));
-        const Vec3 handWay = normalized(across(pose.direction(arm.hand, rig.handFingers[i]), palmNormal));
-        for (size_t f = 0; f < fingers; ++f) {
-            const auto& chain = arm.fingers[f];
-            if (chain.size() < 3 || length(handWay) < .5f)
-                continue;
-            const Vec3 bone = across(normalized(pose.position(chain[2]) - pose.position(chain[1])), palmNormal);
-            if (length(bone) < .17f)
-                continue;
-            const float off = std::atan2(dot(cross(handWay, bone), palmNormal), dot(handWay, bone));
-            pose.turn(rig.below[static_cast<size_t>(chain[1])],
-                      axisAngle(palmNormal, -off * (1 - c.openSpread) * own), pose.position(chain[1]));
-        }
-        for (size_t f = 0; f < fingers; ++f)
-            for (size_t k = 1; k <= 3 && k + 1 < arm.fingers[f].size(); ++k)
-                bendFinger(f, k, c.openBend[k - 1], own);
-        if (arm.thumbChain.size() >= 4)
-            for (size_t k = 1; k <= 2; ++k)
-                bendTo(arm.thumbChain, k, rig.thumbHinges[i][k - 1], c.openThumb, own);
-        if (fist > 0)
-            for (size_t f = 0; f < fingers; ++f) {
-                gather(arm.fingers[f], hinges[f][0], fist);
-                for (size_t k = 1; k <= 3 && k + 1 < arm.fingers[f].size(); ++k)
-                    bendFinger(f, k, c.fistBend[k - 1], fist);
-            }
-        // The thumb lies across the curled fingers, its tip on the middle
-        // bones of the first two, out of the fist: its last joint bends to a
-        // set bend, the one before it as far as puts the tip as far from the
-        // base as that place, and the base swings the tip there.
-        const auto& thumb = arm.thumbChain;
-        Vec3 onto{};
-        int middles = 0;
-        for (size_t f = 0; f < arm.fingers.size() && f < 2; ++f)
-            if (const auto& finger = arm.fingers[f]; finger.size() >= 4) {
-                onto += (pose.position(finger[2]) + pose.position(finger[3])) / 2;
-                ++middles;
-            }
-        if (fist > 0 && thumb.size() >= 4 && middles) {
-            const Vec3 palm = normalized(pose.direction(arm.hand, rig.handPalm[i]));
-            onto = onto / static_cast<float>(middles) + palm * (c.thumbRest * s * arms);
-            bendTo(thumb, 2, rig.thumbHinges[i][1], c.thumbBend, fist);
-            const Vec3 base = pose.position(thumb[0]), knuckle = pose.position(thumb[1]);
-            Vec3 hinge;
-            if (const float now = hingeAt(thumb, 1, rig.thumbHinges[i][0], hinge); std::isfinite(now)) {
-                const Vec3 tip = pose.position(thumb.back());
-                const float want = length(onto - base);
-                float best = std::clamp(now, 0.f, c.thumbBendMax), miss = std::numeric_limits<float>::infinity();
-                for (const float turn : turnsToDistance(knuckle, hinge, tip, base, want)) {
-                    const float b = std::clamp(wrap(now + turn), 0.f, c.thumbBendMax);
-                    const float off =
-                        std::abs(length(knuckle + axisAngle(hinge, b - now).rotate(tip - knuckle) - base) - want);
-                    if (off < miss) {
-                        miss = off;
-                        best = b;
-                    }
-                }
-                pose.turn(rig.below[static_cast<size_t>(thumb[1])], axisAngle(hinge, (best - now) * fist), knuckle);
-            }
-            pose.turn(rig.below[static_cast<size_t>(thumb[0])],
-                      partial(between(pose.position(thumb.back()) - base, onto - base), fist), base);
-        }
-        if (shoot <= 0)
-            continue;
-        // Shooting a web, over whatever the fist left: the fingers between
-        // the first and the last press the web shooter's trigger in the palm,
-        // those two stay out, and the thumb straightens and points out to its
-        // side. All of the way at 1, however the hand was closed.
-        for (size_t f = 0; f < fingers; ++f) {
-            const bool out = fingers >= 3 && (f == 0 || f + 1 == fingers);
-            if (!out)
-                gather(arm.fingers[f], hinges[f][0], shoot);
-            for (size_t k = 1; k <= 3 && k + 1 < arm.fingers[f].size(); ++k)
-                bendFinger(f, k, (out ? c.shootOut : c.shootPress)[k - 1], shoot);
-        }
-        if (thumb.size() >= 3 && length(rig.handThumb[i]) > .5f) {
-            for (size_t k = 1; k <= 2 && k + 1 < thumb.size(); ++k)
-                bendTo(thumb, k, rig.thumbHinges[i][k - 1], c.shootThumbBend, shoot);
-            const Vec3 base = pose.position(thumb[0]);
-            const Vec3 along = normalized(pose.direction(arm.hand, rig.handFingers[i]));
-            const Vec3 aside = normalized(pose.direction(arm.hand, rig.handThumb[i]));
-            pose.turn(rig.below[static_cast<size_t>(thumb[0])],
-                      partial(between(pose.position(thumb.back()) - base,
-                                      along * std::cos(c.shootThumb) + aside * std::sin(c.shootThumb)),
-                              shoot),
-                      base);
-        }
+        poseHand(pose, rig, i, hand, c, own, s * arms);
     }
+    r.heldBack = stopAtGlass(pose, rig, t, c, state.glass, wanted ? 1.f : w, dt);
     // 7. A flip turns the whole body with the player, about the eyes.
     if (tilted)
         pose.turn(bodyJoints, partial(tilt, w), t.eyes);

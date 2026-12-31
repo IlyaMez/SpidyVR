@@ -15,6 +15,8 @@
 #include "spidy/frame_stats.hpp"
 #include "spidy/gadget_wheel.hpp"
 #include "spidy/phone.hpp"
+#include "spidy/phone_grip.hpp"
+#include "spidy/phone_model.hpp"
 #include "spidy/reel_haptics.hpp"
 #include "spidy/swing_haptics.hpp"
 #include "spidy/controller_layout.hpp"
@@ -29,8 +31,10 @@
 #include "spidy/leg_weight.hpp"
 #include "spidy/pump_sprint.hpp"
 #include "spidy/comfort_vignette.hpp"
+#include "spidy/danger_rim.hpp"
 #include "spidy/menu_presses.hpp"
 #include "spidy/recording_fov.hpp"
+#include "spidy/native_sight.hpp"
 #include "spidy/native_stream.hpp"
 #include "spidy/native_pace.hpp"
 #include "spidy/body_haptics.hpp"
@@ -47,11 +51,14 @@
 #include "spidy/crawl_stick.hpp"
 #include "spidy/crawl_hands.hpp"
 #include "spidy/body_calibration.hpp"
+#include "spidy/screen_fade.hpp"
+#include "spidy/title_costume.hpp"
 #include "spidy/seated.hpp"
 #include "spidy/overlay_text.hpp"
 #include "spidy/punch.hpp"
 #include "spidy/shooter.hpp"
 #include "spidy/slow_motion.hpp"
+#include "spidy/song_name.hpp"
 #include "spidy/spectator_smoothing.hpp"
 #include "spidy/hand_pose.hpp"
 #include "spidy/hud_capture.hpp"
@@ -69,6 +76,7 @@
 #include "spidy/vd_eyes.hpp"
 #include "spidy/dodge_tumble.hpp"
 #include "spidy/run_update.hpp"
+#include "spidy/screen_effects.hpp"
 #include "spidy/game_dodge.hpp"
 #include "spidy/web_aim.hpp"
 #include <algorithm>
@@ -85,6 +93,10 @@
 #include "spidy/game_targets.hpp"
 #include "spidy/diag_log.hpp"
 #include "spidy/ground_state.hpp"
+#include "spidy/safe_read.hpp"
+// Of windows.h, for pages of which some are not there.
+extern "C" __declspec(dllimport) void* __stdcall VirtualAlloc(void*, size_t, unsigned long, unsigned long);
+extern "C" __declspec(dllimport) int __stdcall VirtualFree(void*, size_t, unsigned long);
 // Stand-ins for the game's classes, by the names the target scan's rules look
 // for: MSVC lays out their type information as it did the game's.
 class Component {
@@ -3040,8 +3052,35 @@ int main() {
         // Its stretch with no roof the rays hit keeps the cap; the crawl's end lets it go.
         for (int i = 0; i < 300; ++i)
             check(duct.update(true, frame, 0) == crawlRoom, "a roofless stretch of a duct lost the cap");
-        check(duct.update(false, frame, 0) == 0 && !duct.duct(), "the cap outlived the crawl");
-        check(duct.update(true, frame, 0) == 0, "a new crawl began capped");
+        // One late sample of the swing's (a hitch) is not its end; a third of a second without the crawl is.
+        check(duct.update(false, .1f, 0) == crawlRoom && duct.update(true, frame, 0) == crawlRoom,
+              "a hitch let the head out through the duct's roof");
+        float without = 0;
+        while (duct.update(false, frame, 0) > 0 && without < 2) without += frame;
+        near(without, crawlGapSeconds, 2 * frame);
+        check(!duct.duct() && duct.update(true, frame, 0) == 0, "a new crawl began capped");
+    });
+    test("braces across a duct bring the head down once, not up and down at each", [] {
+        constexpr float frame = 1.f / 90;
+        FloorCrawlRoof attic;
+        float cap = 0;
+        for (int i = 0; i < 90; ++i) cap = attic.update(true, frame, 1.27f);
+        check(cap == crawlRoom, "the attic's roof gave the wrong room");
+        // A brace 0.8 m up for four frames every three quarters of a second: down at once, then level.
+        for (int i = 0; i < 540; ++i) {
+            const bool under = i % 68 < 4;
+            cap = attic.update(true, frame, under ? .8f : 1.27f);
+            check(cap == .8f, "the head came up between two braces");
+        }
+        // Past the last of them: up again, no faster than duckRise, to where it was.
+        float seconds = 0, before = cap;
+        while (cap < crawlRoom && seconds < 5) {
+            cap = attic.update(true, frame, 1.27f);
+            check(cap - before <= duckRise * frame + 1e-5f, "the head came up with a jolt");
+            before = cap;
+            seconds += frame;
+        }
+        near(seconds, duckSeconds - 64 * frame + (crawlRoom - .8f) / duckRise, .1f);
     });
     test("ground floor-flag bursts cannot acquire the vent camera or its height cap", [] {
         TestWorld open;
@@ -4103,6 +4142,14 @@ int main() {
                       "a ray stood in for the body, or did not, wrongly");
             command.bodyRays |= 1u << command.count;
             check(!native_rays::valid(command), "a body bit past the rays was accepted");
+            // In the game's crawl on a floor the roof is any roof, one his body would pass too.
+            auto crawl = controllerAimRays(aiming, 10);
+            appendTrackingRays(crawl, head, hands, roof, 0, true);
+            check(native_rays::valid(crawl), "a crawl's rays broke the ray protocol");
+            for (unsigned i = 0; i < crawl.count; ++i)
+                check(((crawl.bodyRays >> i) & 1) ==
+                          (crawl.rays[i].tag >= 2 && crawl.rays[i].tag != roof.tag ? 1u : 0u),
+                      "a crawl's roof passed what the body passes");
         }
         Input input;
         for (auto& hand : input.hands) hand.tracked = true;
@@ -6329,6 +6376,19 @@ int main() {
         check(either(a, b)->handle == 2 && either(b, c)->handle == 3 && either(std::nullopt, a)->handle == 1 &&
                   !either(std::nullopt, std::nullopt),
               "the hands' picks were not weighed");
+        // Hands down, what the player looks at, as the pick of the hand with the interact: the left, or the only one
+        // tracked. A hand that points at something goes first, and at nothing nothing is picked.
+        const Aim down{true, {0, 1, 0}, {0, -1, 0}}, lost{false, {0, 1, 0}, {0, -1, 0}};
+        auto both = picks(down, down, ahead, offers, 3);
+        check(both[0] && both[0]->handle == 0x100001 && !both[1], "the vent looked at was not picked");
+        both = picks(lost, down, ahead, offers, 3);
+        check(!both[0] && both[1] && both[1]->handle == 0x100001, "a lost hand was given what he looks at");
+        both = picks(down, turned(36.9f), ahead, offers, 3);
+        check(!both[0] && both[1] && both[1]->handle == 0x200002, "the look went before the hand");
+        both = picks(down, down, turned(-60), offers, 3);
+        check(!both[0] && !both[1], "a look past everything picked something");
+        both = picks(down, down, ahead, refused, 2);
+        check(!both[0] && !both[1], "the look picked what the game refuses");
     });
     test("the interact on a pointed offer asks for its use and presses the game's for the player", [] {
         using namespace offer_pointing;
@@ -7447,6 +7507,43 @@ int main() {
             // Seated, a hand hanging at the side or in front of the hip still shoots its web.
             check(!step(sitting,side,1)&&!step(sitting,hip,1)&&sitting.hands()==0u,"seated, the side made a pocket");
         }
+        // The phone out in the right hand: that hand squeezed at its pocket puts it back (drawing), and it stays
+        // there let go of; the left hand's squeeze at the other pocket, or the right one's in front, does nothing.
+        // Neither is a draw the report counts, unless the hand brings the phone out again, still squeezed.
+        {
+            const auto with=[&](PocketDraw& p,const Pose& left,float leftSqueeze,const Pose& right,float squeeze,
+                                int phoneIn){
+                const Pose grips[2]{left,right};
+                const float squeezes[2]{leftSqueeze,squeeze};
+                return p.update(1.f/90,true,head,grips,tracked,squeezes,phoneIn);
+            };
+            const Pose leftPocket{{-.2f,.9f,.2f},{}}, leftFront{{-.1f,1.25f,-.3f},{}};
+            PocketDraw back;
+            with(back,leftFront,0,front,0,1);
+            check(!with(back,leftPocket,1,front,0,1)&&back.drawing()==-1&&back.hands()==0u,
+                  "the empty hand's squeeze at its pocket reached for the phone in the other");
+            check(!with(back,leftFront,1,front,0,1),"the empty hand drew the phone the other one has");
+            with(back,leftFront,0,front,1,1);
+            check(back.drawing()==-1,"a squeeze in front put the phone back");
+            with(back,leftFront,0,pocket,1,1);
+            check(back.drawing()==-1,"a grip held from before put the phone back as the hand went by its pocket");
+            with(back,leftFront,0,pocket,0,1);
+            check(!with(back,leftFront,0,pocket,1,1)&&back.drawing()==1&&back.hands()==2u,
+                  "the phone's hand squeezed at its pocket did not put it back");
+            with(back,leftFront,0,pocket,0,-1);
+            check(back.drawing()==-1&&back.draws()==0,"let go of at the pocket, the phone was still in the hand");
+            const auto& s=back.stats();
+            check(s.presses==0&&s.begun==0&&s.letGo==0&&s.lastMiss==PocketDraw::misses,
+                  "putting the phone back was counted as a draw let go of");
+            with(back,leftFront,0,pocket,1,1);
+            check(with(back,leftFront,0,front,1,-1)&&back.draws()==1&&back.drewWith()==1,
+                  "brought up again still squeezed, the phone did not come out again");
+            check(s.presses==1&&s.begun==1&&s.draws==1,"the draw after all was not counted");
+            with(back,leftFront,0,front,0,1);
+            with(back,leftFront,0,pocket,1,1);
+            for(int i=0;i<200;++i)with(back,leftFront,0,pocket,1,-1);
+            check(back.drawing()==-1&&s.tooSlow==0,"held at the pocket it was a draw too slow");
+        }
         // A game hitch on the way (a moment out of play) does not end a draw.
         step(d,pocket,1);
         step(d,pocket,1,1.f/90,false);
@@ -7531,22 +7628,482 @@ int main() {
         f.buttons=buttonB;
         check(p.take(f,0).action==PhoneAction::close&&!p.open()&&!p.live(),"B on the home screen did not put it away");
         check(!(f.buttons&buttonB),"the B that put the phone away reached the game");
-        // A on CAMERA (up from MUSIC) puts it away too, for the game's camera, and that A reaches nothing either.
+        // Put back in its pocket from MUSIC it is away, that grip the phone's until let go of, and the next draw
+        // opens it on the home screen.
+        check(p.update(frame,true,head,grips,tracked,1,grips[1].position)&&p.live(),"the phone did not open again");
+        f=XrFrame{};p.take(f,0);
+        f=XrFrame{};f.buttons=buttonA;f.jump=true;p.take(f,0);
+        check(p.ui().screen()==PhoneScreen::music,"A did not open MUSIC");
+        f=XrFrame{};f.hands[1].squeeze=1;p.take(f,0);
+        p.putAway();
+        p.update(frame,true,head,grips,tracked);
+        check(!p.open()&&!p.live()&&p.hand()==1,"put back, the phone stayed out");
+        f=XrFrame{};f.hands[1].squeeze=1;p.take(f,0);
+        check(f.hands[1].squeeze==0,"the grip that put the phone back reached the game");
+        f=XrFrame{};p.take(f,0);
+        check(p.update(frame,true,head,grips,tracked,1,grips[1].position)&&p.ui().screen()==PhoneScreen::home,
+              "drawn again it did not open on the home screen");
+        p.putAway();
+        p.update(frame,true,head,grips,tracked);
+        // A on CAMERA (down and right from MUSIC) puts it away too, for the game's camera, and that A reaches
+        // nothing either.
         check(p.update(frame,true,head,grips,tracked,0,grips[0].position)&&p.live(),"the phone did not open again");
         f=XrFrame{};p.take(f,0);
-        f=XrFrame{};f.hands[1].stickY=1;p.take(f,0);
+        f=XrFrame{};f.hands[1].stickY=-1;p.take(f,0);
+        f=XrFrame{};p.take(f,0);
+        f=XrFrame{};f.hands[1].stickX=1;p.take(f,0);
         f=XrFrame{};p.take(f,0);
         f=XrFrame{};f.buttons=buttonA;f.jump=true;
         check(p.take(f,0).action==PhoneAction::camera&&!p.open()&&!p.live(),"A on CAMERA did not put the phone away");
         check(!(f.buttons&buttonA)&&!f.jump,"the A that took the game's camera out reached the game as a jump");
-        // So does A on MENU (down from MUSIC), for the game's menu.
+        // So does A on MENU (right of MUSIC), for the game's menu.
         check(p.update(frame,true,head,grips,tracked,0,grips[0].position)&&p.live(),"the phone did not open a third time");
         f=XrFrame{};p.take(f,0);
-        f=XrFrame{};f.hands[1].stickY=-1;p.take(f,0);
+        f=XrFrame{};f.hands[1].stickX=1;p.take(f,0);
         f=XrFrame{};p.take(f,0);
         f=XrFrame{};f.buttons=buttonA;f.jump=true;
         check(p.take(f,0).action==PhoneAction::menu&&!p.open()&&!p.live(),"A on MENU did not put the phone away");
         check(!(f.buttons&buttonA)&&!f.jump,"the A that opened the game's menu reached the game as a jump");
+    });
+    test("phone: from the pocket on it is in the hand, out in front it lights, put away it darkens and goes", [] {
+        const float frame=1.f/90;
+        PhonePresence p;
+        const auto run=[&](float seconds,int hand,bool live,bool ingame=true){
+            for(float t=0;t<seconds;t+=frame)p.update(frame,hand,live,ingame);
+        };
+        run(1,-1,false);
+        check(p.hand()==-1&&p.share()==0&&p.lit()==0&&p.hold()==0,"a phone in no hand was there");
+        // A draw from the right pocket: there and held before it is out, and dark.
+        run(.2f,1,false);
+        check(p.hand()==1&&p.ingame()&&p.share()==1&&p.hold()==1&&p.lit()==0,
+              "on its way out it was not held, or lit already");
+        run(.3f,1,true);
+        check(p.lit()==1,"out in front it did not light");
+        // Put away: dark before it goes, the fingers round it until it does.
+        p.update(frame,-1,false,true);
+        check(p.lit()<1&&p.lit()>0&&p.share()==1&&p.hold()==1&&p.hand()==1,"put away it went before it was dark");
+        run(.12f,-1,false);
+        check(p.lit()==0&&p.share()<1&&p.share()>0,"dark, it did not go");
+        run(.4f,-1,false);
+        check(p.hand()==-1&&p.share()==0&&p.hold()==0,"put away it stayed in the hand");
+        // Let go of on the way out it goes again, never lit.
+        run(.05f,0,false);
+        const float some=p.share();
+        check(p.hand()==0&&some>0&&some<1,"the left hand's draw did not begin to show it");
+        run(.4f,-1,false);
+        check(p.hand()==-1,"a draw let go of left the phone in the hand");
+        // Drawn with the other hand while it is still going: it goes first, and then comes in that one.
+        run(.5f,1,true);
+        run(.1f,-1,false);
+        p.update(frame,0,false,true);
+        check(p.hand()==1,"it jumped from hand to hand");
+        run(.6f,0,true);
+        check(p.hand()==0&&p.share()==1&&p.lit()>0,"it did not come in the other hand");
+        // Lost by the game's world in the middle, it is over the eyes until it is put away; without it from the
+        // start, too.
+        run(frame,0,true,false);
+        run(.2f,0,true,true);
+        check(p.hand()==0&&!p.ingame(),"it went back into the game's world while it was out");
+        run(.6f,-1,false);
+        run(frame,1,false,false);
+        run(.2f,1,true,true);
+        check(!p.ingame(),"it changed to the game's world on its way out");
+        run(.6f,-1,false);
+        run(.2f,1,false,true);
+        check(p.ingame(),"the next time it was not the game's again");
+        p.update(NAN,1,false,true);
+        p.update(-1,1,false,true);
+        check(p.share()==1,"a broken clock moved it");
+    });
+    test("phone: the other hand's finger touches where it comes down on the glass, and once until it is off", [] {
+        using namespace phone_model;
+        const auto at=[](float x,float y,float above){return Vec3{x,y,halfDepth+above};};
+        PhoneTouch t;
+        check(!t.update(true,at(0,0,.2f)).over,"a finger 20 cm off was over a button");
+        auto e=t.update(true,at(0,0,.02f));
+        check(e.over&&!e.down&&!e.held,"near the glass it was not over it, or touched already");
+        near(e.x,phone_layout::across/2,.01f);near(e.y,phone_layout::down/2,.01f);
+        // A quick poke: from 2 cm over it to 2 cm behind it between two looks, touching where it went through.
+        e=t.update(true,at(.02f,-.04f,-.02f));
+        check(e.down&&e.held,"a finger through the glass did not touch it");
+        near(e.x,phone_layout::across/2+20*15/40.f,.05f);near(e.y,phone_layout::down/2+40*15/40.f,.05f);
+        for(const float above:{-.03f,-.01f,.004f,.010f}){
+            e=t.update(true,at(.02f,-.04f,above));
+            check(!e.down&&e.held,"one touch counted twice, or was let go of on the glass");
+        }
+        e=t.update(true,at(.02f,-.04f,.015f));
+        check(!e.held&&!e.down,"lifted, it still touched");
+        check(t.update(true,at(.02f,-.04f,.001f)).down,"lifted and down again, it did not touch");
+        // Past an edge, from behind, or through the phone from its back: nothing.
+        t.reset();
+        check(!t.update(true,at(0,0,-.03f)).down,"a finger first seen behind the glass touched it");
+        check(!t.update(true,at(0,0,.02f)).down&&t.update(true,at(0,0,.0f)).down,
+              "come round to the front, it does not touch");
+        t.reset();
+        t.update(true,at(screenHalfWidth+.02f,0,.02f));
+        check(!t.update(true,at(screenHalfWidth+.02f,0,-.01f)).down,"a finger beside the phone touched it");
+        check(!t.update(true,at(0,0,-.01f)).down,"one that came in under the glass from the side touched it");
+        // Off over an edge, or not known any more, it is off; and it does not come down out of nowhere.
+        t.reset();
+        t.update(true,at(0,0,.02f));
+        t.update(true,at(0,0,0));
+        check(!t.update(true,at(screenHalfWidth+.02f,0,0)).held,"off over the edge, it was still on it");
+        t.reset();
+        t.update(true,at(0,0,.02f));
+        t.update(true,at(0,0,0));
+        check(!t.update(false,{}).held&&!t.update(true,at(0,0,0)).down,"a finger lost on the glass touched it anew");
+        check(!t.update(true,{NAN,0,0}).over,"a finger nowhere was over the glass");
+        // A hand on its way past goes along the glass and presses nothing, however fast (the one of December 31:
+        // from 3 cm over the app's name to CAMERA, a slope of one in four).
+        for(const int looks:{3,6,12,40}){
+            t.reset();
+            for(int i=0;i<=looks;++i){
+                const float s=i/float(looks);
+                check(!t.update(true,at(-.020f+.037f*s,.064f-.100f*s,.030f-.032f*s)).down,"a hand let down pressed");
+            }
+            check(t.update(true,at(.017f,-.036f,-.002f)).held,"it is on the glass all the same");
+            // Further into it from there is no press either: that was over with the way along it.
+            for(int i=1;i<=10;++i)check(!t.update(true,at(.017f,-.036f,-.002f-.002f*i)).down,"the hand let down pressed late");
+        }
+        // One that comes at a slant of half as much, as a hand from below does, presses.
+        t.reset();
+        bool pressed=false;
+        for(int i=0;i<=20;++i)pressed|=t.update(true,at(0,-.03f+.03f*i/20,.03f-.03f*i/20)).down;
+        check(pressed,"a finger from below did not press");
+        // One that went from button to button just over the glass, then straight down: once it is some
+        // millimetres in, where it came down.
+        t.reset();
+        for(int i=0;i<=20;++i)check(!t.update(true,at(-.02f+.04f*i/20,0,.0065f)).down,"over the glass it pressed");
+        int presses=0;
+        for(int i=1;i<=12;++i){
+            e=t.update(true,at(.02f,0,.0065f-.001f*i));
+            presses+=e.down;
+            if(e.down){near(e.x,phone_layout::across/2+20,.05f);near(e.y,phone_layout::down/2,.05f);}
+        }
+        check(presses==1,"a gentle press after going from button to button was not one");
+        // Lifted off with the hand going back, it stays where it was on the glass.
+        t.reset();
+        t.update(true,at(0,0,.02f));
+        t.update(true,at(0,0,0));
+        t.update(true,at(.010f,0,0));
+        for(const float above:{.006f,.009f,.0115f}){
+            e=t.update(true,at(.010f-above*2,-above,above));
+            check(e.held&&!e.down,"lifted a little, it was off");
+            near(e.x,phone_layout::across/2+10,.01f);near(e.y,phone_layout::down/2,.01f);
+        }
+        check(!t.update(true,at(-.02f,-.01f,.013f)).held,"lifted, it still held");
+        // The hand is to point from a hand's breadth on, and until it is a little further off.
+        check(PhoneTouch::reaching(at(0,0,.07f),false)&&!PhoneTouch::reaching(at(0,0,.11f),false)&&
+              PhoneTouch::reaching(at(0,0,.11f),true)&&!PhoneTouch::reaching(at(0,0,.2f),true)&&
+              !PhoneTouch::reaching(at(.3f,0,0),true)&&!PhoneTouch::reaching(at(0,0,-.1f),true),"when the hand points");
+    });
+    test("phone: a finger presses the button it is on, slides the volume, moves the list, goes home by the name", [] {
+        using Area=PhoneArea;
+        const auto middle=[](Area a){return std::pair{a.x+a.w/2,a.y+a.h/2};};
+        const auto over=[](std::pair<float,float> p){PhoneTouch::Event e;e.over=true;e.x=p.first;e.y=p.second;return e;};
+        const auto down=[](std::pair<float,float> p){
+            PhoneTouch::Event e;e.down=e.held=true;e.x=p.first;e.y=p.second;return e;
+        };
+        const auto on=[](std::pair<float,float> p){
+            PhoneTouch::Event e;e.over=e.held=true;e.x=p.first;e.y=p.second;return e;
+        };
+        PhoneUi ui;
+        // Near an app it is picked; down on it, it opens. Between two, nothing.
+        auto t=ui.touch(over(middle(phone_layout::app(3))),9);
+        check(ui.app()==3&&!t.pressed&&t.action==PhoneAction::none,"near CAMERA it was not picked, or was pressed");
+        t=ui.touch(down({phone_layout::app(0).x-4,60.f}),9);
+        check(!t.pressed&&ui.app()==3,"the screen's edge pressed something");
+        t=ui.touch(down(middle(phone_layout::app(3))),9);
+        check(t.pressed&&t.action==PhoneAction::camera,"CAMERA was not pressed");
+        ui.reset();
+        check(ui.touch(down(middle(phone_layout::app(1))),9).action==PhoneAction::menu,"MENU was not pressed");
+        ui.reset();
+        t=ui.touch(down(middle(phone_layout::app(0))),9);
+        check(t.pressed&&ui.screen()==PhoneScreen::music,"MUSIC did not open");
+        // The finger still on the glass presses and picks nothing of what came up under it.
+        t=ui.touch(on(middle(phone_layout::music(PhoneButton::next))),9);
+        check(!t.pressed&&t.action==PhoneAction::none&&ui.button()==PhoneButton::play,"it pressed on as the screen changed");
+        ui.touch({},9);
+        for(const auto [button,action]:{std::pair{PhoneButton::previous,PhoneAction::previous},
+                                        std::pair{PhoneButton::play,PhoneAction::play},
+                                        std::pair{PhoneButton::next,PhoneAction::next},
+                                        std::pair{PhoneButton::autoplay,PhoneAction::autoplay}}){
+            t=ui.touch(down(middle(phone_layout::music(button))),9);
+            check(t.pressed&&t.action==action&&ui.button()==button,"a button of MUSIC was not the one pressed");
+            check(ui.touch(on(middle(phone_layout::music(button))),9).action==PhoneAction::none,"held, it pressed again");
+            ui.touch({},9);
+        }
+        // The volume follows the finger from where it came down on the bar, past its ends too, by fives.
+        const auto bar=phone_layout::volume();
+        t=ui.touch(on({bar.x+bar.w/2,bar.y+1}),9);
+        check(t.volume==-1,"a finger that came down elsewhere moved the volume");
+        ui.touch({},9);
+        t=ui.touch(down({bar.x+bar.w/2,bar.y+3}),9);
+        check(t.pressed&&t.volume==50,"the middle of the bar is not half the volume");
+        check(ui.touch(on({bar.x+bar.w*.81f,bar.y-6}),9).volume==80,"the volume did not follow the finger");
+        check(ui.touch(on({bar.x+bar.w+9,bar.y}),9).volume==100&&ui.touch(on({bar.x-9,bar.y}),9).volume==0,
+              "past its ends the volume is not all or none");
+        check(ui.touch(on({bar.x+bar.w/2,bar.y+20}),9).volume==-1,"a finger off the bar and away moved the volume");
+        check(ui.touch({},9).volume==-1,"let go of, the volume moved on");
+        // One that goes along the glass, and does not come down on it, neither sets it nor presses.
+        check(ui.touch(on({bar.x+bar.w/4,bar.y}),9).volume==-1,"a hand on its way past set the volume");
+        ui.touch({},9);
+        // Home by the app's name; what plays opens MUSIC.
+        t=ui.touch(down(middle(phone_layout::back())),9);
+        check(t.pressed&&ui.screen()==PhoneScreen::home,"the app's name did not go home");
+        ui.touch({},9);
+        t=ui.touch(down(middle(phone_layout::song())),9);
+        check(t.pressed&&ui.screen()==PhoneScreen::music,"what plays did not open MUSIC");
+        // GEAR's list goes with the finger, no further than its ends.
+        ui.reset();
+        ui.touch(down(middle(phone_layout::app(2))),9);
+        check(ui.screen()==PhoneScreen::gear,"GEAR did not open");
+        ui.touch({},9);
+        const float row=phone_layout::gear(1).y-phone_layout::gear(0).y;
+        ui.touch(down({37.f,120.f}),9);
+        ui.touch(on({37.f,120.f-2*row}),9);
+        check(ui.gearTop()==2,"the list did not go up with the finger");
+        ui.touch(on({37.f,120.f-6*row}),9);
+        check(ui.gearTop()==3,"the list went past its end");
+        ui.touch(on({37.f,120.f+row}),9);
+        check(ui.gearTop()==0,"the list did not come back down");
+        // Flicked, too: a finger drawn along it as it comes.
+        ui.touch({},9);
+        ui.touch(on({37.f,120.f}),9);
+        ui.touch(on({37.f,120.f-row}),9);
+        check(ui.gearTop()==1,"a flick did not move the list");
+        // All of it on the glass, and no button on another.
+        std::vector<std::vector<Area>> screens(3);
+        for(int i=0;i<phoneApps;++i)screens[0].push_back(phone_layout::app(i));
+        screens[0].push_back(phone_layout::song());
+        for(const auto b:{PhoneButton::previous,PhoneButton::play,PhoneButton::next,PhoneButton::autoplay})
+            screens[1].push_back(phone_layout::music(b));
+        screens[1].push_back(phone_layout::volume());
+        screens[1].push_back(phone_layout::back());
+        for(int i=0;i<PhoneUi::gearShown;++i)screens[2].push_back(phone_layout::gear(i));
+        screens[2].push_back(phone_layout::back());
+        for(const auto& s:screens)
+            for(size_t i=0;i<s.size();++i){
+                check(s[i].x>0&&s[i].y>0&&s[i].x+s[i].w<phone_layout::across&&s[i].y+s[i].h<phone_layout::down,
+                      "a button is off the glass");
+                for(size_t j=0;j<i;++j)
+                    check(s[i].x>=s[j].x+s[j].w||s[j].x>=s[i].x+s[i].w||s[i].y>=s[j].y+s[j].h||s[j].y>=s[i].y+s[i].h,
+                          "two buttons lie on each other");
+            }
+    });
+    test("phone: a tap on MENU puts it away for the game's menu, and a phone not out feels no finger", [] {
+        Phone p;
+        const Pose head{{0,1.7f,0},{}};
+        const Pose grips[2]{Pose{{-.2f,1.1f,-.3f},{}},Pose{{.2f,1.1f,-.3f},{}}};
+        const bool tracked[2]{true,true};
+        const auto tip=[](PhoneArea a,float above){
+            return Vec3{(a.x+a.w/2)/1000-phone_model::screenHalfWidth,phone_model::screenHalfHeight-(a.y+a.h/2)/1000,
+                        phone_model::halfDepth+above};
+        };
+        const auto tap=[&](PhoneArea a){
+            p.touch(true,tip(a,.03f),0);
+            const auto t=p.touch(true,tip(a,-.005f),0);
+            p.touch(true,tip(a,.03f),0);
+            return t;
+        };
+        check(!tap(phone_layout::app(1)).pressed,"a phone in its pocket was tapped");
+        p.update(1.f/90,true,head,grips,tracked,1,grips[1].position);
+        check(tap(phone_layout::app(0)).pressed&&p.ui().screen()==PhoneScreen::music&&p.live(),"a tap did not open MUSIC");
+        check(tap(phone_layout::back()).pressed&&p.ui().screen()==PhoneScreen::home,"a tap did not go home");
+        p.update(1.f/90,false,head,grips,tracked);
+        check(!tap(phone_layout::app(0)).pressed&&p.ui().screen()==PhoneScreen::home,"out of play a tap was felt");
+        p.update(1.f/90,true,head,grips,tracked);
+        check(tap(phone_layout::app(1)).action==PhoneAction::menu&&!p.open()&&!p.live(),"MENU did not put it away");
+        // A finger on the glass as the phone comes out does not press.
+        p.touch(true,tip(phone_layout::app(1),-.002f),0);
+        p.update(1.f/90,true,head,grips,tracked,1,grips[1].position);
+        check(!p.touch(true,tip(phone_layout::app(1),-.002f),0).pressed&&p.open(),"a finger already there pressed MENU");
+    });
+    test("phone: its body is whole, and lies in either hand the same way", [] {
+        using namespace phone_model;
+        const auto& m=mesh();
+        check(m.points.size()>500&&m.corners.size()%3==0&&m.corners.size()<60000,"no body, or a huge one");
+        float front=-1,back=1,widest=0,tallest=0;
+        for(const auto& p:m.points){
+            check(finite(p.at)&&std::abs(length(p.normal)-1)<.01f,"a point or its normal is broken");
+            check(p.material.gloss>=0&&p.material.gloss<=1,"a gloss is no share");
+            for(const Vec3 c:{p.material.diffuse,p.material.mirror})
+                for(const float v:{c.x,c.y,c.z})check(v>=0&&v<=1,"a colour is out of range");
+            front=std::max(front,p.at.z);
+            back=std::min(back,p.at.z);
+            widest=std::max(widest,std::abs(p.at.x));
+            tallest=std::max(tallest,std::abs(p.at.y));
+        }
+        check(std::abs(front-halfDepth)<.0002f,"its glass is not where its screen lies");
+        check(back>-halfDepth-.004f&&widest<halfWidth+.002f&&tallest<halfHeight+.002f,"it is bigger than it says");
+        check(screenHalfWidth<halfWidth&&screenHalfHeight<halfHeight,"its screen is wider than the phone");
+        // Every triangle faces the way its corners' normals do, and none is missing: nothing of it is open.
+        double volume{};
+        size_t wrong{};
+        for(size_t i=0;i<m.corners.size();i+=3){
+            const auto &a=m.points[m.corners[i]],&b=m.points[m.corners[i+1]],&c=m.points[m.corners[i+2]];
+            const Vec3 n=cross(b.at-a.at,c.at-a.at);
+            wrong+=dot(n,a.normal+b.normal+c.normal)<0;
+            volume+=dot(a.at,cross(b.at,c.at))/6;
+        }
+        check(wrong*200<m.corners.size()/3,"triangles that face inwards");
+        const double box=8.0*halfWidth*halfHeight*halfDepth;
+        check(volume>box*.8&&volume<box*1.4,"its body is not closed");
+        // In a hand: square axes, the face to the palm's side, near the fingers; the left hand's is the right's in a
+        // mirror.
+        const auto right=phone_grip::lie({{0,0,-1},{-1,0,0},{0,1,0}}),left=phone_grip::lie({{0,0,-1},{1,0,0},{0,1,0}});
+        for(const auto& l:{right,left}){
+            check(std::abs(length(l.right)-1)<1e-4f&&std::abs(length(l.up)-1)<1e-4f&&std::abs(length(l.out)-1)<1e-4f&&
+                  std::abs(dot(l.right,l.up))<1e-4f&&std::abs(dot(l.up,l.out))<1e-4f,"its axes are not square");
+            check(dot(cross(l.right,l.up),l.out)>.999f,"it is its own mirror image: its screen reads backwards");
+            check(length(l.centre)>.05f&&length(l.centre)<.2f,"it is not in the hand");
+        }
+        check(right.out.x<-.5f&&left.out.x>.5f,"its screen faces the palm");
+        check(length(Vec3{-right.out.x,right.out.y,right.out.z}-left.out)<1e-4f&&
+              length(Vec3{-right.up.x,right.up.y,right.up.z}-left.up)<1e-4f&&
+              length(Vec3{-right.centre.x,right.centre.y,right.centre.z}-left.centre)<1e-4f,
+              "the left hand holds it another way than the right");
+        // Drawn over the eyes: inside its own box, its screen just over its glass.
+        PhoneView v;
+        v.age=1;
+        v.frame={{0,0,-.4f},{1,0,0},{0,1,0},{0,0,1}};
+        std::vector<Vertex> body;
+        appendPhone(body,v,{0,0,0});
+        check(body.empty(),"a closed phone was drawn");
+        v.open=true;
+        appendPhone(body,v,{0,0,0});
+        check(body.size()==m.corners.size(),"not all of it was drawn");
+        for(const auto& p:body){
+            const Vec3 d=p.position-v.frame.centre;
+            check(std::abs(d.x)<halfWidth+.002f&&std::abs(d.y)<halfHeight+.002f&&std::abs(d.z)<halfDepth+.004f,
+                  "the body left its box");
+            check(finite(p.color)&&p.color.x>=0&&p.color.y>=0&&p.color.z>=0,"a colour is broken");
+        }
+        const auto corners=phoneScreenCorners(v);
+        near(corners[2].x-corners[0].x,2*screenHalfWidth,1e-5f);
+        near(corners[2].y-corners[0].y,2*screenHalfHeight,1e-5f);
+        check(corners[0].z-v.frame.centre.z>front,"the screen lies under the glass");
+        v.age=0;
+        std::vector<Vertex> small;
+        appendPhone(small,v,{0,0,0});
+        check(length(small[0].position-v.frame.centre)<length(body[0].position-v.frame.centre)*.5f,
+              "it did not grow out of its middle");
+        v.frame.centre.x=NAN;
+        small.clear();
+        appendPhone(small,v,{0,0,0});
+        check(small.empty(),"a phone nowhere was drawn");
+    });
+    test("song names: from the tags in the file, or from the file's name", [] {
+        const auto named=[](const char* file,const char* artist,const char* title){
+            const auto s=songOfFile(file);
+            check(s.artist==artist&&s.title==title,("wrong name for "+std::string(file)+": "+s.artist+" / "+s.title).c_str());
+        };
+        named("C:\\Music\\my_song.mp3","","my song");
+        named("The Killers - Mr. Brightside.mp3","The Killers","Mr. Brightside");
+        named("Beyonc\xC3\xA9 - Halo.mp3","Beyonc\xC3\xA9","Halo");
+        named("03 - Halo.mp3","","Halo");
+        named("03. Beyonce - Halo.mp3","Beyonce","Halo");
+        named("03 Halo.wma","","Halo");
+        named("Queen - 04 - Killer Queen.mp3","Queen","Killer Queen");
+        named("Daft Punk - One More Time - Live.m4a","Daft Punk","One More Time - Live");
+        named("99 Luftballons.mp3","","99 Luftballons");
+        named("7 rings.mp3","","7 rings");
+        named("1-800-273-8255.mp3","","1-800-273-8255");
+        named("1979.mp3","","1979");
+        named("12.mp3","","12");
+        named(".mp3","",".mp3");
+        // The tags. A file as its bytes.
+        using Bytes=std::string;
+        const auto tags=[](const Bytes& bytes,std::function<std::string(const std::string&)> local={}){
+            SongFile f;
+            f.size=bytes.size();
+            f.local=std::move(local);
+            f.read=[&bytes](uint64_t at,void* to,size_t n){
+                if(at+n>bytes.size())return false;
+                std::memcpy(to,bytes.data()+at,n);
+                return true;
+            };
+            return songOfTags(f);
+        };
+        const auto is=[](const SongName& s,const char* artist,const char* title){
+            return s.artist==artist&&s.title==title;
+        };
+        const auto number=[](size_t n,int bytes,int bits=8){
+            Bytes out;
+            for(int i=bytes-1;i>=0;--i)out+=static_cast<char>(n>>(i*bits)&((1u<<bits)-1));
+            return out;
+        };
+        const auto frame=[&](int version,const char* name,const Bytes& text){
+            return version==2?name+number(text.size(),3)+text
+                             :name+number(text.size(),4,version==4?7:8)+Bytes(2,'\0')+text;
+        };
+        const auto tag=[&](int version,const Bytes& frames,char flags=0){
+            return "ID3"+Bytes(1,static_cast<char>(version))+Bytes(1,'\0')+Bytes(1,flags)+number(frames.size()+20,4,7)+
+                   frames+Bytes(20,'\0')+"sound sound sound";
+        };
+        const Bytes latin(1,'\0'),wide("\x01\xff\xfe",3),plain("\x03",1);
+        check(is(tags(tag(3,frame(3,"TPE1",latin+"Queen")+frame(3,"APIC",Bytes(300,'x'))+
+                            frame(3,"TIT2",wide+Bytes("I\0t\0\x27\0s\0",8)))),"Queen","It's"),
+              "ID3 2.3, a picture between the names, one of them in UTF-16");
+        check(is(tags(tag(4,frame(4,"TIT2",plain+"\xD7\xA9\xD7\x99\xD7\xA8")+frame(4,"TPE1",plain+"A"+Bytes(1,'\0')+"B"))),
+                 "A","\xD7\xA9\xD7\x99\xD7\xA8"),"ID3 2.4 in UTF-8, the first of two artists");
+        check(is(tags(tag(4,frame(4,"APIC",Bytes(40000,'x'))+frame(4,"TIT2",plain+"Behind"))),"","Behind"),
+              "a big frame's size in ID3 2.4");
+        check(is(tags(tag(2,frame(2,"TT2",latin+"Old")+frame(2,"TP1",latin+"Beyonc\xE9"))),"Beyonc\xC3\xA9","Old"),
+              "ID3 2.2, Latin-1 where nothing says otherwise");
+        check(is(tags(tag(3,frame(3,"TIT2",latin+"\xF9\xE9\xF8")),[](const std::string& s){
+                  return s=="\xF9\xE9\xF8"?std::string("\xD7\xA9\xD7\x99\xD7\xA8"):std::string{};}),
+                 "","\xD7\xA9\xD7\x99\xD7\xA8"),"a name in the PC's own alphabet");
+        // Zeros behind each 0xff, as an old writer put them in: 0xff 0xfe itself, too.
+        check(is(tags(tag(3,"TIT2"+number(5,4)+Bytes(2,'\0')+Bytes("\x01\xff\0\xfeH\0",6),'\x80')),"","H"),
+              "a tag with zeros put in between");
+        Bytes last=Bytes(500,'s')+"TAG"+"Song"+Bytes(26,'\0')+"Singer"+Bytes(24,' ')+Bytes(65,'\0');
+        check(last.size()==628&&is(tags(last),"Singer","Song"),"the oldest tag, at the end of the file");
+        const auto box=[&](const char* name,const Bytes& in){return number(in.size()+8,4)+name+in;};
+        const auto text=[&](const char* s){return box("data",number(1,4)+number(0,4)+s);};
+        const Bytes list=box("ilst",box("\xA9too",text("maker"))+box("\xA9nam",text("Halo"))+box("\xA9""ART",text("Someone")));
+        for(const bool full:{true,false})
+            check(is(tags(box("ftyp","M4A ")+box("mdat",Bytes(100,'m'))+
+                          box("moov",box("trak",Bytes(30,'t'))+
+                                         box("udta",box("meta",(full?number(0,4):Bytes{})+box("hdlr",Bytes(20,'h'))+list)))),
+                     "Someone","Halo"),"an m4a, its names behind the sound");
+        // Broken ones say nothing, and end.
+        const Bytes whole=tag(3,frame(3,"TIT2",latin+"Halo")),boxes=box("ftyp","M4A ")+box("moov",box("udta",box("meta",list)));
+        for(size_t n=0;n<whole.size();++n)tags(whole.substr(0,n));
+        for(size_t n=0;n<boxes.size();++n)tags(boxes.substr(0,n));
+        uint32_t seed=7;
+        for(int i=0;i<4000;++i){
+            Bytes b=i%2?whole:boxes;
+            for(int k=0;k<3;++k){
+                seed=seed*1664525u+1013904223u;
+                b[(seed>>8)%b.size()]=static_cast<char>(seed>>24);
+            }
+            tags(b);
+        }
+        check(is(tags("ID3"),"","")&&is(tags({}),"","")&&is(tags(Bytes(200,'\0')),"",""),"a name out of nothing");
+        // Into the view: cut behind a whole letter.
+        char field[8];
+        fill(field,"abc\xE6\x97\xA5\xE6\x9C\xAC");
+        check(std::string(field)=="abc\xE6\x97\xA5","a name cut within a letter");
+        fill(field,"seven 7");
+        check(std::string(field)=="seven 7","a name that just fits was cut");
+        check(utf8(letters("a\xC3\xA9\xE6\x97\xA5\xF0\x9F\x95\xB7"))=="a\xC3\xA9\xE6\x97\xA5\xF0\x9F\x95\xB7"&&
+              letters("\xC3""a\xFF")==U"\uFFFDa\uFFFD","letters and back");
+    });
+    test("song names: Hebrew and Arabic in the order they are read", [] {
+        const auto seen=[](const std::u32string& line){return asSeen(utf8(line)).letters;};
+        check(seen(U"Halo 24.5 (live)")==U"Halo 24.5 (live)"&&!asSeen("Halo").fromRight,"a plain line was turned round");
+        check(seen(U"\u05E9\u05D9\u05E8")==U"\u05E8\u05D9\u05E9"&&asSeen("\xD7\xA9").fromRight,"Hebrew was not turned round");
+        check(seen(U"\u05E9\u05DC\u05D5\u05DD 24.5 \u05E9")==U"\u05E9 24.5 \u05DD\u05D5\u05DC\u05E9",
+              "a number in Hebrew was turned round, or its words not");
+        check(seen(U"\u05E9\u05D9\u05E8 (live) 2")==U"2 (live) \u05E8\u05D9\u05E9","foreign words and brackets in Hebrew");
+        check(seen(U"Halo (\u05E9\u05D9\u05E8 \u05D0) 2")==U"Halo (\u05D0 \u05E8\u05D9\u05E9) 2","Hebrew in a line from the left");
+        check(seen(U"\u05E9 a (b) \u05D0")==U"\u05D0 a (b) \u05E9","a foreign name with brackets in Hebrew");
+        check(seen(U"(\u05E9")==U"\u05E9)"&&seen(U"a (\u05E9")==U"a (\u05E9","a bracket that is never closed");
+        check(seen(U"\u05E9\u05B8\u05DC")==U"\u05DC\u05E9","a point under a letter stayed on the wrong side of it");
+        // "Salam": seen, lam and alef as one, joined to it; meem alone. And "bayt": three letters joined.
+        check(seen(U"\u0633\u0644\u0627\u0645")==U"\uFEE1\uFEFC\uFEB3","Arabic's letters were not joined");
+        check(seen(U"\u0628\u064A\u062A")==U"\uFE96\uFEF4\uFE91","a letter in the middle was not joined on both sides");
     });
     test("phone: home screen apps, MUSIC's buttons, GEAR's scroll; A, B, stick and triggers once per press", [] {
         PhoneControls c;
@@ -7585,18 +8142,21 @@ int main() {
         using E=PhoneControls::Event;
         const auto step=[&](E ev,int rows=0){return ui.update(ev,rows);};
         check(ui.screen()==PhoneScreen::home&&ui.app()==0,"it did not open home, MUSIC picked");
-        step(E{0,-1});
-        check(ui.app()==phoneMenuApp,"down did not pick MENU");
+        // The apps stand two by two: MUSIC and MENU, GEAR and CAMERA under them. The edge is the edge.
+        step(E{0,1});step(E{-1,0});
+        check(ui.app()==0,"up or left from the first app picked another");
+        step(E{1,0});
+        check(ui.app()==phoneMenuApp,"right of MUSIC is not MENU");
         // MENU has no screen: A on it is the game's menu, the home screen left as it is.
         check(step(E{0,0,true})==PhoneAction::menu&&ui.screen()==PhoneScreen::home,
               "A on MENU did not ask for the game's menu");
-        step(E{0,1});step(E{0,1});
-        check(ui.app()==phoneCameraApp,"up from MUSIC did not wrap to CAMERA");
+        step(E{1,0});step(E{0,-1});
+        check(ui.app()==phoneCameraApp,"under MENU is not CAMERA");
         // CAMERA has no screen: A on it is the game's camera, the home screen left as it is.
         check(step(E{0,0,true})==PhoneAction::camera&&ui.screen()==PhoneScreen::home,
               "A on CAMERA did not ask for the game's camera");
-        step(E{0,1});
-        check(ui.app()==2,"up from CAMERA did not pick GEAR");
+        step(E{0,-1});step(E{-1,0});
+        check(ui.app()==2,"left of CAMERA is not GEAR");
         step(E{0,0,true});
         check(ui.screen()==PhoneScreen::gear,"A did not open GEAR");
         step(E{0,-1},9);step(E{0,-1},9);step(E{0,-1},9);step(E{0,-1},9);
@@ -7604,88 +8164,22 @@ int main() {
         step(E{0,1},9);
         check(ui.gearTop()==9-PhoneUi::gearShown-1,"up did not scroll GEAR back");
         check(step(E{0,0,false,true})==PhoneAction::none&&ui.screen()==PhoneScreen::home,"B in an app did not go home");
-        step(E{0,1});step(E{0,1});
+        step(E{0,1});
         step(E{0,0,true});
         check(ui.screen()==PhoneScreen::music&&ui.button()==PhoneButton::play,"MUSIC did not open on PLAY");
-        step(E{1});
+        step(E{1});step(E{1});
         check(step(E{0,0,true})==PhoneAction::next,"right then A did not press NEXT");
+        step(E{-1});step(E{-1});
+        check(step(E{0,0,true})==PhoneAction::previous,"left then A did not press PREVIOUS");
+        step(E{0,-1});
+        step(E{1});
+        check(ui.button()==PhoneButton::next,"right from AUTOPLAY did not go to NEXT");
         step(E{0,-1});
         check(ui.button()==PhoneButton::autoplay&&step(E{0,0,true})==PhoneAction::autoplay,"down did not reach AUTOPLAY");
         step(E{0,1});
         check(ui.button()==PhoneButton::play,"up from AUTOPLAY did not go back to PLAY");
         step(E{0,0,false,true});
         check(step(E{0,0,false,true})==PhoneAction::close,"B at home did not put the phone away");
-        // The songs' names: the font's letters, accents taken off, and TRACK and its number for none.
-        check(phoneSongName("C:\\Music\\my_song.mp3",0)=="my song","a song's name kept its folder, extension or underscore");
-        check(phoneSongName("Beyonc\xC3\xA9 - Halo.mp3",0)=="Beyonce - Halo","an accented letter was not its letter");
-        check(phoneSongName("Beyonce\xCC\x81.mp3",0)=="Beyonce","a name in NFD kept its accent");
-        check(phoneSongName("Stra\xC3\x9F" "e.mp3",0)=="Strasse"&&phoneSongName("\xC5\x92uvre.wav",0)=="OEuvre",
-              "a joined letter was not spelt out");
-        check(phoneSongName("\xD7\xA9\xD7\x99\xD7\xA8.mp3",2)=="TRACK 3"&&phoneSongName("\xE2\x99\xAB.mp3",0)=="TRACK 1",
-              "a name of nothing drawable is not TRACK and its number");
-        // Each screen draws what it has to show: the same screen showing something else draws otherwise.
-        PhoneView view;
-        view.open=true;
-        view.age=1;
-        const auto drawn=[&](PhoneScreen s,auto&& change){
-            PhoneView v=view;
-            v.screen=s;
-            change(v);
-            std::vector<Vertex> out;
-            appendPhoneScreen(out,v);
-            check(out.size()%3==0,"a screen not in triangles");
-            // The picture stays inside the screen's own size, in its plane.
-            for(const auto& p:out)
-                if(std::abs(p.position.x)>phoneScreenHalfWidth+1e-4f||std::abs(p.position.y)>phoneScreenHalfHeight+1e-4f)
-                    check(false,"the screen's picture ran off the screen");
-            return out.size();
-        };
-        // The body: inside its own box, its face the part of it nearest the eyes.
-        {
-            PhoneView v=view;
-            v.frame={{0,0,-.4f},{1,0,0},{0,1,0},{0,0,1}};
-            std::vector<Vertex> body;
-            appendPhone(body,v,{0,0,0});
-            check(!body.empty()&&body.size()%3==0,"no body, or not in triangles");
-            float nearest=-1;
-            for(const auto& p:body){
-                const Vec3 d=p.position-v.frame.centre;
-                check(std::abs(d.x)<=.0435f+1e-4f&&std::abs(d.y)<=.0855f+1e-4f&&d.z>=-.0062f&&d.z<=.0046f,
-                      "the body left its box");
-                nearest=std::max(nearest,d.z);
-            }
-            near(nearest,.0045f,1e-4f);
-            const auto corners=phoneScreenCorners(v);
-            near(corners[2].x-corners[0].x,2*phoneScreenHalfWidth,1e-5f);
-            near(corners[2].y-corners[0].y,2*phoneScreenHalfHeight,1e-5f);
-            check(corners[0].z-v.frame.centre.z>nearest,"the screen lies under the glass");
-            PhoneView closed=v;
-            closed.open=false;
-            std::vector<Vertex> none;
-            appendPhone(none,closed,{0,0,0});
-            appendPhoneScreen(none,closed);
-            check(none.empty(),"a closed phone was drawn");
-        }
-        const auto nothing=[](PhoneView&){};
-        const auto songs=[](PhoneView& v){
-            v.tracks=2;
-            std::snprintf(v.song,sizeof v.song,"%s","HELLO");
-        };
-        const auto longer=[&](PhoneView& v){
-            songs(v);
-            std::snprintf(v.song,sizeof v.song,"%s","HELLO AGAIN");
-        };
-        check(drawn(PhoneScreen::home,songs)!=drawn(PhoneScreen::home,longer),"the home screen did not show the song");
-        check(drawn(PhoneScreen::music,nothing)!=drawn(PhoneScreen::music,songs),"MUSIC showed no songs");
-        check(drawn(PhoneScreen::music,songs)!=drawn(PhoneScreen::music,longer),"MUSIC did not show the song");
-        check(drawn(PhoneScreen::music,songs)!=drawn(PhoneScreen::music,[&](PhoneView& v){songs(v);v.failed=true;}),
-              "MUSIC did not say a song could not play");
-        check(drawn(PhoneScreen::gear,nothing)!=drawn(PhoneScreen::gear,[](PhoneView& v){
-                  v.gearCount=1;
-                  std::snprintf(v.gear[0].name,sizeof v.gear[0].name,"%s","WEB BOMB");
-                  v.gear[0].most=4;
-              }),
-              "GEAR showed no gadgets");
     });
     test("sky anchors respect body occlusion and later world obstruction", [] {
         struct Occluded : TestWorld {
@@ -11615,6 +12109,232 @@ int main() {
         near(eyeDistance({0,0,0},{.2f,0,0}),.064f);
         near(eyeDistance({0,0,0},{std::numeric_limits<float>::quiet_NaN(),0,0}),.064f);
     });
+    test("the game's own stop for a line is told from its menus' stops", [] {
+        // One update a headset frame, 16 ms apart; the world has stood still 200 ms as `running` goes false.
+        WorldStop stop;
+        uint64_t t=1000;
+        const auto go=[&](unsigned ms,bool running,uint64_t pages,bool back=false){
+            bool out=false;
+            for(const uint64_t end=t+ms;t<end;t+=16)out=stop.update(running,pages,back,t);
+            return out;
+        };
+        check(!go(3000,true,4),"a running world stood still");
+        check(go(50,false,4) && go(20000,false,4),"the first swing's stop was not the game's own");
+        check(!go(500,true,4),"the world went on and the stop stood");
+        // The pause menu: its page is built as it opens, a little before the clock's stop shows or after it.
+        check(!go(200,true,5) && !go(5000,false,5),"the pause menu passed for a stop of the game's");
+        check(!go(400,true,5) && go(16,false,5) && !go(3000,false,6),"a page built after the stop is a menu too");
+        // Straight out of a menu, the game's stop is its own again.
+        check(!go(100,true,6) && go(1000,false,6),"a menu just left hid the game's own stop");
+        // Its map and the menus beside it: the Back that opened them.
+        check(!go(100,true,6) && !go(120,true,6,true) && !go(300,true,6) && !go(9000,false,6),
+              "the map passed for a stop of the game's");
+        // A Back pressed at a stop of the game's opens nothing there: the stop stays its own.
+        check(!go(2000,true,6) && go(300,false,6) && go(200,false,6,true) && go(2000,false,6),
+              "a press of the menu button at the stop took its answers away");
+        // Long after a Back that opened nothing, a stop is the game's.
+        check(!go(100,true,6,true) && !go(WorldStop::menuMs+200,true,6) && go(100,false,6),"an old Back counted");
+        // The pages of an earlier session of the hooks count for nothing.
+        WorldStop late;
+        check(!late.update(true,40,false,5000) && late.update(false,40,false,5300),"the first look at the count");
+    });
+    test("the player's camera taking its place once, as a scene's last shot ends, is not play", [] {
+        // Headset frames 11 ms apart, the game's every 16 ms.
+        PlayerCamera camera;
+        uint64_t count=0;
+        double now=10,at=0,next=10;
+        unsigned played=0;
+        // his: his camera takes its place each frame. other: a scene's does.
+        const auto go=[&](double seconds,bool his,bool other=false){
+            bool out=false;
+            for(const double end=now+seconds;now<end;now+=.011){
+                for(;next<=now;next+=.016){
+                    count+=his;
+                    if(his||other)at=next;
+                }
+                out=camera.update(count,at,now);
+                played+=out;
+            }
+            return out;
+        };
+        check(!go(1,false)&&!camera.alone(now),"no camera of his yet");
+        check(go(.05,true)&&go(3,true)&&!camera.alone(now),"three frames of play are play");
+        // A gap under 100 ms is a slow frame of play, a longer one is not.
+        check(go(.06,false)&&go(.05,true)&&!go(.12,false)&&!camera.alone(now),"a slow frame, then a scene");
+        // A scene whose own cameras take their places meanwhile; at its end his does, once.
+        played=0;
+        go(5,false,true);
+        ++count;
+        at=now;
+        go(.03,false);
+        check(!played&&!camera.alone(now),"one time is no play, and not yet a stop");
+        go(.04,false);
+        check(!played&&camera.alone(now),"it stopped after one time");
+        go(20,false);
+        check(!played&&camera.alone(now),"and waits");
+        check(go(.05,true)&&played&&!camera.alone(now),"play begins with its second frame");
+        // The next scene after play: no stop of that kind, however long.
+        check(go(1,true)&&!go(9,false,true)&&!camera.alone(now),"a scene after play waits for nobody");
+        // The first look at a count already high, and a count begun again.
+        PlayerCamera late;
+        check(!late.update(900,5,5)&&!late.alone(6)&&!late.update(3,6,6)&&!late.update(4,7,7)&&late.alone(7.1),
+              "the first look at the count");
+    });
+    test("the screen stays while a thing looked over is laid back, and play opens when he is done", [] {
+        Examining examining;
+        uint64_t t=1000;
+        unsigned held=0,asked=0;
+        // his: the player's camera is at work; observes: the hero's state.
+        const auto go=[&](uint64_t ms,bool his,bool observes){
+            bool out=false;
+            for(const uint64_t end=t+ms;t<end;t+=11){
+                const bool asks=examining.asks(his);
+                asked+=asks;
+                out=examining.update(his,asks&&observes,t);
+                held+=out;
+            }
+            return out;
+        };
+        // Play, also the moments of it in which he already reaches for the thing, is left alone.
+        check(!go(3000,true,false)&&!go(300,true,true)&&!held&&asked==0,"play is play");
+        // The desk, a leaflet of it in his hands, laid back: 1.1 s of the player's camera, then the desk again.
+        check(!go(9000,false,true)&&go(1100,true,true)&&!go(5000,false,true)&&go(1100,true,true),"laid back twice");
+        // He steps away while he lays it back, or from the desk itself: play from that very frame.
+        check(!go(11,true,false)&&!go(5000,true,false),"he is done in the middle of it");
+        held=asked=0;
+        check(!go(5000,false,true)&&!go(11,true,false)&&!held&&asked==1,"he is done at the desk");
+        // The state is asked for only there, and not again in play, whatever it says.
+        check(!go(9000,true,true)&&asked==1,"play it is, once begun");
+        // A state that goes on for no known reason holds the screen for three seconds, no more.
+        check(!go(5000,false,true)&&go(Examining::mostMs-50,true,true)&&!go(100,true,true)&&!go(9000,true,true),
+              "never for long");
+        // A scene of another kind ends without him observing anything.
+        check(!go(60000,false,false)&&!go(11,true,false),"any other scene");
+    });
+    test("a scene's last shot that waits for a stick gets the camera's, once it has come to rest", [] {
+        HeldShot shot;
+        uint64_t t=1000,first=0;
+        unsigned pushed=0;
+        // The camera goes `speed` metres a second. Counts the 10 ms steps it is pushed in.
+        float x=0;
+        const auto go=[&](unsigned ms,bool holds,float speed=0,bool waits=false){
+            pushed=0;
+            first=0;
+            for(const uint64_t end=t+ms;t<end;t+=10){
+                x+=speed*.01f;
+                if(shot.update(holds,waits,{x,1.2f,0},{0,0,1},t)){
+                    ++pushed;
+                    first=first?first:t;
+                }
+            }
+            return pushed;
+        };
+        check(!go(5000,false)&&shot.shots()==0,"nothing waits");
+        // At rest: pushed for pushMs from restMs on, again each second, three times in all.
+        const uint64_t from=t;
+        check(go(500,true)==HeldShot::pushMs/10&&first-from==HeldShot::restMs&&shot.shots()==1,"the first push");
+        check(go(2500,true)==2*HeldShot::pushMs/10&&go(20000,true)==0&&shot.shots()==1,"two more, no fourth");
+        check(!go(3000,false)&&go(200,true)>0&&shot.shots()==2,"the next shot");
+        check(!go(50,false)&&shot.shots()==2,"play is on: no push into it");
+        // Its last metres are seen to their end; one that never rests goes on after longestMs.
+        check(!go(1500,true,.5f)&&go(400,true)>0,"a moving shot is let finish");
+        go(100,false);
+        const uint64_t moving=t;
+        check(go(4000,true,.5f)>0&&first-moving==HeldShot::longestMs,"a shot that never rests");
+        // A slow drift of a hand-held camera, a centimetre a second, is rest.
+        go(100,false);
+        const uint64_t drift=t;
+        check(go(600,true,.01f)>0&&first-drift<400,"a drifting shot rests");
+    });
+    test("a shot out of play that rests while the hero waits for the player gets the camera's stick too", [] {
+        // The drop from a vent into a hall (December 30): the game's own
+        // camera never took its place, and the headset kept a picture of a
+        // Spider-Man who stood there for two minutes.
+        HeldShot shot;
+        uint64_t t=1000,first=0;
+        unsigned pushed=0;
+        float x=0;
+        const auto go=[&](unsigned ms,bool waits,float speed=0,bool alone=false){
+            pushed=0;
+            first=0;
+            for(const uint64_t end=t+ms;t<end;t+=10){
+                x+=speed*.01f;
+                if(shot.update(alone,waits,{x,1.2f,0},{0,0,1},t)){
+                    ++pushed;
+                    first=first?first:t;
+                }
+            }
+            return pushed;
+        };
+        // The drop itself, in a state of its own; he lands and the camera follows, then rests.
+        check(!go(1500,false,4)&&!go(700,true,2),"not while it moves");
+        const uint64_t rests=t;
+        check(go(1100,true)>0&&first-rests>=HeldShot::waitMs-20&&first-rests<=HeldShot::waitMs+20&&shot.shots()==1,
+              "a second of rest, then the stick");
+        check(!go(300,false)&&shot.shots()==1,"play is on");
+        // A camera that goes on moving is a shot still going on, however long.
+        check(!go(30000,true,.5f)&&shot.shots()==1,"a shot that moves is left alone");
+        // A finisher or a scene: the hero is in a state of its own, whatever the picture does.
+        check(!go(10000,false)&&shot.shots()==1,"a scene's own rest");
+        // Three pushes, then it is left as it is.
+        go(1200,true);
+        check(go(2000,true)==2*HeldShot::pushMs/10&&go(20000,true)==0&&shot.shots()==2,"three pushes, no fourth");
+        go(100,false);
+        // His camera takes its place in a shot he waited in: the shot's own end counts from there.
+        check(!go(800,true)&&go(50,true,0,true)>0&&shot.shots()==3,"the other sign comes in");
+    });
+    test("an effect on the screen reads the picture where its material's shader does", [] {
+        // A material as the game keeps one: +60 what it may do, +40 its shader; the shader's +82 sets of variants
+        // at +40, 0x180 bytes each, a word for each vertex kind.
+        std::vector<uint8_t> material(0xc0), shader(0xc0), sets(3 * 0x180);
+        const auto put = [](std::vector<uint8_t>& at, size_t offset, auto value) {
+            std::memcpy(at.data() + offset, &value, sizeof(value));
+        };
+        const auto reads = [&] { return screen_effects::readsPicture(material.data()); };
+        check(!screen_effects::readsPicture(nullptr) && !reads(), "a part with no material, or none loaded yet");
+        put(material, 0x60, uint32_t{0x8a0});
+        check(!reads(), "a material whose shader is not there yet");
+        put(material, 0x40, static_cast<const uint8_t*>(shader.data()));
+        check(!reads(), "a shader without variants");
+        put(shader, 0x82, uint8_t{3});
+        check(!reads(), "variants that are not there yet");
+        put(shader, 0x40, static_cast<const uint8_t*>(sets.data()));
+        check(!reads(), "it reads nothing");
+        // A sprite's word (kind 3) in the third set (the effects' pass, 2), and no other.
+        put(sets, 0 * 0x180 + 12, uint32_t{4});
+        put(sets, 1 * 0x180 + 12, uint32_t{4});
+        put(sets, 2 * 0x180 + 8, uint32_t{4});
+        put(sets, 2 * 0x180 + 12, uint32_t{~4u});
+        check(!reads(), "another pass, another kind or another bit counted");
+        put(sets, 2 * 0x180 + 12, uint32_t{4});
+        check(reads(), "the ripple of the aim's slow motion");
+        // One that never reads it: a white flash (10a0), smoke (3e0).
+        for (const uint32_t other : {0x10a0u, 0x3e0u, 0x800u, 0x80u, 0u}) {
+            put(material, 0x60, other);
+            check(!reads(), "a material that only lays something over the picture");
+        }
+        // Fewer sets than passes: the last serves the rest.
+        put(material, 0x60, uint32_t{0x8b0});
+        put(shader, 0x82, uint8_t{1});
+        check(reads(), "the one set there is");
+        put(sets, 12, uint32_t{0});
+        check(!reads(), "and it alone");
+        // What the player asked to see stays: MJ's look for clues, the game's High Contrast Background. The ids are
+        // those the running game gave (December 30), beside three that stay out.
+        check(screen_effects::askedFor(0x9c5b81d1f9a507de) && screen_effects::askedFor(0x916695abd241ac48),
+              "MJ's clues, or the accessibility setting, left out");
+        for (const uint64_t other : {0xb8e26ef7197e87f7ull, 0x87416fa158848392ull, 0xa5e6ec03dd3b4429ull, 0ull})
+            check(!screen_effects::askedFor(other), "the aim's ripple, a blow's or a swing's smear kept");
+        char name[48];
+        screen_effects::nameOf("visualeffect\\global\\gbl_techbox_screen_vignette\\hero_timeslow_vignette_generic."
+                               "visualeffect",
+                               name);
+        check(std::string(name) == "hero_timeslow_vignette_generic", "the report's name for it");
+        screen_effects::nameOf(std::string(300, 'x'), name);
+        check(std::string(name).size() == 47, "a long name is cut");
+        screen_effects::nameOf("", name);
+        check(!name[0], "no name");
+    });
     test("movement requires a recent new headset image", [] {
         check(!recentPresentation(0,1000),"controls started before a first image");
         check(recentPresentation(1000,1000),"current image rejected");
@@ -11643,6 +12363,243 @@ int main() {
         screen.reset();
         check(!screen.update(false,7000) && screen.holding(),"reset kept the old gap");
         check(!screen.update(false,6999),"clock reversal put the screen up");
+        // How long play has been gone, for what must be done before the screen is up.
+        check(screen.closedFor(7100)==100 && screen.closedFor(6000)==0 && bodyHoldMs<screenDelayMs,"the gap's length");
+        screen.update(true,7200);
+        check(screen.closedFor(7300)==0,"a gap during play");
+    });
+    test("the hero is seen only once the frames being drawn have him in the player's pose", [] {
+        native_body::Posed p;
+        uint64_t now=1000;
+        const auto jobs=[&](int n,bool solved=true,bool same=true){for(int i=0;i<n;++i)p.job(solved,same,now+=22);};
+        check(!p.drawn(now) && !p.shown(now),"seen before a pose");
+        // A scene ends (December 30): the first pairs of play still draw him with his head on.
+        jobs(1);
+        check(p.drawn(now) && !p.shown(now),"seen with the first pose, two frames early");
+        jobs(2);
+        check(!p.shown(now),"seen with none to spare");
+        jobs(1);
+        check(p.shown(now) && p.shown(now+100) && p.shown(now-1),"four frames did not show him");
+        jobs(500);
+        check(p.shown(now),"he went after a while");
+        // Nothing came for a while (another writer, a paused job): he starts over.
+        check(!p.drawn(now+native_body::Posed::holdMs) && !p.shown(now+native_body::Posed::holdMs),"an old pose");
+        now+=1000;
+        jobs(3);
+        check(!p.shown(now),"seen at once after a pause");
+        jobs(1);
+        check(p.shown(now),"not seen after a pause");
+        // One job without the body shows the game's pose; so does another actor's first.
+        jobs(1,false);
+        check(!p.drawn(now) && !p.shown(now),"seen in the game's pose");
+        jobs(4);
+        check(p.shown(now),"not back after it");
+        jobs(1,true,false);
+        check(p.drawn(now) && !p.shown(now),"another actor taken for him");
+        p.reset();
+        check(!p.drawn(now),"reset kept him");
+    });
+    test("a stopped world gives the hero his own pose back, once he is let go", [] {
+        using namespace native_body;
+        const uint64_t job=5000;
+        // December 30, the opening's first swing: the world stopped, the screen showed him without a head.
+        check(givesBack(true,letGo,job,job+stillMs) && givesBack(true,letGo|hideHead,job,job+9000),"left as he was");
+        // A job still comes: that one does it, and nothing writes beside it.
+        check(!givesBack(true,letGo,job,job+stillMs-1) && !givesBack(true,letGo,job,job),"written over a job");
+        check(!givesBack(true,letGo,job,job-1),"a clock running backwards");
+        // Play's own short stops, and a body only blending away, keep the player's pose.
+        check(!givesBack(true,bodyOn|hideHead,job,job+9000) && !givesBack(true,bodyOn|letGo,job,job+9000),"taken in play");
+        check(!givesBack(true,0,job,job+9000),"not let go of");
+        // Nothing to give back: his pose is the game's already.
+        check(!givesBack(false,letGo,job,job+9000),"the game's pose written twice");
+        // Let go well before the screen shows him.
+        check(bodyHoldMs+stillMs<screenDelayMs,"the screen sees him first");
+    });
+    test("the game's fade darkens the whole view, and never for long", [] {
+        ScreenFade f;
+        check(f.cover(0)==0 && f.cover(5000)==0,"dark before a fade");
+        f.to(true,0,1000);  // FadeOut(0, 1), as a load begins
+        check(f.cover(1000)==1 && f.cover(90000)==1,"a cut to black");
+        f.to(false,1,90000);  // FadeIn(1, 1)
+        near(f.cover(90000),1.f);
+        near(f.cover(90250),.75f);
+        check(f.cover(91000)==0 && f.cover(95000)==0,"it did not open");
+        // One turned round half way goes on from there.
+        f.to(true,1,100000);
+        f.to(false,1,100500);
+        near(f.cover(100500),.5f);
+        near(f.cover(101000),.25f);
+        f.to(true,std::numeric_limits<double>::quiet_NaN(),200000);
+        check(f.cover(200000)==1,"no length is a cut");
+        // VR play is dark as the window is; not outside play, and not past two seconds without a FadeIn.
+        PlayFade play;
+        check(play.update(false,1,.01f)==0 && play.update(true,0,.01f)==0 && play.update(true,.01f,.01f)==0,"dark for nothing");
+        near(play.update(true,.6f,.01f),.6f);
+        play.update(true,0,.01f);
+        float seen{};
+        int black{};
+        for (int i=0;i<300;++i) {
+            seen=play.update(true,1,.01f);
+            black+=seen==1;
+        }
+        check(seen==0 && black>=199 && black<=202,"a player left in the dark");
+        // The next fade is a new one.
+        play.update(true,0,.01f);
+        check(play.update(true,1,.01f)==1,"the next fade was skipped");
+    });
+    test("little health left reddens the edge of the view, a blow then for a moment more", [] {
+        using namespace danger_rim;
+        Rim rim;
+        const auto run=[&](float seconds,float health,float lost=0,bool playing=true) {
+            float red=rim.update(.01f,playing,health,lost);
+            for (float t=.01f;t<seconds;t+=.01f)
+                red=rim.update(.01f,playing,health,0);
+            return red;
+        };
+        check(run(3,1)==0 && run(1,.5f,.3f)==0 && run(1,lowHealth)==0,"red with health enough");
+        check(run(3,1.f)==0 && run(1,std::numeric_limits<float>::quiet_NaN())==0,"red for a health nobody read");
+        const float little=run(3,lowHealth-.01f), hardly=run(3,.05f);
+        check(little>.3f && little<atRest && hardly>little && std::abs(hardly-atRest)<.01f,"no more red the less is left");
+        // It comes and goes in a moment, not at once.
+        rim={};
+        const float first=rim.update(.01f,true,.05f,0);
+        check(first>0 && first<.05f && run(1,.05f)>.55f,"it jumped");
+        check(run(.1f,1)>.3f && run(4,1)==0,"it stayed, or jumped away");
+        // A blow with little left is all of it, then back, more than the rest of it on the way.
+        run(2,.2f);
+        const float before=run(.02f,.2f), blow=rim.update(.01f,true,.15f,.05f), after=run(.3f,.15f), rested=run(1.5f,.15f);
+        check(before<.6f && blow>.99f && after>rested+.05f && after<blow && rested<.62f,"a blow without its red");
+        // Not in a menu or a scene, and none left over from before it.
+        check(rim.update(.01f,false,.05f,.1f)==0 && rim.update(.01f,true,1,0)==0,"red outside play");
+        check(rim.update(std::numeric_limits<float>::quiet_NaN(),true,.05f,.1f)==0,"red without a time");
+    });
+    test("the main menu's Spider-Man is dressed only by a head that is one", [] {
+        using namespace title_costume;
+        const auto rows=[](Vec3 x,Vec3 y,Vec3 z,Vec3 at) {
+            return std::array<float,16>{x.x,x.y,x.z,0,y.x,y.y,y.z,0,z.x,z.y,z.z,0,at.x,at.y,at.z,1};
+        };
+        // He looks along the world's x, his head nods by .3 in his model's space.
+        const auto world=rows({0,0,-1},{0,1,0},{1,0,0},{100,20,-30});
+        const float c=std::cos(.3f),s=std::sin(.3f);
+        const auto joint=[&](float size,float left,float high) {
+            return rows({left*size,0,0},{0,c*size,s*size},{0,-s*size,c*size},{.1f,high,.05f});
+        };
+        const auto of=[&](const std::array<float,16>& j) {return headOf(j.data(),world.data());};
+        const auto head=of(joint(1,1,1.6f));
+        check(head.has_value(),"his head was refused");
+        check(length(head->at-Vec3{100.05f,21.6f,-30.1f})<1e-4f,"its place");
+        check(length(head->left-Vec3{0,0,-1})+length(head->up-Vec3{s,c,0})+length(head->forward-Vec3{c,-s,0})<1e-4f,
+              "its axes");
+        const Vec3 p{.03f,-.2f,.11f};
+        check(length(head->in(head->out(p))-p)<1e-5f && length(head->out({0,0,1})-head->forward)<1e-6f,"there and back");
+        // Shrunk away as Spidy's own body does it, swollen, mirrored, no number, out of the world.
+        const float none=std::numeric_limits<float>::quiet_NaN();
+        check(!of(joint(1e-4f,1,1.6f)) && !of(joint(1.3f,1,1.6f)) && !of(joint(1,-1,1.6f)) && !of(joint(1,1,none)) &&
+                  !of(joint(1,1,3e6f)) && !of({}),
+              "dressed what is no head");
+    });
+    test("the menu costume's shapes are whole, and the headset hides the mask's eyes from the menu's camera", [] {
+        using namespace title_costume;
+        const auto whole=[](const Mesh& m,const char* name,float hairs=0) {
+            const auto wrong=[&](const char* what) {throw std::runtime_error(std::string(name)+": "+what);};
+            if (m.points.empty() || m.corners.empty() || m.corners.size()%3)
+                wrong("no shape");
+            for (const auto corner : m.corners)
+                if (corner>=m.points.size())
+                    wrong("a corner that is no point");
+            for (const auto& p : m.points) {
+                if (!finite(p.at) || !finite(p.grain) || std::abs(length(p.normal)-1)>.001f)
+                    wrong("no surface");
+                if (!(p.open>=0 && p.open<=1))
+                    wrong("no share of the light");
+                if (length(p.at-about)+hairs>reach)
+                    wrong("cut off by the image it is drawn into");
+            }
+        };
+        for (const bool hatOn : {false,true}) {
+            whole(mask(hatOn),"the mask");
+            whole(headset(hatOn),"the headset");
+        }
+        whole(brim(),"the brim",.02f);
+        check(headset(false).points.size()>headset(true).points.size(),"the strap over his crown under the hat");
+        // The hat, however its tip hangs: as many points each time, and his crown never shows through it.
+        Hat first,hung;
+        hat({.106f,.095f,-.044f},first);
+        for (const Vec3 tip : {Vec3{.106f,.095f,-.044f},{.115f,.10f,.02f},{.09f,.094f,-.09f},{.155f,.15f,-.03f}}) {
+            hat(tip,hung);
+            whole(hung.cloth,"the cloth");
+            whole(hung.bobble,"the bobble",.02f);
+            check(hung.cloth.points.size()==first.cloth.points.size() && hung.cloth.corners==first.cloth.corners &&
+                      hung.bobble.points.size()==first.bobble.points.size() && hung.bobble.corners==first.bobble.corners,
+                  "a hat of another size");
+            for (const auto& p : hung.cloth.points) {
+                const Vec3 q=p.at-skull[0].middle;
+                if (length({q.x/skull[0].radii.x,q.y/skull[0].radii.y,q.z/skull[0].radii.z})<1.01f)
+                    throw std::runtime_error("his crown shows through the hat");
+            }
+        }
+        // His mask's eyes reach up to his temples. From there toward the camera the headset is in the way, with 3 mm
+        // to spare, over all he turns his head there (-.39 to .31 and .14 to .20, December 30) and more.
+        const auto on=headset(true);
+        const auto hidden=[&](Vec3 from,Vec3 way) {
+            for (size_t i=0;i<on.corners.size();i+=3) {
+                const Vec3 a=on.points[on.corners[i]].at,u=on.points[on.corners[i+1]].at-a,v=on.points[on.corners[i+2]].at-a;
+                const Vec3 n=cross(way,v),o=from-a,q=cross(o,u);
+                const float d=dot(u,n),x=dot(o,n)/d,y=dot(way,q)/d;
+                if (std::abs(d)>1e-12f && x>=0 && y>=0 && x+y<=1 && dot(v,q)/d>0)
+                    return true;
+            }
+            return false;
+        };
+        for (const float yaw : {-.45f,-.3f,-.15f,0.f,.15f,.3f,.45f})
+            for (const float pitch : {.1f,.24f})
+                for (const Vec3 eye : {Vec3{.068f,.111f,.057f},{.070f,.108f,.055f},{.03f,.088f,.097f},{.05f,.04f,.095f}})
+                    for (const float side : {1.f,-1.f})
+                        if (!hidden({side*eye.x,eye.y,eye.z},{std::sin(yaw)*std::cos(pitch),std::sin(pitch),
+                                                              std::cos(yaw)*std::cos(pitch)}))
+                            throw std::runtime_error("the mask's eye shows beside the headset, his head turned "+
+                                                     std::to_string(yaw));
+    });
+    test("the menu hat's tip hangs beside his head, is late when he turns it, and never swings wild", [] {
+        using namespace title_costume;
+        const auto turned=[](float yaw,Vec3 at={10,20,30}) {
+            return Head{at,{std::cos(yaw),0,-std::sin(yaw)},{0,1,0},{std::sin(yaw),0,std::cos(yaw)}};
+        };
+        Tip tip;
+        double t=100;
+        const auto next=[&](const Head& head,double after=1/60.) {
+            const Vec3 at=tip.update(head,t+=after);
+            check(finite(at) && length(at-about)+bobble*1.6f<reach,"swung out of the picture");
+            for (const auto& ball : skull) {
+                const Vec3 q=at-ball.middle;
+                const float room=bobble+.01f;
+                check(length({q.x/(ball.radii.x+room),q.y/(ball.radii.y+room),q.z/(ball.radii.z+room)})>.99f,"in his head");
+            }
+            return at;
+        };
+        // Still, but for the wind: down at his left, about the brim's height.
+        const Vec3 middle{.106f,.096f,-.041f};
+        for (int i=0;i<600;++i)
+            check(length(next(turned(0))-middle)<.022f,"it does not hang still");
+        // He turns his head to his left in a third of a second: the tip comes after it, swings, and hangs again.
+        float late{};
+        Vec3 at{};
+        for (int i=1;i<=20;++i) {
+            at=next(turned(i*.035f));
+            late=std::max(late,at.z-middle.z);
+        }
+        check(late>.012f && late<.05f,"it is not late");
+        for (int i=0;i<60;++i)
+            check(length(next(turned(.7f))-middle)<.05f,"it swings wild");
+        for (int i=0;i<240;++i)
+            at=next(turned(.7f));
+        check(length(at-middle)<.022f,"it does not come to rest");
+        // Another place, a pause, a clock set back: hanging at once, as if nothing had happened.
+        check(length(next(turned(-2,{500,3,8}))-middle)<.03f,"thrown by a new place");
+        check(length(next(turned(.3f,{500,3,8}),40)-middle)<.03f,"thrown by a pause");
+        check(length(next(turned(.3f,{500,3,8}),-60)-middle)<.03f,"thrown by the clock");
+        const Vec3 same=next(turned(.3f,{500,3,8}),0);
+        check(length(next(turned(.3f,{500,3,8}),0)-same)<1e-4f,"moved with no time gone");
     });
     test("the virtual screen stands level in front of the head", [] {
         auto ahead=[](float pitch,float yaw,float roll) {
@@ -12981,6 +13938,232 @@ int main() {
         check(named>=7,"the texts that name the game's Back were not found");
         check(prompt_buttons::reachableInPlay({prompt_buttons::padBack}),"Back is not reachable in play");
     });
+    test("a line in VR wording is answered as it says on the game's screen, and its web in play too", [] {
+        using namespace game_pad;
+        using P=WordedPress;
+        using Where=P::Where;
+        using prompt_buttons::Demand;
+        const float dt=1.f/90;
+        const auto still=[]{
+            XrFrame f;
+            f.head={{0,1.7f,0},{}};
+            f.hands[0].grip={{-.3f,1.2f,-.3f},{}};
+            f.hands[1].grip={{.3f,1.2f,-.3f},{}};
+            f.hands[0].valid=f.hands[1].valid=true;
+            return f;
+        };
+        const auto grip=[&](unsigned h){auto f=still();f.hands[h].squeeze=1;return f;};
+        const auto pull=[&](unsigned h){auto f=still();f.hands[h].trigger=1;return f;};
+        const auto push=[&](float x,float y){auto f=still();f.hands[1].stickX=x;f.hands[1].stickY=y;return f;};
+        const auto face=[&](uint32_t b){auto f=still();f.buttons=b;return f;};
+        // What the game asks for with a text of its own in VR wording.
+        const auto line=[](std::string_view tag){
+            Demand d;
+            for(const auto& e:vr_texts::all())if(e.tag==tag)vr_texts::asked(e.vr.data(),{},d);
+            check(d.worded,"a line in VR wording is not marked as one");
+            return d;
+        };
+        const auto step=[&](P& p,Where where,const XrFrame& f,const Demand& d,bool triggers=false,bool carried=false){
+            return p.update(dt,where,f,triggers,d,carried);
+        };
+        // The pad as the worker has it on the game's screen: an Xbox controller's, the line's answer in its place.
+        const auto sent=[&](P& p,Where where,const XrFrame& f,const Demand& d,bool triggers=false){
+            const auto more=p.update(dt,where,f,triggers,d,false);
+            State pad=p.without(fromControllers(f,Mapping::menus));
+            add(pad,more);
+            return pad;
+        };
+        const State rt{0,0,255},lt{0,255,0};
+        const Demand swing=line("HELP_GEN_SWING");
+        check(swing.web && swing.rightTrigger && line("HELP_JUMP_AND_SWING").web && line("TUT_DIVESWING").web &&
+                  !line("HELP_GEN_SPRINT").web && !line("TUT_WEB_TURRETS").web,"the lines that ask for a web");
+        // The first swing's stop: a grip, either one, is the game's RT and no bumper.
+        for(unsigned h=0;h<2;++h){
+            P p;
+            check(sent(p,Where::stopped,still(),swing)==State{},"something went out with nothing pressed");
+            check(sent(p,Where::stopped,grip(h),swing)==rt && p.presses()==1,"a grip is not the first swing's RT");
+            // Held on, it stays RT as the line goes, over the moment before VR is back, and in VR play, where the
+            // game's own swing has him, until it is let go.
+            check(sent(p,Where::screen,grip(h),{})==rt,"RT stopped with the line under the grip");
+            check(step(p,Where::play,grip(h),{})==rt && step(p,Where::passing,grip(h),{})==rt,
+                  "RT was lost as VR came back");
+            check(step(p,Where::play,still(),{})==State{} && !p.claimed(),"RT outlived the grip");
+            check(step(p,Where::play,grip(h),{})==State{},"a web with no line was the game's RT");
+        }
+        // The right trigger is RT there anyway: as it is on the screen, its travel with it, and RT on into VR.
+        P native;
+        auto half=still();half.hands[1].trigger=.4f;
+        check(sent(native,Where::stopped,half,swing).rightTrigger==102,"a trigger's own travel was taken");
+        check(sent(native,Where::stopped,pull(1),swing)==rt && !native.presses(),"the right trigger is not its RT");
+        check(step(native,Where::play,pull(1),{})==rt && step(native,Where::play,still(),{})==State{},
+              "the right trigger's RT was lost as VR came back");
+        // The left trigger, X and Y answer it too at the stop: there is nothing else to press there. A and B stay
+        // what they are, for a hint card. So does the left thumbstick.
+        P any;
+        check(sent(any,Where::stopped,pull(0),swing)==rt && sent(any,Where::stopped,face(buttonX),swing)==rt &&
+                  sent(any,Where::stopped,face(buttonY),swing)==rt,"another control did not go on at the stop");
+        check(sent(any,Where::stopped,face(buttonA),swing)==State{a} &&
+                  sent(any,Where::stopped,face(buttonB),swing)==State{b},"A or B was taken at a stop");
+        // A trigger's early travel is not the pad's while the line has it.
+        check(sent(any,Where::stopped,still(),swing)==State{},"let go");
+        auto early=still();early.hands[0].trigger=.4f;
+        check(sent(any,Where::stopped,early,swing)==State{},"the left trigger's travel went out as LT");
+        // A grip held into the stop is the web it asks for; into another line's stop it is no answer.
+        P held;
+        step(held,Where::play,grip(0),{});
+        check(sent(held,Where::stopped,grip(0),swing)==rt,"a grip held as the first swing stops is no web");
+        P holding;
+        step(holding,Where::play,grip(0),{});
+        const Demand strike=line("HELP_WEBSTRIKE");
+        check(!(sent(holding,Where::stopped,grip(0),strike).buttons&y),"a grip held into a stop pressed Y");
+        sent(holding,Where::stopped,still(),strike);
+        check(sent(holding,Where::stopped,grip(0),strike)==State{y},"the next grip did not go on");
+        // The first fight's stop for the web strike: Y as it says, or a punch.
+        P punch;
+        check(sent(punch,Where::stopped,face(buttonY),strike)==State{y} && !punch.presses(),"Y is not its own Y");
+        sent(punch,Where::stopped,still(),strike);
+        auto fist=still();
+        State blow{};
+        for(int i=0;i<12;++i){
+            fist.hands[1].grip.position.z-=3.f*dt;
+            add(blow,sent(punch,Where::stopped,fist,strike));
+        }
+        check(blow==State{y} && punch.presses()==1,"a punch at the stop is not the web strike it asks for");
+        State after{};
+        for(int i=0;i<30;++i)after=sent(punch,Where::stopped,fist,strike);
+        check(after==State{},"the punch held its Y down");
+        // Not a hand waved at the first swing (a tap of RT there drops him), nor a punch on a running screen.
+        P wave;
+        auto waved=still();
+        for(int i=0;i<12;++i){
+            waved.hands[0].grip.position.x-=3.f*dt;
+            check(sent(wave,Where::stopped,waved,swing)==State{},"a wave of the hand let the first swing go");
+        }
+        // Lines on a running screen (a scripted shot, the camera's viewfinder): the control the words name sends the
+        // game's button, and nothing else is taken. "Hold your left trigger and pull your right one" is LT and RB.
+        P shot;
+        auto both=still();both.hands[0].trigger=both.hands[1].trigger=1;
+        const auto leaks=sent(shot,Where::screen,both,line("TUT_OM_ACID_LEAKS"));
+        check(leaks.leftTrigger==255 && leaks.buttons==rightShoulder && !leaks.rightTrigger,"LT and RB by the triggers");
+        P photo;
+        const Demand snap=line("HELP_SNAP_PHOTO");
+        check(sent(photo,Where::screen,pull(1),snap)==State{rightShoulder},"the photo's trigger is not its RB");
+        // The shutter is a tap of RB however long the trigger is down, and all of one from a shorter pull; the
+        // trigger is not the pad's RT meanwhile. The grip, its own RB there, is held as long as it is.
+        int photoTap=1;
+        for(int i=0;i<40;++i){
+            const State pad=sent(photo,Where::screen,pull(1),snap);
+            check(!pad.rightTrigger,"the shutter's trigger was RT as well");
+            photoTap+=pad.buttons==rightShoulder;
+        }
+        near(photoTap*dt,shotSeconds,.02f);
+        sent(photo,Where::screen,still(),snap);
+        int flick=sent(photo,Where::screen,pull(1),snap).buttons==rightShoulder;
+        for(int i=0;i<40;++i)flick+=sent(photo,Where::screen,still(),snap).buttons==rightShoulder;
+        near(flick*dt,shotSeconds,.02f);
+        check(!photo.claimed(),"the shutter's claim outlived its tap");
+        P squeezed;
+        for(int i=0;i<40;++i)
+            check(sent(squeezed,Where::screen,grip(1),snap)==State{rightShoulder},"the grip's own RB was cut short");
+        check(sent(photo,Where::screen,pull(0),snap)==lt,"the viewfinder's LT was taken for the shutter");
+        check(sent(photo,Where::screen,grip(1),snap)==State{rightShoulder} &&
+                  sent(photo,Where::screen,grip(0),snap)==State{leftShoulder},"the grips are not their bumpers");
+        // With WEB BUTTON: TRIGGER the words say the grips; the triggers shoot the web.
+        P triggers;
+        check(sent(triggers,Where::screen,grip(0),line("TUT_AIM"),true)==lt,"the left grip is not the LT it is named for");
+        P web;
+        step(web,Where::play,pull(0),{},true);
+        check(sent(web,Where::stopped,pull(0),swing,true)==rt,"a trigger held as the first swing stops is no web");
+        // The gestures: a trigger for the scan's R3 and the suit power's pair, X for the throw's bumpers, the stick
+        // for the heal, the zip and the D-pad.
+        const auto one=[&](const XrFrame& f,std::string_view tag){P p;return sent(p,Where::stopped,f,line(tag));};
+        check(one(pull(1),"HELP_GEN_SCAN")==State{rightThumb} && one(pull(0),"HELP_GEN_SCAN")==State{rightThumb},
+              "the scan's trigger is not R3");
+        check(one(pull(0),"HELP_SUIT_POWER")==State{static_cast<uint16_t>(leftThumb|rightThumb)},"the suit power");
+        check(one(face(buttonX),"HELP_GEN_THROW")==State{bumpers},"X is not the throw's LB + RB");
+        check(one(push(0,-1),"HELP_ACTIVATE_HEAL")==State{dpadDown},"the stick down is not the heal");
+        check(one(push(0,1),"TUT_ZIPTOPERCH")==State{0,255,255},"the stick up is not the zip's LT + RT");
+        check(one(push(1,.2f),"CTRL_ACTION_BC_TAKEDOWN")==State{dpadRight},"the stick right is not the D-pad");
+        const auto look=one(push(1,0),"HELP_GEN_SWING");
+        check(look.thumbRX==32767 && !look.rightTrigger,"the stick was taken by a line that has nothing for it");
+        // Every line of the table can be answered at a stop by something a player holds: a grip, a trigger, a
+        // button, a thumbstick.
+        int stuck=0;
+        for(const auto& e:vr_texts::all()){
+            Demand d;
+            if(!vr_texts::asked(e.vr.data(),{},d) || !(d.buttons || d.leftTrigger || d.rightTrigger))
+                continue;
+            State all;
+            for(const auto& f:{grip(0),grip(1),pull(0),pull(1),face(buttonA),face(buttonB),face(buttonX),
+                               face(buttonY),face(buttonMenu),push(0,1),push(0,-1),push(1,0),push(-1,0)}){
+                P p;
+                add(all,sent(p,Where::stopped,f,d));
+            }
+            // Back is the menu button's (MenuPress) and L3 a click of its stick: neither is this class's.
+            const uint16_t elsewhere=back|leftThumb;
+            if((d.buttons&~elsewhere&~all.buttons) || (d.leftTrigger && !all.leftTrigger) ||
+               (d.rightTrigger && !all.rightTrigger))
+                ++stuck;
+        }
+        check(!stuck,"a line no control answers at a stop");
+        // In VR play the web's line is the game's own swing as well: with the grip, held already or not...
+        P play;
+        check(step(play,Where::play,grip(1),swing)==rt && play.presses()==1,"a web in VR is not the first swing's RT");
+        check(step(play,Where::play,grip(1),swing,false,true)==rt,"RT stopped before the game had it");
+        // ...until the line has gone and Spidy's web carries him; with no web found RT goes on.
+        P missed=play;
+        check(step(play,Where::play,grip(1),{},false,true)==State{},"RT went on under Spidy's own flight");
+        check(step(missed,Where::play,grip(1),{})==rt,"the game's own swing let go of him");
+        // Only the web's button: the trigger is a web ball's, and another line's grip is Spidy's.
+        P others;
+        check(step(others,Where::play,pull(1),swing)==State{} && step(others,Where::play,grip(0),strike)==State{} &&
+                  step(others,Where::play,face(buttonX),swing)==State{},"another control was taken in VR play");
+        // With the phone or the gadget wheel out nothing begins; a menu ends everything.
+        P busy;
+        check(step(busy,Where::passing,grip(0),swing)==State{},"a grip was taken with the phone out");
+        check(sent(busy,Where::away,grip(0),swing)==State{leftShoulder} && !busy.claimed(),
+              "a menu's bumper was taken for a line that stands behind it");
+        P opened;
+        sent(opened,Where::stopped,grip(0),swing);
+        check(sent(opened,Where::away,grip(0),swing)==State{leftShoulder},"a claim went on into a menu");
+        // Prompts that are no VR wording keep the Xbox controller's names there.
+        P icons;
+        check(sent(icons,Where::stopped,grip(1),{0,false,true})==State{rightShoulder},"the game's own icon was changed");
+        // Garbage in nothing out.
+        P bad;
+        auto broken=still();
+        broken.hands[0].squeeze=broken.hands[1].trigger=std::numeric_limits<float>::quiet_NaN();
+        broken.hands[1].stickX=broken.hands[1].stickY=std::numeric_limits<float>::quiet_NaN();
+        broken.hands[0].grip.position.x=std::numeric_limits<float>::quiet_NaN();
+        check(bad.update(std::numeric_limits<float>::quiet_NaN(),Where::stopped,broken,false,strike,false)==State{},
+              "a NaN pressed something");
+    });
+    test("what the lines in VR wording ask for is told from the rest", [] {
+        using namespace prompt_buttons;
+        // The two marks go through a packed ask with the rest.
+        Demand d{padX,false,true,true};
+        d.worded=d.web=true;
+        check(unpack(pack(d))==d && (pack(d)>>30)==3,"a packed ask lost its marks");
+        check((pack(Demand{padX,false,true,true})>>30)==0,"an ask with no marks has them");
+        Demand sum{padA};
+        sum|=d;
+        check(sum.worded && sum.web && sum.buttons==(padA|padX),"two asks together lost a mark");
+        // A trash can's throw stands beside the line about a web: the line's ask is its own.
+        Demand web{0,false,true};
+        web.worded=web.web=true;
+        LiveDemands live;
+        live.prompt(1000,14,pack(web),false);
+        live.marker(1000,7,pack(Demand{static_cast<uint16_t>(padLeftShoulder|padRightShoulder),false,false,true}),false);
+        live.available(1000,7,true);
+        live.text(1000,3,pack(Demand{padY}),false);
+        const auto all=live.demand(1100),said=live.demand(1100,true);
+        check(all.buttons==(padLeftShoulder|padRightShoulder|padY) && all.rightTrigger && all.worded && all.web,
+              "everything the game asks for");
+        check(said==web,"the line's own ask is not alone");
+        live.prompt(1200,14,0,true);
+        check(!live.demand(1300,true).any() && !live.demand(1300).worded && live.demand(1300).any(),
+              "a hidden line still asks");
+    });
     test("a real controller holding something down with nobody using it is set aside, one in use is not", [] {
         using namespace game_pad;
         const auto run=[](IdlePad& p,uint64_t& now,uint64_t ms,const State& real,bool vr){
@@ -13073,6 +14256,38 @@ int main() {
         P vaccine;
         check(step(vaccine,both,Demand{prompt_buttons::padLeftShoulder})==State{leftShoulder},"LB did not go out");
         check(vaccine.claimed()==P::leftBall,"the right ball was claimed for a prompt that names none of it");
+        // The game's shot is its RB let go within a quarter of a second (measured on December 30): a pull sends a
+        // tap of it, whatever its own length, beside the LT held for as long as its trigger is, and once a pull.
+        const auto shotFor=[&](P& p,Demand d,float pull,float rest){
+            P::Input in;in.balls[0]=1;
+            float out=0;
+            const int frames=static_cast<int>(std::lround((pull+rest)/dt));
+            for(int i=0;i<frames;++i){
+                in.balls[1]=i*dt<pull?1.f:0.f;
+                const State s=step(p,in,d);
+                check(s.leftTrigger==(d.leftTrigger?255:0),"the aim was let go under the shot");
+                out+=(s.buttons&rightShoulder)?dt:0;
+            }
+            return out;
+        };
+        P gun;
+        near(shotFor(gun,leaks,.6f,.2f),shotSeconds,.02f);
+        near(shotFor(gun,leaks,.6f,.2f),shotSeconds,.02f);
+        near(shotFor(gun,leaks,.03f,.3f),shotSeconds,.02f);
+        check(gun.presses()==4,"a pull was not one shot");
+        check(shotSeconds<.2f,"a shot longer than the game takes for a tap");
+        // The word hold is LT's where both are named ("Hold [BTN_LT] and tap [BTN_RB]"), and RB's where it is
+        // alone ("Hold [BTN_RB] to Hack"): then for as long as the trigger is held.
+        Demand sealing=leaks;sealing.hold=true;
+        P seal;
+        near(shotFor(seal,sealing,.6f,.2f),shotSeconds,.02f);
+        P hack;
+        near(shotFor(hack,Demand{prompt_buttons::padRightShoulder,false,false,true},.6f,.2f),.6f,.03f);
+        // The trigger stays the game's until it is let go: no web ball of Spidy's after the shot.
+        P spent;
+        for(int i=0;i<30;++i)step(spent,both,leaks);
+        check(step(spent,both,leaks)==State{0,255} && spent.claimed()==(P::leftBall|P::rightBall),
+              "the trigger went back to the webs under the finger");
         // The throw by every trash can on a street, "[ACTION_WEB_YANK] (Hold) Throw": both bumpers, X's to send
         // (October 24), and the web-ball buttons stay the webs'.
         const Demand throwing{static_cast<uint16_t>(prompt_buttons::padLeftShoulder|prompt_buttons::padRightShoulder),
@@ -16251,7 +17466,8 @@ int main() {
             command.flags = crawl | crawlPlanted | crawlHandSync | crawlHandFlags(hands);
             check(validCrawl(command), "confirmed wall hands invalidated the current crawl packet");
             check(crawlHandMask(command.flags) == hands, "left/right attachment flags changed sides");
-            check(sizeof(command) == 328 && commandFormat(9, commandBytesV10) && commandFormat(17, sizeof(command)),
+            check(sizeof(command) == 344 && commandFormat(9, commandBytesV10) &&
+                      commandFormat(newestCommand, sizeof(command)),
                   "wall flags changed the ABI");
         }
         command.flags &= ~crawlHandSync;
@@ -19174,7 +20390,7 @@ int main() {
             command.flags = crawl | crawlPlanted | crawlHandSync | crawlHandFlags(hands);
             check(validCrawl(command), "confirmed wall hands invalidated the current crawl packet");
             check(crawlHandMask(command.flags) == hands, "left/right attachment flags changed sides");
-            check(sizeof(command) == 328 && commandFormat(9, 272), "wall flags changed the ABI");
+            check(sizeof(command) == 344 && commandFormat(9, 272), "wall flags changed the ABI");
         }
         command.flags &= ~crawlHandSync;
         check(!validCrawl(command), "support flags accepted outside hand-synced crawling");
@@ -21588,7 +22804,7 @@ int main() {
         using namespace native_body;
         Command c; c.flags = bodyOn | wallRun | airborne;
         c.crawlNormal = {0, 0, 1}; c.crawlAhead = {0, 1, 0}; c.crawlMotion = 6;
-        check(c.version == 17 && commandFormat(14, 272) && commandFormat(15, 288),
+        check(c.version == newestCommand && commandFormat(14, 272) && commandFormat(15, 288),
               "new run-angle format rejected");
         for (float angle : {0.f, .85f, 1.3962634f}) {
             c.crawlDistance = angle; check(validCrawl(c), "angle rejected");
@@ -21733,7 +22949,7 @@ int main() {
         using namespace native_body;
         Command c; c.flags = bodyOn | wallRun | airborne;
         c.crawlNormal = {0, 0, 1}; c.crawlAhead = {1, 0, 0}; c.crawlMotion = 8;
-        check(c.version == 17 && commandFormat(15, 288) && commandFormat(14, 272) &&
+        check(c.version == newestCommand && commandFormat(15, 288) && commandFormat(14, 272) &&
               !commandFormat(15, 272) && !commandFormat(14, 288) && validCrawl(c), "body formats changed");
         c.runBank = 3; check(!validCrawl(c), "bad bank accepted"); c.runBank = .85f;
         c.runLean = 2; check(!validCrawl(c), "bad lean accepted"); c.runLean = .5f;
@@ -22563,9 +23779,24 @@ int main() {
         c.flags = bodyOn | airborne | legs;
         c.legTuck = .5f;
         c.legShare = .8f;
-        check(c.version == 17 && sizeof(c) == 328 && commandFormat(17, 328) && commandFormat(16, 304) &&
-                  !commandFormat(16, 328) && !commandFormat(17, 304) && validCrawl(c) && legsCommand(c),
+        check(commandFormat(17, 328) && commandFormat(16, 304) && !commandFormat(16, 328) &&
+                  !commandFormat(17, 304) && validCrawl(c) && legsCommand(c),
               "the legs' command is not taken");
+        // Version 18: a hand round the phone, the other one's finger out to touch it.
+        check(c.version == 18 && sizeof(c) == 344 && commandFormat(18, 344) && !commandFormat(18, 328) &&
+                  !commandFormat(17, 344),
+              "the phone's grip is not in the command");
+        for (const float share : {-.1f, 1.1f, std::numeric_limits<float>::quiet_NaN()}) {
+            c.hold[1] = share;
+            check(!validCrawl(c), "a grip that is no share of one");
+            c.hold[1] = 0;
+            c.point[0] = share;
+            check(!validCrawl(c), "a pointing hand that is no share of one");
+            c.point[0] = 0;
+        }
+        c.hold[1] = c.point[0] = 1;
+        check(validCrawl(c), "a hand round the phone and one that points at it are refused");
+        c.hold[1] = c.point[0] = 0;
         c.legWay = {0, -2, 0};
         check(!validCrawl(c), "a way that is no direction");
         c.legWay = {0, -1, 0};
@@ -22857,6 +24088,168 @@ int main() {
             }
         }
     });
+    test("body: the hand that points at the phone has its index finger out, the rest a fist", [&] {
+        for(const bool odd:{false,true}){
+            auto b=testBody(odd,true);
+            // From the open hand and from a fist (a grip held to point with) alike; and half of the way.
+            for(const auto [fist,point]:{std::pair{0.f,1.f},std::pair{1.f,1.f},std::pair{0.f,.5f}}){
+                auto t=heroHandsOut(fist);
+                t.hands[0].point=t.hands[1].point=point;
+                // The web's hand has no say in it.
+                t.hands[0].shoot=t.hands[1].shoot=point;
+                body::Config c;c.hideHead=false;
+                body::State s;
+                const auto pose=solved(b,t,s,c);
+                for(int side=0;side<2;++side){
+                    const auto& arm=b.rig.arms[side];
+                    const auto& fingers=arm.fingers;
+                    near(length(b.at(pose,arm.hand)-wristOf(t.hands[side],side)),0,1e-3f);
+                    if(point<1)continue;
+                    for(size_t f=0;f<fingers.size();++f)
+                        for(size_t k=1;k<=3;++k)
+                            near(bendOf(b,pose,fingers[f],k,heroHinge(b,pose,fingers[f],side)),
+                                 (f?c.fistBend:c.pointBend)[k-1],.02f);
+                    const Vec3 along=normalized(b.at(pose,arm.finger)-b.at(pose,arm.hand));
+                    check(dot(normalized(b.at(pose,fingers[0][4])-b.at(pose,fingers[0][1])),along)>.9f,
+                          "the finger does not point");
+                    // Its tip is by far the foremost of the hand.
+                    for(size_t f=1;f<fingers.size();++f)
+                        check(dot(b.at(pose,fingers[0][4])-b.at(pose,fingers[f][4]),along)>.05f,
+                              "another finger would touch first");
+                    // The thumb on the middle finger's middle bone, not on the finger that is out.
+                    const auto* thumb=heroThumbs[side];
+                    const Vec3 onto=(b.at(pose,fingers[1][2])+b.at(pose,fingers[1][3]))/2+heroPalm(b,pose,side)*c.thumbRest;
+                    check(length(b.at(pose,thumb[3])-onto)<.012f,"the thumb is not on the middle finger");
+                }
+            }
+            // Round the phone, a hand does not point.
+            auto t=heroHandsOut(0);
+            t.hands[1].hold=1;
+            body::Config c;c.hideHead=false;
+            body::State s,p;
+            const auto held=solved(b,t,s,c);
+            t.hands[1].point=1;
+            check(solved(b,t,p,c)==held,"the hand that has the phone let go of it to point");
+        }
+    });
+    test("body: a finger that comes to the phone's glass stops on it, and its hand with it", [&] {
+        for(const bool odd:{false,true})for(const int holder:{0,1}){
+            auto b=testBody(odd,true);
+            const int other=1-holder,tip=b.rig.arms[other].fingers[0].back();
+            body::Config c;c.hideHead=false;
+            // The same without the glass: where the player's own hand has it.
+            body::Config bare=c;bare.glassRest=-1;
+            const auto way=[&](const std::vector<float>& pose,int joint,Vec3 local){
+                return body::Pose(const_cast<float*>(pose.data()),static_cast<int>(b.rig.parent.size())).direction(joint,local);
+            };
+            // The phone as native_phone.cpp lays it in that hand.
+            struct Phone{Vec3 right,up,out,at;};
+            const auto phoneIn=[&](const std::vector<float>& pose){
+                const auto l=phone_grip::lie({b.rig.handFingers[holder],b.rig.handPalm[holder],b.rig.handThumb[holder]});
+                const int hand=b.rig.arms[holder].hand;
+                Phone p;p.out=normalized(way(pose,hand,l.out));
+                const Vec3 up=way(pose,hand,l.up);
+                p.up=normalized(up-p.out*dot(up,p.out));p.right=cross(p.up,p.out);
+                p.at=b.at(pose,hand)+way(pose,hand,l.centre);
+                return p;
+            };
+            // The fingertip in its frame, from the glass.
+            const auto over=[&](const std::vector<float>& pose){
+                const auto p=phoneIn(pose);
+                const Vec3 off=b.at(pose,tip)-p.at;
+                return Vec3{dot(off,p.right),dot(off,p.up),dot(off,p.out)-phone_model::halfDepth};
+            };
+            auto t=heroHandsOut(0);
+            t.hands[holder].hold=t.hands[other].point=1;
+            {
+                // Its knuckles into the screen, its thumb up.
+                body::State s;
+                const Vec3 y=phoneIn(solved(b,t,s,bare)).out,z=normalized(Vec3{0,-1,0}+y*y.y);
+                t.hands[other].orientation=body::fromAxes(cross(y,z),y,z);
+            }
+            // The other hand's finger there, by the player's hand.
+            const auto at=[&](Vec3 want,float point=1){
+                auto to=t;
+                for(int k=0;k<4;++k){
+                    body::State s;
+                    const auto pose=solved(b,to,s,bare);
+                    const auto p=phoneIn(pose);
+                    const Vec3 miss=want-over(pose);
+                    to.hands[other].grip+=p.right*miss.x+p.up*miss.y+p.out*miss.z;
+                }
+                body::State s;
+                near(length(over(solved(b,to,s,bare))-want),0,2e-4f);
+                to.hands[other].point=point;
+                return to;
+            };
+            const int hand=b.rig.arms[other].hand;
+            body::State s;body::Result r;
+            // One frame of ninety a second; anew: of a body long there, whose other hand has not been near it.
+            const auto frame=[&](const body::Targets& to,const body::Config& with,body::State& state){
+                auto pose=b.rest;
+                body::Pose view(pose.data(),static_cast<int>(b.rig.parent.size()));
+                r=body::solve(view,b.rig,to,with,state,true,1.f/90);
+                return pose;
+            };
+            const auto anew=[&]{
+                auto none=t;none.hands[holder].hold=0;
+                s={};solved(b,none,s,c);
+                check(!s.glass.known,"with no phone there was a glass");
+            };
+            anew();
+            // Down onto it, on into it by six centimetres and out again.
+            for(const float z:{.04f,.01f,.0045f,.002f,-.005f,-.02f,-.06f,-.03f,0.f,.012f,.05f}){
+                const Vec3 want{.01f,-.02f,z};
+                const auto to=at(want);
+                const auto pose=frame(to,c,s);
+                const float held=r.heldBack;
+                body::State clean=s;
+                const auto own=frame(to,bare,clean);
+                const Vec3 seen=over(pose);
+                near(seen.x,want.x,5e-4f);near(seen.y,want.y,5e-4f);
+                near(seen.z,std::max(z,c.glassRest),5e-4f);
+                near(held,std::max(c.glassRest-z,0.f),5e-4f);
+                // The hand turned as the player has it, and the phone where it was.
+                for(const Vec3 axis:{b.rig.handFingers[other],b.rig.handPalm[other]})
+                    near(length(way(pose,hand,axis)-way(own,hand,axis)),0,1e-3f);
+                near(length(phoneIn(pose).at-phoneIn(own).at),0,1e-5f);
+                if(z>c.glassRest)check(pose==own,"over the glass, it had a hand in the pose");
+            }
+            const auto back=[&](Vec3 want,float point=1){frame(at(want,point),c,s);return r.heldBack;};
+            // A quick one, over it in one frame and through it in the next.
+            anew();back({0,0,.06f});near(back({0,0,-.03f}),.034f,5e-4f);
+            // From behind the phone, or in past its edge, it is no finger on the glass, until it has been in front.
+            anew();
+            for(const Vec3 from:{Vec3{0,0,-.03f},Vec3{0,.02f,-.008f}})check(back(from)==0,"one behind the phone was pulled through it");
+            back({0,0,.02f});near(back({0,0,-.01f}),.014f,5e-4f);
+            anew();
+            for(const Vec3 from:{Vec3{.09f,0,.03f},Vec3{.09f,0,-.03f},Vec3{.02f,0,-.03f}})
+                check(back(from)==0,"one past the edge was pulled out through the screen");
+            // Slid off an edge that deep, the hand goes on to the player's own over a tenth of a second.
+            anew();back({0,0,.02f});
+            float was=back({.03f,0,-.03f});
+            near(was,.034f,5e-4f);
+            int frames=0;
+            for(float now=back({.07f,0,-.03f});now>0;now=back({.07f,0,-.03f}),++frames){
+                check(now<was&&was-now<.034f/8,"off the edge the hand jumped");
+                was=now;
+            }
+            check(frames>=7&&frames<=10,"it let go of the hand too soon or too late");
+            check(back({0,0,-.03f})==0,"back under the glass from the side, it was pulled out of it");
+            // As far as the hand points; and with no phone in the other, none of it.
+            anew();back({0,0,.02f});
+            const auto hardly=at({0,0,-.02f},.2f);
+            body::State clean=s;
+            const float deep=c.glassRest-over(frame(hardly,bare,clean)).z;
+            frame(hardly,c,s);
+            check(deep>.01f,"the finger is not into the phone");
+            near(r.heldBack,deep*.6f,5e-4f);
+            check(back({0,0,-.02f},0)==0,"a hand that does not point was stopped");
+            auto none=at({0,0,-.02f});none.hands[holder].hold=0;
+            frame(none,c,s);
+            check(r.heldBack==0&&!s.glass.known,"with no phone there was a glass");
+        }
+    });
     test("body: the web-shooting hand presses its two middle fingers into the palm and keeps the rest out", [&] {
         for(const bool odd:{false,true}){
             auto b=testBody(odd,true);
@@ -23066,6 +24459,44 @@ int main() {
         near(body_calibration::height(1.758f),1.878f,1e-3f);
         near(body_calibration::height(seated::eyeHeight(170)),1.7f,1e-4f);
     });
+    test("calibration: the instructions wait for a standstill and leave with him", [] {
+        body_calibration::Standstill s;
+        const Vec3 street{100,1,50};
+        check(!s.ready(),"ready before a frame");
+        // A new game's first swing (December 30): VR shows him falling for eight seconds, then in the game's
+        // swing, then landed and let go of the web.
+        uint64_t now=5000;
+        for(int i=0;i<800;++i,now+=10)s.update(true,false,street+Vec3{0,40-.05f*i,0},now),check(!s.ready(),"in a fall");
+        for(int i=0;i<200;++i,now+=10)s.update(true,true,street,now),check(!s.ready(),"on a web, or in a fight");
+        // Standing: a moment later, the idle's sway no matter; a step starts the moment over.
+        const auto stand=[&](Vec3 at,int ms){for(int i=0;i<ms;i+=10,now+=10)s.update(true,false,at+Vec3{.05f*(i/10%2),0,0},now);};
+        stand(street,1400);
+        check(!s.ready(),"at once");
+        stand(street+Vec3{.4f,0,0},1400);
+        check(!s.ready(),"a step did not count");
+        stand(street+Vec3{.4f,0,0},200);
+        check(s.ready(),"standing still was not enough");
+        // Up: they stay through a lean or a step, not off an edge, at another checkpoint, on a web or in a fight.
+        s.begin();
+        check(!s.left(),"left as they came up");
+        s.update(true,false,street+Vec3{1.1f,0,0},now);
+        check(!s.left(),"a step took them away");
+        s.update(true,false,street+Vec3{.4f,-1.5f,0},now);
+        check(s.left(),"they stayed in a fall");
+        s.update(true,false,street+Vec3{-60,47,0},now);
+        check(s.left(),"they stayed at another checkpoint");
+        s.update(true,false,street+Vec3{.4f,0,0},now);
+        check(!s.left(),"he is back there");
+        s.update(true,true,street+Vec3{.4f,0,0},now);
+        check(s.left(),"they stayed in a fight");
+        // A pause holds the count: it starts over as play is back.
+        stand(street,1600);
+        check(s.ready(),"he stands again");
+        s.update(false,false,street,now);
+        check(!s.ready(),"ready in a pause");
+        stand(street,1400);
+        check(!s.ready(),"the pause counted");
+    });
     test("calibration: a short lapse pauses the hold, a longer one starts it over", [] {
         body_calibration::Calibration c;c.start();
         hold(c,tPose(1.62f,.6f),45);
@@ -23184,7 +24615,7 @@ int main() {
     test("overlay text: capitals, digits and punctuation in strokes on the text's plane", [] {
         for(const char* text:{"BODY CALIBRATION","STAND TALL, LOOK AHEAD","ARMS STRAIGHT OUT TO THE SIDES",
                               "PRESS B TO SKIP","HEIGHT 1.88 M","SPIDER-MAN NOW HAS YOUR SIZE",
-                              "REDO IT IN SETTINGS, SPIDY VR","0123456789%:()!?+=/<>'"})
+                              "REDO IT IN SETTINGS, VR SETUP","0123456789%:()!?+=/<>'"})
             for(const char* c=text;*c;++c)check(*c==' '||drawable(*c),"a character the panel uses has no glyph");
         for(int h=0;h<=static_cast<int>(body_calibration::Hint::floor);++h)
             for(const char* c=body_calibration::hintText(static_cast<body_calibration::Hint>(h));*c;++c)
@@ -23548,9 +24979,31 @@ int main() {
         const auto one=[&](Fight& f,Refusal r,const char* what){
             check(total(f)==0,"counted before the swing ended");
             f.rest(.2f);
+            check(total(f)==0,"counted while the hand may yet shoot a web");
+            f.rest(.2f);
             check(of(f,r)==1&&total(f)==1&&f.strike.lastRefused()==r,what);
         };
-        { Fight f=marked();check(!f.punch({0,0,-1},2.1f),"a slow fist struck");one(f,Refusal::weak,"too slow"); }
+        // A slow fist, `metres` far, straight at him.
+        const auto slow=[&](Fight& f,float metres,float speed=2.1f){
+            for(float at=0;at<metres;at+=speed/90)
+                check(!f.sample({.2f,1.4f,-.15f-at},{0,0,-speed},true,0,nullptr),"a slow fist struck");
+        };
+        { Fight f=marked();slow(f,.45f);one(f,Refusal::weak,"too slow"); }
+        // An arm brought up into the guard, or back to it after a pull, is no punch, however often.
+        { Fight f=marked();for(int i=0;i<5;++i){slow(f,.22f);f.rest(.5f);}
+          check(total(f)==0,"an arm brought up counted as a slow punch"); }
+        // Nor is an arm that goes out to shoot a web: pressed right after it stopped, or on its way.
+        {
+            Fight f=marked();slow(f,.5f);f.rest(.15f);f.web=1;f.rest(.5f);f.web=0;f.rest();
+            check(total(f)==0,"an arm put out to aim a web counted as a slow punch");
+            Fight on=marked();slow(on,.35f);on.web=1;slow(on,.2f);on.rest(.5f);on.web=0;on.rest();
+            check(total(on)==0,"a web shot on the way out counted as a slow punch");
+            Fight wide=marked();check(!wide.punch({1,0,-.3f},5),"a fist far aside struck");
+            wide.rest(.1f);wide.web=1;wide.rest(.5f);wide.web=0;wide.rest();
+            check(total(wide)==0,"an arm thrown out to swing away counted as a punch");
+            // The next swing counts again.
+            slow(wide,.45f);one(wide,Refusal::weak,"too slow, after a web");
+        }
         // A short hook from the right, and a fist drawn back, which is no try at him at all.
         { Fight f=marked();for(int i=0;i<3;++i)
               check(!f.sample(Vec3{.4f-.05f*i,1.4f,-.15f},{-4.8f,0,-1.4f},true,0,nullptr),"a hook struck");
@@ -23566,6 +25019,9 @@ int main() {
           one(f,Refusal::sight,"behind a wall"); }
         { Fight f=marked();f.targets.push_back({8,{5,0,-2},1.8f,.3f,false});
           check(!f.punch({4.8f,-.5f,-1.85f},5),"struck another");one(f,Refusal::other,"at another enemy"); }
+        // Two swings close together: each counts, the first at once as the second ends.
+        { Fight f=marked();slow(f,.45f);f.rest(.05f);check(!f.punch({1,0,-.3f},5),"a fist far aside struck");f.rest();
+          check(of(f,Refusal::weak)==1&&of(f,Refusal::aside)==1&&total(f)==2,"one of two quick swings was lost"); }
         // Nobody marked, with a fight on: the look has nobody.
         { Fight f;f.targets.clear();f.wish.fight=true;f.rest();check(!f.punch({0,0,-1},5),"struck nobody");
           one(f,Refusal::unmarked,"nobody marked"); }
@@ -23578,6 +25034,7 @@ int main() {
             f.strike.step(1.f/90,f.feet,true,&f.targets[0]);
             fists[0]={true,{-.2f,1.4f,-.15f},{},true,0,0};
             f.strike.open(1.f/90,fists,f.head(),f.feet,f.targets,f.open,f.wish);
+            f.rest();
             check(of(f,Refusal::cooldown)==1&&total(f)==1,"a fist during a strike's flight");
         }
     });
@@ -24601,15 +26058,16 @@ int main() {
         };
         CameraLook loose, close;
         check(loose.update(off(4), {0, 0, -1}, true) == 0, "the head's band turned the camera 4 degrees off");
-        check(close.update(off(4), {0, 0, -1}, true, true) > 0, "the eyes' band left the camera 4 degrees off");
-        check(close.update(off(1.5f), {0, 0, -1}, true, true) > 0, "the eyes' band stopped short of a degree");
-        check(close.update(off(.6f), {0, 0, -1}, true, true) == 0, "the eyes' band kept turning within a degree");
-        check(close.update(off(-2), {0, 0, -1}, true, true) == 0 &&
-                  close.update(off(-3), {0, 0, -1}, true, true) < 0,
+        const auto& eyes = CameraLook::eyes;
+        check(close.update(off(4), {0, 0, -1}, true, eyes) > 0, "the eyes' band left the camera 4 degrees off");
+        check(close.update(off(1.5f), {0, 0, -1}, true, eyes) > 0, "the eyes' band stopped short of a degree");
+        check(close.update(off(.6f), {0, 0, -1}, true, eyes) == 0, "the eyes' band kept turning within a degree");
+        check(close.update(off(-2), {0, 0, -1}, true, eyes) == 0 &&
+                  close.update(off(-3), {0, 0, -1}, true, eyes) < 0,
               "at rest it starts again past 2.5 degrees, the other way");
         game_pad::CameraPitch pitch;
         check(pitch.update(normalized(Vec3{0, .07f, -1}), {0, 0, -1}, true) == 0 &&
-                  pitch.update(normalized(Vec3{0, .07f, -1}), {0, 0, -1}, true, true) > 0,
+                  pitch.update(normalized(Vec3{0, .07f, -1}), {0, 0, -1}, true, eyes) > 0,
               "the pitch's close band");
         EyeZip z;
         check(!z.update(.01f, false, true, 20, 0), "no stick, no zip");
@@ -24636,6 +26094,74 @@ int main() {
         near(length(game_pad::cameraLookAt(camera, point, true, gaze) - normalized(point - camera)), 0);
         near(length(game_pad::cameraLookAt(camera, point, false, gaze) - gaze), 0);
         near(length(game_pad::cameraLookAt(camera, camera + Vec3{0, 0, -.5f}, true, gaze) - gaze), 0);
+    });
+    test("while the game aims, its camera's middle goes closely onto what the head looks at", [] {
+        using game_pad::CameraLook;
+        // Its LT alone is its aim: a prompt's shot, its photo camera, a zip held on. LT + RT is the zip itself.
+        check(game_pad::gameAims({0, 255}) && game_pad::gameAims({game_pad::rightShoulder, 255}) &&
+                  !game_pad::gameAims({0, 255, 255}) && !game_pad::gameAims({}) && !game_pad::gameAims({0, 40}),
+              "when the game aims");
+        // The gallery's stealth lesson: the player on a truss, a point on the floor 8 m down to shoot a web at, and
+        // the game's camera behind and above him, which answers the stick as it does aiming (measured on
+        // December 30, degrees a second by the tilt; the pitch half as fast), a twentieth of a second late.
+        const auto answers = [](float stick) {
+            const float at[][2] = {{0, 0},      {.45f, .6f}, {.5f, 4},   {.55f, 7},
+                                   {.6f, 11},   {.7f, 23},   {.8f, 48},  {.9f, 131}, {1, 160}};
+            const float tilt = std::abs(stick);
+            for (size_t i = 1; i < std::size(at); ++i)
+                if (tilt <= at[i][0])
+                    return std::copysign(std::lerp(at[i - 1][1], at[i][1],
+                                                   (tilt - at[i - 1][0]) / (at[i][0] - at[i - 1][0])),
+                                         stick);
+            return std::copysign(160.f, stick);
+        };
+        const Vec3 head{.25f, 8.78f, 1365.54f}, point{.37f, 1, 1362.72f}, camera{.21f, 10.85f, 1366.21f};
+        const Vec3 look = normalized(point - head);
+        const float dt = 1.f / 90, turned = 57.29578f;
+        const auto settle = [&](Vec3 wanted, float yaw, float pitch, float& seconds) {
+            CameraLook side;
+            game_pad::CameraPitch down;
+            float yawRate = 0, pitchRate = 0, within = 0;
+            Vec3 ahead{};
+            seconds = 0;
+            for (int i = 0; i < 360 && within < .3f; ++i) {
+                ahead = {std::cos(pitch / turned) * std::sin(yaw / turned), std::sin(pitch / turned),
+                         -std::cos(pitch / turned) * std::cos(yaw / turned)};
+                const float x = side.update(wanted, ahead, true, CameraLook::shot);
+                const float y = down.update(wanted, ahead, true, CameraLook::shot);
+                yawRate += (answers(x) - yawRate) * std::min(1.f, dt / .05f);
+                pitchRate += (answers(y) * .48f - pitchRate) * std::min(1.f, dt / .05f);
+                yaw += yawRate * dt;
+                pitch += pitchRate * dt;
+                within = x == 0 && y == 0 ? within + dt : 0;
+                seconds += dt;
+            }
+            seconds -= within;
+            return ahead;
+        };
+        const auto lands = [&](Vec3 way) { return camera + way * ((point.y - camera.y) / way.y); };
+        const Vec3 wanted = game_pad::cameraLookAt(camera, point, true, look);
+        float seconds = 0;
+        for (const float yaw : {-40.f, 0.f, 25.f}) {
+            const Vec3 web = lands(settle(wanted, yaw, -20, seconds));
+            check(length(web - point) < .3f, "the web landed beside what the head looks at");
+            check(seconds < 1.6f, "the game's camera was too long on its way");
+        }
+        // 4 degrees short of it, where a glance leaves the camera, the web was past the ring, 0.7 m in radius.
+        const float rest = std::asin(look.y) + CameraLook::stopDegrees / turned;
+        check(length(lands({0, std::sin(rest), -std::cos(rest)}) - point) > .7f, "a glance's band was close enough");
+        // A thing 3 m ahead at the eyes' height: the camera looks down at it, not level over it as the head does.
+        const Vec3 ahead = head + Vec3{0, 0, -3};
+        check(game_pad::cameraLookAt(camera, ahead, true, {0, 0, -1}).y < -.45f, "the camera looked over it");
+        // Closer than a glance, and at rest once there.
+        CameraLook shot;
+        const auto off = [&](float degrees) {
+            return Vec3{std::sin(degrees / turned), 0, -std::cos(degrees / turned)};
+        };
+        check(shot.update(off(2), {0, 0, -1}, true, CameraLook::shot) > 0 &&
+                  shot.update(off(.4f), {0, 0, -1}, true, CameraLook::shot) == 0 &&
+                  shot.update(off(1), {0, 0, -1}, true, CameraLook::shot) == 0,
+              "the shot's band");
     });
     test("web shooter configuration rejects invalid tuning", [] {
         auto bad = [](auto change) {
@@ -25534,19 +27060,14 @@ int main() {
                   !withTabOnly({}, "pc_media=0\n").pcMedia,
               "spidy_vr.ini does not keep PC MEDIA as pc_media");
     });
-    test("PC MEDIA: the song and its app as the phone shows them, and the app's mixer sessions", [] {
-        check(phoneMediaSong("The Killers", "Mr. Brightside") == "The Killers - Mr. Brightside",
-              "ARTIST - TITLE, the title's dot kept");
-        check(phoneMediaSong("", "Intro") == "Intro" && phoneMediaSong("Daft Punk", "") == "Daft Punk" &&
-                  phoneMediaSong("", "") == "SONG",
-              "a title or artist alone, or SONG");
-        check(phoneMediaSong("Beyonc\xc3\xa9", "Halo") == "Beyonce - Halo", "an accented letter as its letter");
+    test("PC MEDIA: the song's app as the phone shows it, and the app's mixer sessions", [] {
         check(phoneMediaSource("Spotify.exe") == "SPOTIFY", "Spotify's desktop app");
         check(phoneMediaSource("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify") == "SPOTIFY", "Spotify's Store app");
         check(phoneMediaSource("MSEdge") == "EDGE" && phoneMediaSource("Chrome") == "CHROME", "the browsers");
         check(phoneMediaSource("308046B0AF4A39CB") == "PC" && phoneMediaSource("") == "PC",
               "a hash for a name, or none: PC");
         check(phoneMediaSource("C:\\Program Files\\Foo\\foobar2000.exe") == "FOOBAR2000", "a path: its file");
+        check(phoneMediaSource("com.squirrel.TIDAL.TIDAL") == "TIDAL", "a name with its maker's in front");
         check(phoneMediaAppMatches("Spotify.exe", "C:\\Users\\me\\AppData\\Roaming\\Spotify\\Spotify.exe") &&
                   phoneMediaAppMatches("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "Spotify.exe") &&
                   phoneMediaAppMatches("MSEdge", "msedge.exe") && phoneMediaAppMatches("Chrome", "chrome.exe"),
@@ -25554,24 +27075,6 @@ int main() {
         check(!phoneMediaAppMatches("Spotify.exe", "chrome.exe") && !phoneMediaAppMatches("Spotify.exe", "") &&
                   !phoneMediaAppMatches("Spotify.exe", "sp.exe"),
               "another app's process, none, or a name too short to tell");
-    });
-    test("PC MEDIA: MUSIC shows what the PC plays, NOTHING PLAYING without it", [] {
-        PhoneView view;
-        view.open = true;
-        view.screen = PhoneScreen::music;
-        view.age = 1;
-        view.pcMedia = true;
-        std::vector<Vertex> none, playing, folder;
-        appendPhoneScreen(none, view);
-        view.tracks = 1;
-        view.playing = true;
-        strncpy_s(view.song, "THE KILLERS - MR. BRIGHTSIDE", _TRUNCATE);
-        strncpy_s(view.source, "SPOTIFY", _TRUNCATE);
-        appendPhoneScreen(playing, view);
-        view.pcMedia = false;
-        appendPhoneScreen(folder, view);
-        check(!none.empty() && playing.size() > none.size(), "the song and its app drawn");
-        check(playing.size() != folder.size(), "PC MEDIA's screen as the Music folder's");
     });
     test("combat visuals choice persists without disabling punching or web aiming", [] {
         using namespace vr_settings;
@@ -25704,7 +27207,8 @@ int main() {
                   "jump=0\nsoft_landing=0\nspidy_run=0\nspidy_run_from_standing=0\nweb_aim_source=0\nforearm_"
                   "blend=100\nweb_landing_smooth=0\nweb_landing_impact_speed=24\nsteady_states=0\ncombat_"
                   "responsive=0\nspidy_run_jump=1\nforearm_aim_limit=180\npalm_shooters=0\nweb_lines=0\nair_"
-                  "fists=1\ncomfort_vignette=0\nstand_on_walls=1\ncombat_lesson=0\nswing_legs=0\npump_sprint=0\n",
+                  "fists=1\ncomfort_vignette=0\nstand_on_walls=1\ncombat_lesson=0\nswing_legs=0\npump_sprint=0\n"
+                  "menu_costume=1\nphone_in_game=1\n",
               "the defaults' text");
         Values changed = defaults;
         changed.recordingFov = 140;
@@ -25734,6 +27238,8 @@ int main() {
         changed.seated = true;
         changed.eyeAim = 3;
         changed.flipReprojection = true;
+        changed.menuCostume = false;
+        changed.phoneInGame = false;
         check(withTabOnly(defaults, tabOnlyText(changed)) == sanitized(changed),
               "the settings did not come back");
         check(withTabOnly(defaults, "height_cm=40\n").heightCm == 120 &&
@@ -27662,6 +29168,15 @@ int main() {
         health.reset();
         check(health.fraction() == 1 && health.update(50) == 0 && health.fraction() == 1,
               "a new hero measured by the last");
+        // By the most he can have, where the game says it: hurt from the first reading on, and after a level more.
+        health.reset();
+        check(health.update(20, 100) == 0 && std::abs(health.fraction() - .2f) < 1e-6f, "a game loaded with him hurt");
+        near(health.update(10, 100), .1f);
+        check(health.update(10, 110) == 0 && std::abs(health.fraction() - 10.f / 110) < 1e-6f, "a level more is a blow");
+        for (const float none : {0.f, -5.f, 4.f, 2e6f, std::numeric_limits<float>::quiet_NaN()}) {
+            health.reset();
+            check(health.update(50, none) == 0 && health.fraction() == 1, "measured by what is no maximum");
+        }
     });
     test("body haptics: jumps land on the waist, blows on the upper torso, grabs pull the shoulder", [] {
         // bHaptics' haptics team's notes of October 22.
@@ -27731,6 +29246,40 @@ int main() {
               "a grab's pull not faintly in its own shoulder");
     });
 #ifdef _WIN32
+    test("the game's memory is read as far as it is there, and no further", [&] {
+        // Four pages: the second and the third there, their neighbours not.
+        constexpr size_t page = 0x1000;
+        constexpr unsigned long reserve = 0x2000, commit = 0x1000, noAccess = 1, readWrite = 4, release = 0x8000;
+        auto* const all = static_cast<char*>(VirtualAlloc(nullptr, 4 * page, reserve, noAccess));
+        auto* const there = static_cast<char*>(VirtualAlloc(all + page, 2 * page, commit, readWrite));
+        check(all && there == all + page, "no pages to read");
+        std::memset(there, 'x', 2 * page);
+        const auto at = reinterpret_cast<uintptr_t>(there), end = at + 2 * page;
+        char out[64]{};
+        check(safe_read::copy(at, out, 64) && out[63] == 'x' && safe_read::copy(end - 64, out, 64) &&
+                  safe_read::copy(at + page - 32, out, 64),
+              "what is there was not read");
+        check(!safe_read::copy(at - 32, out, 64) && !safe_read::copy(end - 32, out, 64) &&
+                  !safe_read::copy(end, out, 1) && !safe_read::copy(0, out, 8) && !safe_read::copy(8, out, 8),
+              "what is not there was read");
+        // A text: to its own end, over the pages' edge too; one without an end, to the room's or to where nothing is.
+        std::memcpy(there + 10, "web", 4);
+        std::memcpy(there + page - 3, "spider", 7);
+        const auto reads = [&](uintptr_t from, size_t room, std::string_view want) {
+            std::memset(out, '?', sizeof(out));
+            return safe_read::text(from, out, room) == want.size() && std::string_view(out) == want &&
+                   (room == 64 || out[room] == '?');
+        };
+        check(reads(at + 8, 64, "xxweb") && reads(at + page - 3, 64, "spider") && reads(at + 13, 64, ""),
+              "a text was not read to its end");
+        check(reads(at + page - 3, 5, "spid") && reads(at + page - 3, 7, "spider") && reads(at + 8, 1, ""),
+              "a text ran over its room");
+        check(reads(end - 5, 64, "xxxxx") && reads(at + 100, 64, std::string(63, 'x')),
+              "a text without an end was not read as far as it goes");
+        check(reads(end, 64, "") && reads(at - 1, 64, "") && reads(0, 64, ""), "a text that is not there was read");
+        check(safe_read::text(at + 8, nullptr, 0) == 0, "no room at all");
+        VirtualFree(all, 0, release);
+    });
     test("the target scan knows a game class by what it derives from", [] {
         const auto base = reinterpret_cast<uintptr_t>(&__ImageBase);
         const auto classOf = [&](const std::unique_ptr<Component>& object) {
@@ -27901,6 +29450,30 @@ int main() {
               "another class was read as a body");
     });
 #endif
+    // A look's check draws its line from the game's camera, which in VR is not where the player looks from
+    // (native_sight.hpp): the stand-in for the player, read the way the game reads him.
+    test("native sight: a look's line starts at the eyes, whatever the game's camera", [] {
+        const auto at = [](const void* from, size_t offset, auto value) {
+            std::memcpy(&value, static_cast<const uint8_t*>(from) + offset, sizeof(value));
+            return value;
+        };
+        constexpr uintptr_t type = 0x7c30ff0;
+        const float eyes[3]{12.5f, 8.8f, 1365.6f};
+        native_sight::Looker looker(type, eyes);
+        const void* player = looker.record();
+        // 16799a0(record + 80, type): a table of +88 entries, a power of two, looked up from (type >> 4) on.
+        const auto count = at(player, 0x88, uint16_t{});
+        check(count == 1, "the table has not one component, so the game would walk the record's list");
+        const auto* entries = at(player, 0x80, static_cast<const uint8_t*>(nullptr));
+        const auto* entry = entries + 16 * (type >> 4 & (count - 1u));
+        check(at(entry, 0, uintptr_t{}) == type, "the camera's data is not found by its type");
+        const auto* camera = at(entry, 8, static_cast<const uint8_t*>(nullptr));
+        // 1676930(component): the owner's place; the check adds the camera's offset from it.
+        const auto* owner = at(at(camera, 8, static_cast<const uint8_t*>(nullptr)), 0, static_cast<const uint8_t*>(nullptr));
+        check(owner != nullptr, "the component has no owner");
+        for (size_t i = 0; i < 3; ++i)
+            near(at(owner, 0x30 + 4 * i, 0.f) + at(camera, 0x54 + 4 * i, 0.f), eyes[i]);
+    });
     // FLIP REPROJECTION (flip_reprojection.hpp). The user, October 29: head turns are smooth in the headset,
     // flips, spins and smooth turns judder; each pair went to OpenXR with the tracking pose it was rendered
     // from, and the runtime turns a pair only to the newer head.

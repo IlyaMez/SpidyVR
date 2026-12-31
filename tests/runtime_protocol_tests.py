@@ -1,6 +1,7 @@
 """Other PCs: Steam anywhere, any OpenXR runtime, and the launcher window's stop signal."""
 import ctypes as c
 import json
+import os
 import pathlib
 import signal
 import struct
@@ -92,6 +93,12 @@ class RuntimeTests(unittest.TestCase):
 
     def test_a_requested_runtime_must_exist_and_none_installed_is_explained(self):
         self.assertEqual(xr_runtime.choose(str(self.oculus)),self.oculus)
+        # A relative one is this folder's, not the game's, which opens it.
+        here=pathlib.Path.cwd()
+        try:
+            os.chdir(self.oculus.parent)
+            self.assertEqual(xr_runtime.choose(self.oculus.name),self.oculus)
+        finally: os.chdir(here)
         with self.assertRaisesRegex(RuntimeError,'not installed'):
             xr_runtime.choose(r'Z:\nope\runtime.json')
         with self.assertRaisesRegex(RuntimeError,'Virtual Desktop'):

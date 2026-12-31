@@ -261,11 +261,12 @@ void appendView(std::vector<Vertex>& out, const View& view, Vec3 viewer, UiStyle
         std::snprintf(line, sizeof line, "ARM LENGTH %.2f M", view.result.armLength);
         panel.text(out, line, 0, -.02f, .04f, white);
         panel.text(out, "SPIDER-MAN NOW HAS YOUR SIZE", 0, -.11f, .032f, soft);
-        panel.text(out, "REDO IT IN SETTINGS, SPIDY VR", 0, -.22f, .027f, grey);
+        panel.text(out, "REDO IT IN SETTINGS, VR SETUP", 0, -.22f, .027f, grey);
     } else {
         panel.text(out, "BODY CALIBRATION", 0, .19f, .05f, white);
-        // A figure in a T-pose; its arms turn green while both are in place.
-        const float fx = -.44f, fy = -.01f, stroke = .005f;
+        // A figure in a T-pose, beside the lines and clear of the hint under
+        // them; its arms turn green while both are in place.
+        const float fx = -.455f, fy = .058f, stroke = .005f;
         const bool both = view.ready[0] && view.ready[1];
         for (int i = 0; i < 8; ++i) {
             const float a0 = 2 * pi * (i + .5f) / 8, a1 = 2 * pi * (i + 1.5f) / 8;
@@ -274,8 +275,8 @@ void appendView(std::vector<Vertex>& out, const View& view, Vec3 viewer, UiStyle
         }
         panel.line(out, fx, fy + .075f, fx, fy - .04f, stroke, white);
         panel.line(out, fx - .115f, fy + .055f, fx + .115f, fy + .055f, stroke, both ? green : white);
-        panel.line(out, fx, fy - .04f, fx - .045f, fy - .15f, stroke, white);
-        panel.line(out, fx, fy - .04f, fx + .045f, fy - .15f, stroke, white);
+        panel.line(out, fx, fy - .04f, fx - .045f, fy - .14f, stroke, white);
+        panel.line(out, fx, fy - .04f, fx + .045f, fy - .14f, stroke, white);
         const float textLeft = -.31f, column = w - .04f - textLeft;
         panel.text(out, "STAND TALL, LOOK AHEAD", textLeft, .09f, .034f, soft, 0, column);
         panel.text(out, "ARMS STRAIGHT OUT TO THE SIDES", textLeft, .03f, .034f, soft, 0, column);

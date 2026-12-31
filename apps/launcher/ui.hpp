@@ -65,6 +65,10 @@ private:
     };
 
     float S(float value) const { return value * scale_; }
+    // Whether the launcher is dressed up for Christmas in this frame, and its snowfall behind the words of a box
+    // of the window (christmas.hpp).
+    void dress();
+    void snowBehind(ImDrawList* draw, ImVec2 min, ImVec2 max, float strength, bool words = true);
     void header();
     void tabs();
     void play(ImVec2 origin, ImVec2 size);
@@ -171,6 +175,9 @@ private:
     bool scrollLog_{};
     std::string startError_;
     bool wantClose_{}, closeAfterStop_{}, quit_{};
+    // The Christmas look: this PC's date in this frame, and whether what it draws moves (Windows' setting).
+    spidy::season::Date today_{};
+    bool animations_ = true;
     // A session ended because the game runs as administrator and Spidy does not: the offer to start
     // again as administrator, and why that did not work.
     bool sessionRan_{}, wantAdministrator_{};

@@ -4,14 +4,15 @@
 namespace spidy {
 void appendTrackingRays(native_rays::Command& command, const std::array<HeadClearance::Ray, 5>& head,
                         const std::array<native_rays::Ray, 2>& hands, native_rays::Ray roof,
-                        unsigned phase) {
-    // All of them stand in for the player's body - the head, the hands' contact,
-    // the roof over the feet - and pass what it passes (Command::bodyRays).
-    const auto append = [&](native_rays::Ray ray) {
+                        unsigned phase, bool crawls) {
+    // They stand in for the player's body - the head, the hands' contact, the
+    // roof over the feet - and pass what it passes (Command::bodyRays). Only
+    // the roof over a crawl is any roof there is.
+    const auto append = [&](native_rays::Ray ray, bool body = true) {
         if (command.count < native_rays::capacity && ray.distance >= .01f &&
             std::isfinite(ray.distance) && finite(ray.origin) && finite(ray.direction) &&
             std::abs(length(ray.direction) - 1) < .001f) {
-            command.bodyRays |= 1u << command.count;
+            command.bodyRays |= (body ? 1u : 0u) << command.count;
             command.rays[command.count++] = ray;
         }
     };
@@ -24,7 +25,7 @@ void appendTrackingRays(native_rays::Command& command, const std::array<HeadClea
         if (!contact || i < 2 || i == 2 + phase % 3)
             append({head[i].origin, std::min(head[i].distance, 150.f), head[i].direction, 2u + i});
     for (const auto& ray : hands) append(ray);
-    append(roof);
+    append(roof, !crawls);
     if (command.count) command.leaseMs = 100;
 }
 native_rays::Command controllerAimRays(const Input& input, uint64_t serial) {

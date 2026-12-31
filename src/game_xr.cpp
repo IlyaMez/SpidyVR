@@ -1,6 +1,7 @@
 // Bounded first-person OpenXR integration using the game's two native views.
 #include "spidy/native_appearance.hpp"
 #include "spidy/native_body.hpp"
+#include "spidy/native_costume.hpp"
 #include "spidy/wall_crawl_body.hpp"
 #include "spidy/wall_run_body.hpp"
 // The input bridge remains a separately verified, separately stoppable module.
@@ -10,6 +11,7 @@
 #include "spidy/leg_weight.hpp"
 #include "spidy/pump_sprint.hpp"
 #include "spidy/comfort_vignette.hpp"
+#include "spidy/danger_rim.hpp"
 #include "spidy/body_haptics.hpp"
 #include "spidy/crawl_hands.hpp"
 #include "spidy/crawl_stick.hpp"
@@ -36,7 +38,10 @@
 #include "spidy/reel_haptics.hpp"
 #include "spidy/swing_haptics.hpp"
 #include "spidy/phone_music.hpp"
+#include "spidy/phone_painting.hpp"
 #include "spidy/phone_pc_media.hpp"
+#include "spidy/phone_screen.hpp"
+#include "spidy/song_name.hpp"
 #include "spidy/game_shooter.hpp"
 #include "spidy/game_sound.hpp"
 #include "spidy/game_steam.hpp"
@@ -52,6 +57,7 @@
 #include "spidy/native_eye_gpu.hpp"
 #include "spidy/native_eye_history.hpp"
 #include "spidy/native_hud.hpp"
+#include "spidy/native_phone.hpp"
 #include "spidy/native_webs.hpp"
 #include "spidy/near_clip.hpp"
 #include "spidy/offer_pointing.hpp"
@@ -61,6 +67,7 @@
 #include "spidy/diag_log.hpp"
 #include "spidy/ground_state.hpp"
 #include "spidy/frame_stats.hpp"
+#include "spidy/screen_fade.hpp"
 #include "spidy/seated.hpp"
 #include "spidy/slow_motion.hpp"
 #include "spidy/steady_hud.hpp"
@@ -170,6 +177,9 @@ enum GateReason : uint32_t {
     gateNoCommit = 4,     // no camera commit for 100 ms: paused, loading, a cutscene
     gateOtherCamera = 8,  // the camera is not the player's follow or combat camera
     gateTracking = 16,    // the headset's pose or timing was not usable
+    gateStopped = 32,     // the game stopped its world for a line of its own
+    gateMenu = 64,        // the game stands still in one of its menus
+    gateExamining = 128,  // the hero lays back what he looked at, his camera between two of a scene's
 };
 struct XrData {
     uint32_t magic = 0x53585244, version = 43, bytes = sizeof(XrData), status{};
@@ -408,12 +418,15 @@ struct XrData {
     // PocketDraw::Miss. Then the latest miss: its Miss + 1 (0 none yet), the hand
     // from the neck in the body's level axes (millimetres: x right, y up, z
     // ahead), how long the headset had lost it (milliseconds) and how far the
-    // head looked from the body's way (tenths of a degree, left positive).
+    // head looked from the body's way (tenths of a degree, left positive). And,
+    // since December 31, how often the other hand's finger pressed something on
+    // its screen (PhoneTouch).
     uint32_t pocketPresses{}, pocketBegun{}, pocketDraws{}, pocketSlow{}, pocketLetGo{}, pocketMissed[6]{};
     uint32_t pocketLastMiss{};
     int32_t pocketLastHand[3]{};
     uint32_t pocketLastLostMs{};
-    int32_t pocketLastLook{}, reserved42{};
+    int32_t pocketLastLook{};
+    uint32_t phoneTouches{};
     // Version 43: EYE AIM. eyeGaze: the headset's eye tracking + 1 (0 not
     // known yet; 1 the runtime offers none, 2 it does but not for this
     // headset, 3 an eye tracker: XrRuntime::EyeTracking) and the EYE AIM row
@@ -833,7 +846,7 @@ DWORD WINAPI run(void*) {
         // The VR settings are a tab of the game's own Settings (game_menu).
         const uint32_t menuCode = game_menu::install(config.base);
         if (menuCode) {
-            const auto text = "No SPIDY VR tab in the game's Settings (" + std::to_string(menuCode) +
+            const auto text = "No VR settings in the game's Settings (" + std::to_string(menuCode) +
                               "); the launcher's settings apply";
             message(3, 0, text.c_str());
         }
@@ -904,8 +917,24 @@ DWORD WINAPI run(void*) {
         game_pad::PadLayer padLayer;
         game_pad::NamedPress namedPress;
         game_pad::State namedPad{};
+        // The pad that went out last had the game aiming (game_pad::gameAims).
+        bool gameAiming{};
         bool namedFists{}, fistsBlows{};
         uint32_t namedPressesBefore{}, slamsBefore{};
+        // A line in VR wording where those do not serve it: on the game's
+        // screen, and the web line's own swing (game_pad::WordedPress). Whether
+        // the game itself has stopped its world there (the Back it was last
+        // sent tells a menu of its own from that), and the last presses said.
+        game_pad::WordedPress wordedPress;
+        WorldStop worldStop;
+        bool backSent{};
+        // The player's own camera at work, and a scene's last shot that waits
+        // for a stick (presentation_gate.hpp).
+        PlayerCamera playerCamera;
+        Examining examining;
+        HeldShot heldShot;
+        uint64_t heldShotsBefore{};
+        uint32_t wordedPressesBefore{};
         // The gadget wheel (X held; gadget_wheel.hpp): the player's gadgets
         // as the shooter last listed them, and whether the free hand's trigger
         // fires the equipped one (off: web balls, the game's own Web Shooter's
@@ -934,17 +963,29 @@ DWORD WINAPI run(void*) {
         };
         // The phone (phone.hpp): open from a back-pocket draw until B, live
         // while VR shows play; its music plays on with it away, on a thread
-        // of its own (phone_music.hpp). phoneShown: what its screen shows,
-        // the newest, which every image draws. phoneBlows: the swing was last
-        // told the phone has the hands (Settings::noBlows).
+        // of its own (phone_music.hpp). phonePresence: how much of it is in
+        // the hand, the draw included. phoneBlows: the swing was last told the
+        // phone has the hands (Settings::noBlows).
         Phone phone;
         PocketDraw pocketDraw;
+        PhonePresence phonePresence;
         PhoneMusic phoneMusic;
         // PC MEDIA's: what the PC plays (phone_pc_media.hpp), from the first
         // draw with it on.
         std::unique_ptr<PcMedia> pcMedia;
-        PhoneView phoneShown;
         bool phoneBlows{};
+        // The game's frame the other hand's finger was last looked at in
+        // (native_phone::finger), and how far that hand points, by hand; what
+        // it has pressed; and the volume it slid to last, -1 off the bar.
+        uint64_t fingerFrame{};
+        float phonePoints[2]{};
+        uint32_t phoneTouches{};
+        int slidTo = -1;
+        // What its screen shows, and the picture of that, the newest of which
+        // is on the phone wherever it is drawn: in the hero's hand
+        // (native_phone.hpp) or over the eyes.
+        PhoneView phoneShown;
+        PhonePainting phonePainting;
         // The phone's MENU: the game's Back, which opens its menu (the map,
         // suits and skills), sent this long. A tap of X sent it until October
         // 23, when the menu went onto the phone.
@@ -990,8 +1031,8 @@ DWORD WINAPI run(void*) {
         CrawlCameraGate crawlCameraGate;
         game_warp::Data warp{};
         // The game's interactions on Spidy's wall (version 35): what the game
-        // gathered near the player, what each hand points at, and the
-        // interact's use of it.
+        // gathered near the player, what each hand points at (or the player
+        // looks at), and the interact's use of it.
         game_offers::Data offers{};
         std::array<std::optional<offer_pointing::Pointed>, 2> pointing{};
         std::array<uint32_t, 2> pointedBefore{};
@@ -1128,6 +1169,77 @@ DWORD WINAPI run(void*) {
             SpidyHapticsData.level = static_cast<uint32_t>(values.bodyHaptics);
             InterlockedIncrement64(&SpidyHapticsData.sequence);
         }
+        // What the phone's screen is to show, as it is now (phoneShown).
+        uint64_t phoneClockMs{};
+        const auto fillPhone = [&](uint64_t nowMs) {
+            auto& view = phoneShown;
+            view.screen = phone.open() ? phone.ui().screen() : PhoneScreen::home;
+            view.app = phone.open() ? phone.ui().app() : 0;
+            view.lit = phone.ui().button();
+            // GEAR: the gadget wheel's places in its order, the web shooter's
+            // first, and the one equipped as the wheel has it.
+            GadgetWheelView wheel;
+            wheelPlaces(wheel);
+            view.gearCount = 0;
+            for (int p = 0; p < gadgetPlaces; ++p) {
+                if (wheel.places[p] == Gadget::none)
+                    continue;
+                auto& row = view.gear[view.gearCount++];
+                row.gadget = wheel.places[p];
+                strncpy_s(row.name, gadgetName(wheel.places[p]), _TRUNCATE);
+                row.ammo = wheel.ammo[p];
+                row.most = wheel.most[p];
+                row.equipped = wheel.equipped == p;
+            }
+            view.gearTop = phone.ui().gearTop();
+            view.pcMedia = values.pcMedia;
+            const auto song = [&](const auto& status) {
+                view.playing = status.playing;
+                view.volume = status.volume;
+                strncpy_s(view.title, status.title, _TRUNCATE);
+                strncpy_s(view.artist, status.artist, _TRUNCATE);
+                view.position = status.position;
+                view.length = status.length;
+            };
+            if (values.pcMedia) {
+                // What the PC plays: one song or none, its app, its volume.
+                const auto media = pcMedia ? pcMedia->status() : PcMedia::Status{};
+                song(media);
+                view.failed = false;
+                view.track = 0;
+                view.tracks = media.session ? 1 : 0;
+                view.noVolume = !media.volumeKnown;
+                strncpy_s(view.source, media.source, _TRUNCATE);
+            } else {
+                const auto music = phoneMusic.status();
+                song(music);
+                view.autoplay = music.autoplay;
+                view.failed = music.failed;
+                view.track = music.track;
+                view.tracks = music.tracks;
+                view.noVolume = false;
+            }
+            // The PC's time as its owner has it written, and the day.
+            if (nowMs - phoneClockMs >= 1000) {
+                phoneClockMs = nowMs;
+                const auto put = [](auto& field, const wchar_t* text) {
+                    char bytes[96]{};
+                    WideCharToMultiByte(CP_UTF8, 0, text, -1, bytes, static_cast<int>(sizeof(bytes)) - 1, nullptr,
+                                        nullptr);
+                    fill(field, bytes);
+                };
+                wchar_t text[32]{};
+                if (GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS | TIME_NOTIMEMARKER, nullptr, nullptr,
+                                    text, static_cast<int>(std::size(text))))
+                    put(view.clock, text);
+                if (GetDateFormatEx(L"en-US", 0, nullptr, L"dddd, MMMM d", text, static_cast<int>(std::size(text)),
+                                    nullptr)) {
+                    for (auto& c : text)
+                        c = c >= L'a' && c <= L'z' ? static_cast<wchar_t>(c - L'a' + L'A') : c;
+                    put(view.date, text);
+                }
+            }
+        };
         uint32_t settingChanges{};
         // aims are each hand's latest preview.
         uint64_t markersDrawn{};
@@ -1425,6 +1537,14 @@ DWORD WINAPI run(void*) {
         uint32_t titleOpenSeen{};
         // COMFORT VIGNETTE (comfort_vignette.hpp): how far the view is closed for the next eye pair.
         comfort_vignette::Vignette comfortVignette;
+        // Red at its edge with little health left (danger_rim.hpp), and how much of it a blow has just taken.
+        danger_rim::Rim dangerRim;
+        float healthLost{};
+        // The game's own fade (screen_fade.hpp): how dark VR play is now.
+        PlayFade playFade;
+        float viewDark{};
+        // Spider-Man's body is the player's (native_body), not yet let go of.
+        bool bodyHeld{};
         // COMBAT LESSON (combat_lesson.hpp): what the fight has shown so far,
         // the latest swing's refusal, and whether a fight is on.
         combat_lesson::Lesson lesson;
@@ -1437,10 +1557,12 @@ DWORD WINAPI run(void*) {
         body_calibration::Calibration calibration;
         body_calibration::Measurements lastCalibration{};
         // The panel's place in the tracking space, ahead of where the player
-        // faced as it appeared; since when VR has shown play; when the result
-        // appeared.
+        // faced as it appeared; where Spider-Man stands, for when it comes and
+        // goes; when the result appeared; whether it left and is to come back.
         Pose calibrationPanel{};
-        uint64_t immersiveSince{}, calibrationShownAt{};
+        body_calibration::Standstill standstill;
+        uint64_t calibrationShownAt{};
+        bool calibrationBack{};
         // From the calibration's start until each is let go after it, the
         // triggers, grips, A and B do nothing in the game (B skips it).
         bool calibrationInput{}, skipHeld{};
@@ -1753,7 +1875,7 @@ DWORD WINAPI run(void*) {
             applySettings();
             if (auto text = vr_settings::tabOnlyText(values); text != tabOnlySaved) {
                 if (!writeTabOnly(text))
-                    message(3, 0, "VR settings: the SPIDY VR tab's own settings were not saved");
+                    message(3, 0, "VR settings: those only the game's Settings offer were not saved");
                 tabOnlySaved = std::move(text);
             }
         };
@@ -1842,25 +1964,20 @@ DWORD WINAPI run(void*) {
                     XrFrame frame = trackedFrame;
                     LARGE_INTEGER workStart{};
                     QueryPerformanceCounter(&workStart);
-                    // The phone takes its controls first (Phone::take, PhoneHold):
-                    // while it is live the stick picks a button, A presses it, B
-                    // puts it away and the triggers step the volume, and none of
-                    // its controls reaches the swing or the game.
-                    {
-                        const auto use = phone.take(frame, phoneShown.gearCount);
-                        const auto& e = use.controls;
-                        if (e.x || e.y)
-                            runtime.haptic(use.stick, .08f);
-                        // PC MEDIA on: the buttons and the volume are the PC's player's.
+                    // What the phone's buttons do, pressed with A or a finger.
+                    // PC MEDIA on: they and the volume are the PC's player's.
+                    const auto setPhoneVolume = [&](int percent) {
+                        if (values.pcMedia && pcMedia)
+                            pcMedia->setVolume(percent);
+                        else if (!values.pcMedia)
+                            phoneMusic.setVolume(percent);
+                    };
+                    const auto phoneVolumeNow = [&] {
+                        return values.pcMedia ? (pcMedia ? pcMedia->status().volume : 0) : phoneMusic.status().volume;
+                    };
+                    const auto phoneDoes = [&](PhoneAction action) {
                         PcMedia* const pc = values.pcMedia ? pcMedia.get() : nullptr;
-                        if (e.volume) {
-                            if (pc)
-                                pc->setVolume(pc->status().volume + e.volume * phoneVolumeStep);
-                            else if (!values.pcMedia)
-                                phoneMusic.setVolume(phoneMusic.status().volume + e.volume * phoneVolumeStep);
-                            runtime.haptic(e.volume < 0 ? 0 : 1, .1f);
-                        }
-                        switch (use.action) {
+                        switch (action) {
                         case PhoneAction::previous:
                             if (pc)
                                 pc->previous();
@@ -1887,24 +2004,37 @@ DWORD WINAPI run(void*) {
                             break;
                         case PhoneAction::camera:
                             cameraTap = cameraTapSeconds;
+                            message(3, 0, "The game's camera - left trigger aims, right trigger takes the photo, "
+                                          "right stick up puts it away");
                             break;
                         case PhoneAction::menu:
                             menuTap = menuTapSeconds;
+                            message(3, 0, "The game's menu (map, suits, skills) - B closes it");
                             break;
                         case PhoneAction::none:
                         case PhoneAction::close:
                             break;
                         }
+                    };
+                    // The phone takes its controls first (Phone::take, PhoneHold):
+                    // while it is live the stick picks a button, A presses it, B
+                    // puts it away and the triggers step the volume, and none of
+                    // its controls reaches the swing or the game.
+                    {
+                        const auto use = phone.take(frame, phoneShown.gearCount);
+                        const auto& e = use.controls;
+                        if (e.x || e.y)
+                            runtime.haptic(use.stick, .08f);
+                        if (e.volume) {
+                            setPhoneVolume(phoneVolumeNow() + e.volume * phoneVolumeStep);
+                            runtime.haptic(e.volume < 0 ? 0 : 1, .1f);
+                        }
+                        phoneDoes(use.action);
                         if (e.pressed || (e.closed && use.action != PhoneAction::close))
                             runtime.haptic(1, .2f);
                         if (use.action == PhoneAction::close) {
                             runtime.haptic(1, .15f);
                             message(3, 0, "Phone away - each control is the game's again once let go of");
-                        } else if (use.action == PhoneAction::camera) {
-                            message(3, 0, "The game's camera - left trigger aims, right trigger takes the photo, "
-                                          "right stick up puts it away");
-                        } else if (use.action == PhoneAction::menu) {
-                            message(3, 0, "The game's menu (map, suits, skills) - B closes it");
                         }
                     }
                     uint64_t changes{};
@@ -1945,12 +2075,19 @@ DWORD WINAPI run(void*) {
                     std::memcpy(body.data(), game.player, 64);
                     std::memcpy(camera.data(), game.before, 64);
                     // Gameplay: the player's own follow or combat camera
-                    // committed within 100 ms (game_bridge.cpp).
+                    // commits, the last time within 100 ms (game_bridge.cpp).
                     const bool bridgeRunning = game.state == 1;
-                    const bool committed = game.qpc && now.QuadPart >= static_cast<int64_t>(game.qpc) &&
-                                           static_cast<double>(now.QuadPart - game.qpc) / frequency.QuadPart < .1;
+                    const double nowSeconds = static_cast<double>(now.QuadPart) / frequency.QuadPart;
+                    const bool committed =
+                        playerCamera.update(game.matched, static_cast<double>(game.qpc) / frequency.QuadPart,
+                                            nowSeconds);
                     const bool followsPlayer = native_view::validPose(body) && native_view::validPose(camera);
-                    const bool gameplay = player.hero && bridgeRunning && committed && followsPlayer;
+                    const bool playersCamera = player.hero && bridgeRunning && committed && followsPlayer;
+                    const bool stillExamines = examining.update(
+                        playersCamera,
+                        examining.asks(playersCamera) && game_player::examines(config.base, player.record),
+                        GetTickCount64());
+                    const bool gameplay = playersCamera && !stillExamines;
                     uint64_t moverTable{};
                     read(game.mover, &moverTable, sizeof(moverTable));
                     // The headset is worn, focused and tracked: an image can be shown.
@@ -2050,20 +2187,25 @@ DWORD WINAPI run(void*) {
                         }
                     }
                     // A grip squeezed at a back pocket draws the phone, and shoots
-                    // no web until it is let go. Not with the phone out. In the pad
-                    // layer too, where the grips are the game's bumpers: that grip
-                    // is no bumper (October 19: a draw sent the game LB or RB until
-                    // the phone came out), and the phone drawn ends the layer
-                    // (PadLayer::leave), so the phone is always the way back to
-                    // play's controls.
+                    // no web until it is let go. In the pad layer too, where the
+                    // grips are the game's bumpers: that grip is no bumper (October
+                    // 19: a draw sent the game LB or RB until the phone came out),
+                    // and the phone drawn ends the layer (PadLayer::leave), so the
+                    // phone is always the way back to play's controls. The hand
+                    // that has the phone puts it back the same way; its grip is the
+                    // phone's then (Phone::take), so both are read as they are.
                     int phoneDrawnWith = -1;
                     {
-                        const float squeezes[2]{frame.hands[0].squeeze, frame.hands[1].squeeze};
-                        const bool drawPlay = gesturesPlay && !phone.open();
+                        const float squeezes[2]{trackedFrame.hands[0].squeeze, trackedFrame.hands[1].squeeze};
                         pocketDraw.seated(values.seated);
-                        if (pocketDraw.update(frame.seconds, drawPlay, frame.head, grips, gripsTracked,
-                                              squeezes))
+                        if (pocketDraw.update(frame.seconds, gesturesPlay, frame.head, grips, gripsTracked,
+                                              squeezes, phone.open() ? phone.hand() : -1))
                             phoneDrawnWith = pocketDraw.drewWith();
+                        if (phone.open() && pocketDraw.drawing() == phone.hand()) {
+                            phone.putAway();
+                            runtime.haptic(static_cast<unsigned>(phone.hand()), .2f);
+                            message(3, 0, "Phone back in its pocket - each control is the game's again once let go of");
+                        }
                         if (phoneDrawnWith >= 0 && padLayer.latched()) {
                             padLayer.leave();
                             // "Phone out" says it; "Pad layer off" would hide it.
@@ -2079,6 +2221,8 @@ DWORD WINAPI run(void*) {
                     // nothing of Spidy's meanwhile: no web ball or reel from that
                     // hand's web-ball button, no jump or flip from A, no turn
                     // from the right stick pushed for the game's D-pad.
+                    const bool namedPlay =
+                        gesturesPlay && !padLayer.latched() && !phone.open() && !gadgetWheel.open();
                     {
                         const auto asked = game_prompts::demand();
                         game_pad::NamedPress::Input named;
@@ -2099,8 +2243,6 @@ DWORD WINAPI run(void*) {
                         named.stickY = frame.hands[1].stickY;
                         named.airborne = game_swing::airborne(swingState, now.QuadPart, frequency.QuadPart);
                         named.slams = fightLately && (!values.realisticFlips || !values.automaticCombat);
-                        const bool namedPlay =
-                            gesturesPlay && !padLayer.latched() && !phone.open() && !gadgetWheel.open();
                         namedPad = namedPress.update(frame.seconds, namedPlay, named, asked);
                         const uint32_t claimed = namedPress.claimed();
                         if (claimed & game_pad::NamedPress::controlA) {
@@ -2244,7 +2386,7 @@ DWORD WINAPI run(void*) {
                     // the game crawls a hero ducking under a beam the same way.
                     float over = headroomSeen;
                     if (crawlCap > 0) {
-                        over = over > 0 ? std::min(over, crawlCap) : crawlCap;
+                        over = crawlCap; // the ray's roof is in it
                         ++crawlCapFrames;
                     }
                     rig.headroom(over);
@@ -2414,6 +2556,32 @@ DWORD WINAPI run(void*) {
                     const auto clock = game_time::telemetry();
                     const bool timeRuns =
                         sceneClock.running(clock.installed && clock.gameFrame > 0, GetTickCount64());
+                    // The game stops its clock for some of its lines as it does
+                    // for its menus (WordedPress, below).
+                    const bool stoppedForLine =
+                        worldStop.update(timeRuns, game_menu::telemetry().pages, backSent, GetTickCount64()) &&
+                        clock.installed;
+                    // A scene's last shot, held until a stick moves: the camera's does, below.
+                    Mat4 picture{};
+                    uintptr_t gameView{};
+                    const bool shotUp = viewing && !flatScreen && !gameplay && player.hero && bridgeRunning &&
+                                        timeRuns && read(config.base + 0x7a34dd0, &gameView, sizeof(gameView)) &&
+                                        read(gameView, picture.data(), 64) && native_view::validPose(picture);
+                    const bool cameraAlone = shotUp && playerCamera.alone(nowSeconds);
+                    // No camera the bridge knows of takes its place, his or another.
+                    const double lastPlaced = static_cast<double>(game.qpc) / frequency.QuadPart;
+                    const bool heroWaits = shotUp && nowSeconds - lastPlaced >= PlayerCamera::gapSeconds &&
+                                           game_player::waits(config.base, player.record);
+                    const bool shotPush =
+                        heldShot.update(cameraAlone, heroWaits, {picture[12], picture[13], picture[14]},
+                                        {picture[8], picture[9], picture[10]}, GetTickCount64());
+                    if (heldShot.shots() != heldShotsBefore) {
+                        heldShotsBefore = heldShot.shots();
+                        game_prompts::note(
+                            cameraAlone ? "a scene's last shot waits for a stick -> the camera's, a tenth of a second"
+                                        : "a shot rests, the hero waits for a stick -> the camera's, a tenth of a "
+                                          "second");
+                    }
                     // FIRST-PERSON CUTSCENES: the scene is shown from inside the head of the character it
                     // plays, round the viewer, instead of on the screen (game_fp.hpp). Wanted while a scene
                     // plays (the same conditions, but the screen's 3D depth and its HUD panel); it is shown
@@ -2538,6 +2706,20 @@ DWORD WINAPI run(void*) {
                     }
                     if (!fpScene || frame.recentered)
                         sceneRefSet = false;
+                    // The game's fade to black and back darkens the view as a whole: its movie draws it on the
+                    // HUD's panel, which is left out for that long.
+                    viewDark = playFade.update(vrPlay || gameScreen.holding(), game_prompts::screenFade(),
+                                               frame.seconds);
+                    native_hud::setSize(viewDark > 0 ? 0 : values.hud);
+                    // A scene is about to show Spider-Man: whole again, and in its pose.
+                    if (bodyHeld && !vrPlay &&
+                        (fpScene || gameScreen.closedFor(GetTickCount64()) >= bodyHoldMs)) {
+                        native_body::Command let;
+                        let.serial = serial;
+                        let.flags = native_body::letGo;
+                        native_body::submit(let);
+                        bodyHeld = false;
+                    }
                     // Head tracking off, or the scene's own camera the view by choice: a level frame at the
                     // character's (or the camera's) place, and the right stick turns the view.
                     levelView = (config.options & 0x800000) != 0 || (noTheater && cameraChosen);
@@ -2599,7 +2781,10 @@ DWORD WINAPI run(void*) {
                     const uint32_t gate =
                         (player.hero ? 0 : gateNoPlayer) | (bridgeRunning ? 0 : gateBridge) |
                         (committed ? 0 : gateNoCommit) | (followsPlayer ? 0 : gateOtherCamera) |
-                        (gameplay && !motion.active ? gateTracking : 0);
+                        (stillExamines ? gateExamining : 0) | (gameplay && !motion.active ? gateTracking : 0) |
+                        (gameplay || !player.hero || !clock.installed || timeRuns ? 0
+                         : stoppedForLine                                         ? gateStopped
+                                                                                  : gateMenu);
                     if (gameplay && !motion.active) {
                         ++trackingGapFrames;
                         trackingGapReasons |= motion.inactive;
@@ -2627,17 +2812,15 @@ DWORD WINAPI run(void*) {
                     wasGameplay = vrPlay;
                     const bool controlsVisible = recentPresentation(lastNewImageMs, GetTickCount64());
                     // The T-pose calibration: at the first gameplay of a session
-                    // without one, or when the SPIDY VR tab asks for it, once VR
-                    // has shown play for a moment and no web flies the player. It
-                    // goes on only while VR shows play (a pause or the flat
-                    // screen holds it), and B skips it.
+                    // without one, or when the SPIDY VR tab asks for it, once
+                    // Spider-Man stands still (Standstill), and it leaves until
+                    // he does again when the game takes him on. It goes on only
+                    // while VR shows play (a pause or the flat screen holds it),
+                    // and B skips it.
                     using CalibrationPhase = body_calibration::Phase;
                     const bool immersive = viewing && motion.active && !flatScreen && controlsVisible;
                     const uint64_t nowMs = GetTickCount64();
-                    if (!immersive)
-                        immersiveSince = 0;
-                    else if (!immersiveSince)
-                        immersiveSince = nowMs;
+                    standstill.update(immersive, swingState.owned || fightLately, feet, nowMs);
                     const bool skipPressed = (frame.buttons & buttonB) && !skipHeld;
                     skipHeld = (frame.buttons & buttonB) != 0;
                     // The first-time setup (game_menu::beginSetup): the game's own Settings on VR SETUP for a new
@@ -2704,14 +2887,17 @@ DWORD WINAPI run(void*) {
                         }
                     }
                     if (calibration.phase() == CalibrationPhase::idle && (calibrationWanted || values.calibrate) &&
-                        immersive && nowMs - immersiveSince >= 1500 && !swingState.owned) {
+                        immersive && standstill.ready()) {
                         calibration.start();
+                        standstill.begin();
                         calibrationPanel = body_calibration::panelPose(frame.head);
                         calibrationInput = true;
                         values.calibrate = false; // the tab shows NO again
                         runtime.haptic(0, .3f);
                         runtime.haptic(1, .3f);
-                        message(3, 0, "Body calibration: stand in a T-pose and hold both triggers (B skips)");
+                        if (!calibrationBack)
+                            message(3, 0, "Body calibration: stand in a T-pose and hold both triggers (B skips)");
+                        calibrationBack = false;
                     } else if (calibration.phase() == CalibrationPhase::done) {
                         if (nowMs - calibrationShownAt >= 3500)
                             calibration.stop();
@@ -2721,7 +2907,10 @@ DWORD WINAPI run(void*) {
                         // Nor at the next sessions' first gameplay (the launcher keeps it).
                         calibrationWanted = calibrationPrompt = false;
                         runtime.haptic(1, .25f);
-                        message(3, 0, "Body calibration skipped - Settings > SPIDY VR > CALIBRATE BODY does it later");
+                        message(3, 0, "Body calibration skipped - Settings > VR SETUP > CALIBRATE BODY does it later");
+                    } else if (calibration.phase() != CalibrationPhase::idle && immersive && standstill.left()) {
+                        calibration.stop();
+                        calibrationWanted = calibrationBack = true;
                     } else if (calibration.phase() != CalibrationPhase::idle && immersive) {
                         body_calibration::Sample sample;
                         // Seated, the player as the game's world has them: raised
@@ -2775,15 +2964,76 @@ DWORD WINAPI run(void*) {
                         const bool phonePlay = immersive && calibration.phase() == CalibrationPhase::idle;
                         if (phone.update(frame.seconds, phonePlay, frame.head, grips, gripsTracked,
                                          phoneDrawnWith, pocketDraw.hand())) {
+                            runtime.haptic(static_cast<unsigned>(phone.hand()), .2f);
+                            feel(body_haptics::Kind::phone, pocketDraw.drewWith());
+                            message(3, 0,
+                                    phonePresence.ingame()
+                                        ? "Phone out - tap it with the other hand, or use the stick, A, B and the "
+                                          "triggers: they are the phone's until B puts it away"
+                                        : "Phone out - the stick, A, B and the triggers are the phone's until B puts "
+                                          "it away");
+                        }
+                        // It is in the hand from the pocket on, with a tick as
+                        // the fingers close on it: the hero's hand, among the
+                        // game's own things, where the game can have it there.
+                        const bool wasThere = phonePresence.hand() >= 0;
+                        phonePresence.update(frame.seconds,
+                                             phone.live()  ? phone.hand()
+                                             : phonePlay ? pocketDraw.drawing()
+                                                         : -1,
+                                             phone.live(),
+                                             values.phoneInGame && values.body && bodyStarted && !flatScreen &&
+                                                 native_body::shown() && native_phone::here());
+                        const int phoneHand = phonePresence.hand();
+                        if (phoneHand >= 0 && !wasThere) {
                             if (!values.pcMedia)
                                 phoneMusic.load();
                             else if (!pcMedia)
                                 pcMedia = std::make_unique<PcMedia>();
-                            runtime.haptic(0, .2f);
-                            runtime.haptic(1, .2f);
-                            feel(body_haptics::Kind::phone, pocketDraw.drewWith());
-                            message(3, 0, "Phone out - the stick, A, B and the triggers are the phone's "
-                                          "until B puts it away");
+                            runtime.haptic(static_cast<unsigned>(phoneHand), .3f);
+                        }
+                        // The other hand's finger on its screen, by the game's
+                        // newest frame of both; that hand points as it comes near.
+                        const int fingerHand = phoneHand >= 0 ? 1 - phoneHand : 0;
+                        const bool lit = phone.live() && phoneHand == phone.hand() && phonePresence.ingame() &&
+                                         phonePresence.lit() > 0;
+                        const auto finger = native_phone::finger();
+                        if (!lit) {
+                            phone.touch(false, {}, 0);
+                        } else if (finger.frame != fingerFrame) {
+                            const auto touched = phone.touch(finger.seen, finger.at, phoneShown.gearCount);
+                            if (touched.pressed) {
+                                ++phoneTouches;
+                                runtime.haptic(static_cast<unsigned>(fingerHand), .3f);
+                                runtime.haptic(static_cast<unsigned>(phoneHand), .1f);
+                            }
+                            if (touched.volume != slidTo) {
+                                slidTo = touched.volume;
+                                if (slidTo >= 0 && slidTo != phoneVolumeNow()) {
+                                    setPhoneVolume(slidTo);
+                                    runtime.haptic(static_cast<unsigned>(fingerHand), .08f);
+                                }
+                            }
+                            phoneDoes(touched.action);
+                        }
+                        fingerFrame = finger.frame;
+                        const float pointed =
+                            std::isfinite(frame.seconds) ? std::clamp(frame.seconds, 0.f, .1f) / .12f : 0.f;
+                        for (int i = 0; i < 2; ++i) {
+                            float& points = phonePoints[i];
+                            const bool reaches = lit && i == fingerHand && finger.seen &&
+                                                 PhoneTouch::reaching(finger.at, points > 0);
+                            points = std::clamp(points + (reaches ? pointed : -pointed), 0.f, 1.f);
+                        }
+                        // Put away from MUSIC or GEAR, it keeps that picture until it is dark.
+                        if (phoneHand >= 0 && (phone.open() || phonePresence.lit() <= 0)) {
+                            fillPhone(nowMs);
+                            phonePainting.show(phoneShown);
+                        }
+                        if (phoneHand >= 0 || wasThere) {
+                            const bool ingame = phoneHand >= 0 && phonePresence.ingame();
+                            native_phone::show({phoneHand, ingame ? phonePresence.share() : 0.f, phonePresence.lit(),
+                                                phonePainting.newest()});
                         }
                     }
                     // While it is out its hands land no blow (Settings::noBlows),
@@ -2906,7 +3156,8 @@ DWORD WINAPI run(void*) {
                                                 ? normalized(hold.normal)
                                                 : Vec3{0, 1, 0};
                             const native_rays::Ray roof{feet + up * .1f, headroomReach, up, 7u};
-                            appendTrackingRays(aim, head, hands, roof, collisionRayPhase++);
+                            appendTrackingRays(aim, head, hands, roof, collisionRayPhase++,
+                                               gameFloorCrawl || floorRoof.duct());
                         }
                         check(submitRays(&aim), "Controller world rays");
                         // What the roof's ray found, from the batch the bridge
@@ -2992,13 +3243,18 @@ DWORD WINAPI run(void*) {
                             input.look = normalized(look);
                         // EYE AIM: where the eyes look, for the web balls they aim
                         // and for what the aim previews say they meet (the zip's
-                        // camera is turned onto that).
+                        // camera is turned onto that). Without them, while the game
+                        // itself aims, where the head looks: its camera goes onto
+                        // what that meets.
                         if (const Vec3 gaze = motion.gazePose.orientation.rotate({0, 0, -1});
                             values.eyeAim && input.focused && motion.gazeValid && finite(gaze) &&
                             length(gaze) > .5f) {
                             input.gazeOrigin = motion.gazePose.position;
                             input.gaze = normalized(gaze);
                             input.eyeAim = (values.eyeAim & vr_settings::eyeAimShots) ? 1u : 0u;
+                        } else if (gameAiming && length(input.look) > .5f) {
+                            input.gazeOrigin = motion.headPose.position;
+                            input.gaze = input.look;
                         }
                         const Input climbInput = wallClimbInput(motion);
                         for (unsigned i = 0; i < 2; ++i) {
@@ -4282,9 +4538,10 @@ DWORD WINAPI run(void*) {
                             walk.forward = motion.walkForward;
                         }
                         // What each hand points at among the game's interactions near
-                        // the player, on Spidy's wall only: off it the game offers its
-                        // own, and its interact uses them. Read every frame all the
-                        // same: a use goes on once the game's crawl has him.
+                        // the player, or what he looks at (offer_pointing::picks), on
+                        // Spidy's wall only: off it the game offers its own, and its
+                        // interact uses them. Read every frame all the same: a use
+                        // goes on once the game's crawl has him.
                         const bool onOwnWall =
                             swingState.status && swingState.wall == static_cast<uint32_t>(game_swing::Surface::wall);
                         const bool offersRead = sampleOffers && !sampleOffers(&offers) && offers.status == 1;
@@ -4297,13 +4554,18 @@ DWORD WINAPI run(void*) {
                                     o.handle, o.position, o.reasons, o.enabled != 0, o.reachable != 0);
                             }
                         offersSeen = std::max(offersSeen, candidateCount);
+                        pointing = {};
+                        if (steering && !calibrationInput && candidateCount) {
+                            const auto aim = [](bool tracked, const Pose& pose) {
+                                return offer_pointing::Aim{tracked, pose.position, pose.orientation.rotate({0, 0, -1})};
+                            };
+                            const auto& hands = motion.swing.hands;
+                            pointing = offer_pointing::picks(aim(hands[0].tracked, hands[0].aim),
+                                                             aim(hands[1].tracked, hands[1].aim),
+                                                             aim(true, motion.headPose), candidates.data(),
+                                                             candidateCount);
+                        }
                         for (unsigned i = 0; i < 2; ++i) {
-                            const auto& hand = motion.swing.hands[i];
-                            pointing[i] = std::nullopt;
-                            if (steering && !calibrationInput && candidateCount)
-                                pointing[i] = offer_pointing::pick(
-                                    {hand.tracked, hand.aim.position, hand.aim.orientation.rotate({0, 0, -1})},
-                                    candidates.data(), candidateCount);
                             // A tick in the hand as it comes onto one it can use.
                             const uint32_t usable = pointing[i] && pointing[i]->usable ? pointing[i]->handle : 0;
                             if (usable && usable != pointedBefore[i])
@@ -4418,21 +4680,32 @@ DWORD WINAPI run(void*) {
                             zipPress.active() || (zipStick.stickY >= game_pad::StickPush::pushed &&
                                                   std::abs(zipStick.stickX) <= game_pad::StickPush::aside);
                         const Vec3 gazeLook = motion.gazePose.orientation.rotate({0, 0, -1});
-                        const bool eyesZip = (values.eyeAim & vr_settings::eyeAimZips) && motion.gazeValid &&
-                                             finite(gazeLook) && length(gazeLook) > .5f && zipWanted &&
+                        const Vec3 headLook = motion.headPose.orientation.rotate({0, 0, -1});
+                        const bool eyesSee =
+                            values.eyeAim && motion.gazeValid && finite(gazeLook) && length(gazeLook) > .5f;
+                        const bool eyesZip = eyesSee && (values.eyeAim & vr_settings::eyeAimZips) && zipWanted &&
                                              (!motion.basicFlipControls || zipPriority || zipPress.active());
-                        const auto& seen = aimed.gaze;
+                        // While the game itself aims, its camera goes closely onto what
+                        // the player looks at too (game_pad::gameAims): the head, or the
+                        // eyes where they aim the web balls, for its shot is one.
+                        const bool eyesAim = eyesZip || (eyesSee && (values.eyeAim & vr_settings::eyeAimShots) &&
+                                                         gameAiming && !zipWanted);
+                        const auto& seen = aimed.gaze; // the eyes' point where they are seen, else the head's
+                        const bool met = eyesAim == eyesSee &&
+                                         (seen.kind == static_cast<uint32_t>(game_swing::AimKind::anchor) ||
+                                          seen.kind == static_cast<uint32_t>(game_swing::AimKind::air));
                         const Vec3 cameraLookTo =
-                            eyesZip ? game_pad::cameraLookAt(
-                                          {camera[12], camera[13], camera[14]}, seen.point,
-                                          seen.kind == static_cast<uint32_t>(game_swing::AimKind::anchor) ||
-                                              seen.kind == static_cast<uint32_t>(game_swing::AimKind::air),
-                                          normalized(gazeLook))
-                                    : motion.headPose.orientation.rotate({0, 0, -1});
+                            eyesAim || gameAiming
+                                ? game_pad::cameraLookAt({camera[12], camera[13], camera[14]}, seen.point, met,
+                                                         eyesAim ? normalized(gazeLook) : headLook)
+                                : headLook;
+                        const auto& follow = eyesAim      ? game_pad::CameraLook::eyes
+                                             : gameAiming ? game_pad::CameraLook::shot
+                                                          : game_pad::CameraLook::glances;
                         walk.look = cameraLook.update(cameraLookTo, {camera[8], camera[9], camera[10]}, cameraSteered,
-                                                      eyesZip);
+                                                      follow);
                         walk.lookUp = cameraPitch.update(cameraLookTo, {camera[8], camera[9], camera[10]},
-                                                         cameraSteered, eyesZip);
+                                                         cameraSteered, follow);
                         if (stepIn > 0 && std::hypot(walk.right, walk.forward) < .1f) {
                             Vec3 look = motion.headPose.orientation.rotate({0, 0, -1});
                             Vec3 ahead{camera[8], 0, camera[10]};
@@ -4892,6 +5165,38 @@ DWORD WINAPI run(void*) {
                             pad.leftTrigger = std::max(pad.leftTrigger, namedPad.leftTrigger);
                             pad.rightTrigger = std::max(pad.rightTrigger, namedPad.rightTrigger);
                         }
+                        // And a line in VR wording that those do not answer
+                        // (WordedPress): on the game's screen, stopped for the
+                        // line or not, and the game's own web swing in play.
+                        {
+                            using Where = game_pad::WordedPress::Where;
+                            Where where = Where::away;
+                            if (mapping == game_pad::Mapping::gameplay)
+                                where = namedPlay ? Where::play : Where::passing;
+                            else if (mapping == game_pad::Mapping::menus && player.hero && !flatScreen)
+                                where = timeRuns         ? Where::screen
+                                        : stoppedForLine ? Where::stopped
+                                                         : Where::away;
+                            const bool carried =
+                                swingState.owned && (swingState.webs[0].attached || swingState.webs[1].attached);
+                            // In play without the grip or trigger a gesture or a named button has.
+                            const auto line = wordedPress.update(
+                                frame.seconds, where, mapping == game_pad::Mapping::gameplay ? controller : frame,
+                                values.triggerWebs, game_prompts::wordedDemand(), carried);
+                            if (mapping == game_pad::Mapping::menus)
+                                pad = wordedPress.without(pad);
+                            game_pad::add(pad, line);
+                            if (wordedPress.presses() != wordedPressesBefore) {
+                                wordedPressesBefore = wordedPress.presses();
+                                char text[128];
+                                sprintf_s(text, "a line in VR wording, answered %s -> 0x%04x%s%s",
+                                          where == Where::play      ? "with a web in VR"
+                                          : where == Where::stopped ? "on the game's screen, its world stopped"
+                                                                    : "on the game's screen",
+                                          line.buttons, line.leftTrigger ? " LT" : "", line.rightTrigger ? " RT" : "");
+                                game_prompts::note(text);
+                            }
+                        }
                         if (namedPress.presses() != namedPressesBefore) {
                             namedPressesBefore = namedPress.presses();
                             const bool slam = namedPress.slams() != slamsBefore;
@@ -4936,6 +5241,10 @@ DWORD WINAPI run(void*) {
                             runtime.haptic(0, .4f);
                             runtime.haptic(1, .4f);
                         }
+                        if (shotPush && mapping != game_pad::Mapping::none)
+                            pad.thumbRX = static_cast<int16_t>(HeldShot::push * 32767);
+                        backSent = (pad.buttons & game_pad::back) != 0;
+                        gameAiming = mapping == game_pad::Mapping::gameplay && game_pad::gameAims(pad);
                         game_pad::submit(pad, 200);
                         // Another controller in the game's first slot holding something down with
                         // nobody using it: set aside, or the VR controllers could not press it
@@ -5074,10 +5383,11 @@ DWORD WINAPI run(void*) {
                         // A fall in the hero's hit points is a blow: from the attack
                         // the game warned of last, within a second, else on the chest
                         // and the back at once.
-                        float hitPoints = std::numeric_limits<float>::quiet_NaN();
+                        float hitPoints = std::numeric_limits<float>::quiet_NaN(), mostHitPoints{};
                         if (const auto h = players.health(); h && player.hero)
-                            read(h + game_player::hitPointsAt, &hitPoints, sizeof(hitPoints));
-                        const float lost = heroHealth.update(hitPoints);
+                            if (read(h + game_player::hitPointsAt, &hitPoints, sizeof(hitPoints)))
+                                read(h + game_player::mostHitPointsAt, &mostHitPoints, sizeof(mostHitPoints));
+                        const float lost = healthLost = heroHealth.update(hitPoints, mostHitPoints);
                         felt.health = heroHealth.fraction();
                         if (lost > 0 && immersive) {
                             ++hits;
@@ -5264,6 +5574,7 @@ DWORD WINAPI run(void*) {
                                     static_cast<int32_t>(std::lround(std::clamp(hand[a], -9.f, 9.f) * 1000));
                             d.pocketLastLostMs = static_cast<uint32_t>(std::lround(p.lastLost * 1000));
                             d.pocketLastLook = static_cast<int32_t>(std::lround(p.lastLook * 1800 / 3.14159265f));
+                            d.phoneTouches = phoneTouches;
                         }
                         d.eyeGaze = (static_cast<uint32_t>(runtime.eyeTracking()) + 1) |
                                     static_cast<uint32_t>(values.eyeAim) << 8;
@@ -5404,6 +5715,9 @@ DWORD WINAPI run(void*) {
                         gpu.captureImages = config.options & 1;
                         check(native_gpu::start(&gpu), "Start native GPU bridge");
                         gpuStarted = true;
+                        // The main menu's Spider-Man dressed is optional: without it the menu is the game's.
+                        if (const auto code = values.menuCostume ? native_costume::start(config.base) : 0u)
+                            diag_log::writef("menu costume: cannot be drawn (%u)", code);
                         nativeDeadline =
                             config.durationMs ? GetTickCount64() + config.durationMs : UINT64_MAX;
                         message(3, 0, "Headset active");
@@ -5695,6 +6009,11 @@ DWORD WINAPI run(void*) {
                             pose.hands[i] = {motion.grips[i].position - motion.anchor, motion.grips[i].orientation,
                                              tracked ? 1u : 0u, fingered.fist};
                             pose.shoot[i] = fingered.shoot;
+                            // Round the phone, where the hero has it in this hand.
+                            if (phonePresence.hand() == static_cast<int>(i) && phonePresence.ingame())
+                                pose.hold[i] = phonePresence.hold();
+                            else
+                                pose.point[i] = phonePoints[i];
                         }
                         // The player's size: HEIGHT when set, else the T-pose
                         // calibration's, else the headset's running height.
@@ -5739,6 +6058,7 @@ DWORD WINAPI run(void*) {
                             pose.legShare = legs.share;
                         }
                         native_body::submit(pose);
+                        bodyHeld = true;
                     }
                     // Keep publishing tracking while the engine renders earlier
                     // commands. The presentation loop no longer waits for this pose.
@@ -5782,6 +6102,7 @@ DWORD WINAPI run(void*) {
                     saved.vignette = comfortVignette.update(
                         frame.seconds, motion.anchor, motion.headPose.orientation * frame.head.orientation.conjugate(),
                         motion.active && !flatScreen, values.comfortVignette);
+                    saved.danger = dangerRim.update(frame.seconds, immersive, heroHealth.fraction(), healthLost);
                     saved.padLayer = padLayer.latched();
                     if (gadgetWheel.open()) {
                         // The gadget wheel, from tracking space into this frame's
@@ -5797,54 +6118,10 @@ DWORD WINAPI run(void*) {
                                       toWorld.orientation.rotate(f.up), toWorld.orientation.rotate(f.out)};
                         wheelPlaces(view);
                     }
-                    if (phone.live()) {
-                        // The phone: this image's way from tracking space into its
-                        // world, and the screen as it is now, which every image
-                        // shows (phoneShown).
+                    // The phone where the hero has none in his hand: this image's
+                    // way from tracking space into its world.
+                    if (phone.live() && !phonePresence.ingame())
                         saved.phone = {true, compose(motion.headPose, inverse(frame.head))};
-                        auto& view = phoneShown;
-                        view.screen = phone.ui().screen();
-                        view.app = phone.ui().app();
-                        view.lit = phone.ui().button();
-                        // GEAR: the gadget wheel's places in its order, the web
-                        // shooter's first, and the one equipped as the wheel has it.
-                        GadgetWheelView wheel;
-                        wheelPlaces(wheel);
-                        view.gearCount = 0;
-                        for (int p = 0; p < gadgetPlaces; ++p) {
-                            if (wheel.places[p] == Gadget::none)
-                                continue;
-                            auto& row = view.gear[view.gearCount++];
-                            strncpy_s(row.name, gadgetName(wheel.places[p]), _TRUNCATE);
-                            row.ammo = wheel.ammo[p];
-                            row.most = wheel.most[p];
-                            row.equipped = wheel.equipped == p;
-                        }
-                        view.gearTop = phone.ui().gearTop();
-                        view.pcMedia = values.pcMedia;
-                        if (values.pcMedia) {
-                            // What the PC plays: one song or none, its app, its volume.
-                            const auto media = pcMedia ? pcMedia->status() : PcMedia::Status{};
-                            view.playing = media.playing;
-                            view.failed = false;
-                            view.track = 0;
-                            view.tracks = media.session ? 1 : 0;
-                            view.volume = media.volume;
-                            view.noVolume = !media.volumeKnown;
-                            strncpy_s(view.song, media.song, _TRUNCATE);
-                            strncpy_s(view.source, media.source, _TRUNCATE);
-                        } else {
-                            const auto music = phoneMusic.status();
-                            view.playing = music.playing;
-                            view.autoplay = music.autoplay;
-                            view.failed = music.failed;
-                            view.track = music.track;
-                            view.tracks = music.tracks;
-                            view.volume = music.volume;
-                            view.noVolume = false;
-                            strncpy_s(view.song, music.song, _TRUNCATE);
-                        }
-                    }
                     for (unsigned i = 0; i < 2; ++i) {
                         saved.webs[i] = swingState.webs[i];
                         saved.webTimes[i] = webTimes[i];
@@ -6001,7 +6278,7 @@ DWORD WINAPI run(void*) {
                         // eyes leave it out while it shows (native_hud::layered).
                         uint32_t hudWidth{}, hudHeight{};
                         uint64_t hudCopies{}, hudCopiedMs{};
-                        if (drawn == Presentation::immersive && values.steadyHud && values.hud > 0 &&
+                        if (drawn == Presentation::immersive && values.steadyHud && values.hud > 0 && !viewDark &&
                             hudPlaced && native_gpu::latestHud(hudWidth, hudHeight, hudCopies, hudCopiedMs) &&
                             steady_hud::fresh(GetTickCount64(), hudCopiedMs, true)) {
                             if (hudCopies != hudLayerCopies) {
@@ -6434,17 +6711,18 @@ DWORD WINAPI run(void*) {
                             v.position = v.position - about;
                         for (auto& v : translucent)
                             v.position = v.position - about;
-                        // The phone where it is now - in the hand, where the hand is
+                        // The phone over the eyes, where the hero has none in his
+                        // hand: where it is now - in the hand, where the hand is
                         // now - through this image's own way into its world, and
                         // moved with the player to this image as the wheel is: its
                         // body lit as it turns, its screen a picture of its own
                         // (D3D12Renderer::Picture) on the glass. Built about the
                         // eyes from the start, its parts a tenth of a millimetre
                         // apart stay so.
-                        std::vector<Vertex> phoneScreen;
+                        const auto phonePainted = phonePainting.newest();
                         D3D12Renderer::Picture phonePicture;
                         if (!bare && saved->phone.open) {
-                            auto view = phoneShown;
+                            PhoneView view;
                             const Pose toWorld = heldPose(saved->phone.toWorld);
                             const auto& f = phone.place();
                             view.open = true;
@@ -6453,9 +6731,9 @@ DWORD WINAPI run(void*) {
                             view.frame = {compose(toWorld, Pose{f.centre, {}}).position + travel - about,
                                           turn.rotate(f.right), turn.rotate(f.up), turn.rotate(f.out)};
                             appendPhone(vertices, view, viewer - about);
-                            appendPhoneScreen(phoneScreen, view);
-                            phonePicture = {phoneScreen, phoneScreenHalfWidth, phoneScreenHalfHeight,
-                                            phoneScreenCorners(view), phoneScreenGlass()};
+                            if (phonePainted)
+                                phonePicture = {phonePainted->pixels, PhonePainter::width,      PhonePainter::height,
+                                                phonePainted->serial, phoneScreenCorners(view), phoneScreenRounding};
                         }
                         std::array<D3D12Renderer::ViewTarget, 2> overlayViews;
                         // Slow motion recolours the image under the overlay, about each eye's lens.
@@ -6465,6 +6743,8 @@ DWORD WINAPI run(void*) {
                         grade.rippleStrength = saved->slow.entering ? 1.f : .7f;
                         grade.entering = saved->slow.entering;
                         grade.vignette = saved->scene || saved->flatScreen ? 0.f : saved->vignette;
+                        grade.cover = saved->scene || saved->flatScreen ? 0.f : viewDark;
+                        grade.danger = saved->scene || saved->flatScreen ? 0.f : saved->danger;
                         for (unsigned eye = 0; eye < 2; ++eye) {
                             const auto& f = rendered.fovs[eye];
                             grade.tangents[eye] = {std::tan(f.left), std::tan(f.right), std::tan(f.up),
@@ -6573,13 +6853,17 @@ DWORD WINAPI run(void*) {
                                   "right stick for its D-pad - pause, SWITCH TO VR goes back to VR"
                             : drawn == Presentation::gameScreen
                                 ? "Game screen (menus, loading, cutscenes): the controllers work as an Xbox "
-                                  "controller, VR settings are in Settings > SPIDY VR - VR resumes with gameplay"
+                                  "controller, the game's Settings have the VR settings (VR SETUP to VR DISPLAY) - "
+                                  "VR resumes with gameplay"
                             : drawn == Presentation::stereoScreen
                                 ? "Game screen in 3D (a cutscene or another scene the game plays): the "
-                                  "controllers work as an Xbox controller - Settings > SPIDY VR > GAME SCREEN 3D "
+                                  "controllers work as an Xbox controller - Settings > VR DISPLAY > GAME SCREEN 3D "
                                   "sets its depth"
                             : drawn == Presentation::flat
                                 ? "Flat screen - pause, SWITCH TO VR goes back to VR"
+                            : !spiderMan
+                                ? "VR active - you are not Spider-Man now: the game's own controls, as its prompts "
+                                  "name them, menu or both sticks held: pause, trigger at temple: scan"
                                 // 255 characters, all the message holds.
                                 : "VR active - A jumps (hold: Charge Jump), B dodges, Y interacts, X: LB + RB "
                                   "where shown (hold: gadget wheel), menu or both sticks held: pause, left "
@@ -6652,6 +6936,7 @@ DWORD WINAPI run(void*) {
             failure = "The player's body did not stop cleanly";
         }
     }
+    native_costume::stop();
     if (nativeStarted) {
         const auto code = SpidyStop(nullptr);
         if (code) {

@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 #include <d3d12.h>
+#include <functional>
+#include <span>
 #include <wrl/client.h>
 
 namespace spidy::native_gpu {
@@ -128,6 +130,56 @@ bool hudLayerOn();
 bool latestHud(uint32_t& width, uint32_t& height, uint64_t& copies, uint64_t& copiedMs);
 bool fillHudLayer(ID3D12Resource* target);
 void hudLayerShown();
+// Something of Spidy's drawn onto an image of the game's between the game's own draws (the main menu's costume,
+// native_costume.hpp): over all that is on the GPU's queue, under all that comes to it next. For the thread that
+// hands the game's lists to that queue: from another one it overtakes those still on their way there
+// (native_costume.cpp has the game call it in their order). `record` gets a list to draw with and a slot (below
+// overSlots) whose last list the GPU has finished; the image comes to it in RENDER_TARGET state and must be left so.
+// What state the game has the image in is learnt from its barriers, followed only while there is such drawing: the
+// first frames on an image draw nothing (unknownState). `nothing`: record had nothing to draw. endOver: no more of it.
+inline constexpr unsigned overSlots = 6; // more than the frames the game lets wait for the GPU
+enum class Over : uint32_t { drawn, stopped, unknownState, busy, nothing };
+// The game's device, once started: to make things to draw with ahead of time.
+Microsoft::WRL::ComPtr<ID3D12Device> gameDevice();
+Over drawOver(ID3D12Resource* image, const std::function<bool(ID3D12GraphicsCommandList*, unsigned)>& record);
+void endOver();
+// The same into several of the game's images at once, each brought to the state wanted of it and put back after (the
+// phone in the hero's hand, native_phone.hpp: the scene's surfaces and depth, between the game's own). Slots of
+// their own, below intoSlots: two for each eye of more frames than wait for the GPU. follow() has the images' states
+// learnt ahead of it, for a moment before there is anything to draw; any thread.
+inline constexpr unsigned intoSlots = 24;
+struct Into {
+    ID3D12Resource* image{};
+    D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+};
+void follow(std::span<const Into> images);
+Over drawInto(std::span<const Into> images, const std::function<bool(ID3D12GraphicsCommandList*, unsigned)>& record);
+// A barrier on a list of Spidy's own, for `record`: the hooks do not see it.
+void turn(ID3D12GraphicsCommandList* list, ID3D12Resource* image, D3D12_RESOURCE_STATES from,
+          D3D12_RESOURCE_STATES to);
+// Something of Spidy's laid on every new pair of eyes, after all the game does to them, on the copies the headset
+// and the window are then shown (the phone's lit screen). `wanted` says whether there is anything for that
+// generation's pair; `draw` gets both, each in RENDER_TARGET state (R8G8B8A8_UNORM, display-encoded) to be left so,
+// a slot below pairSlots whose last list the GPU has finished, and the fence this list will have passed (passed()).
+// Both on the thread that hands the game's lists to the GPU, native_gpu's locks held: neither may call into it but
+// for turn() and passed().
+inline constexpr unsigned pairSlots = 3;
+struct Pair {
+    ID3D12GraphicsCommandList* list{};
+    unsigned slot{};
+    uint64_t generation{}, fence{};
+    ID3D12Resource* eyes[2]{};
+    uint32_t width{}, height{};
+};
+struct PairInk {
+    bool (*wanted)(uint64_t generation){};
+    void (*draw)(const Pair&){};
+};
+void inkPairs(const PairInk* ink); // null: none. It stays the caller's.
+// The GPU has gone past that fence (Pair::fence, intoFence): what was drawn with then is free.
+bool passed(uint64_t fence);
+// The fence the list `record` of drawInto fills will have passed. In `record` only.
+uint64_t intoFence();
 DWORD start(void* input);
 DWORD stop();
 } // namespace spidy::native_gpu

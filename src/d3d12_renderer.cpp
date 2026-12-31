@@ -338,10 +338,10 @@ void D3D12Renderer::renderViews(std::span<const ViewTarget> views, std::span<con
     const bool grading = grade && preserveColor && grade->visible();
     if (grading)
         prepareGrade(format);
-    const bool painting = picture && !picture->vertices.empty() && picture->halfWidth > 0 &&
-                          picture->halfHeight > 0;
+    const bool painting = picture && picture->serial && picture->width && picture->height &&
+                          picture->pixels.size() == static_cast<size_t>(picture->width) * picture->height;
     if (painting)
-        preparePicture(format);
+        preparePicture(format, picture->width, picture->height);
     const bool closing = grade && grade->vignetted();
     if (closing)
         prepareVignette(format);
@@ -367,10 +367,8 @@ void D3D12Renderer::renderViews(std::span<const ViewTarget> views, std::span<con
            "Create depth target");
         device_->CreateDepthStencilView(depth_.Get(), nullptr, dsv_->GetCPUDescriptorHandleForHeapStart());
     }
-    // One buffer: the depth-writing vertices, then the translucent ones, then
-    // the picture's.
-    const auto pictureBytes = painting ? picture->vertices.size_bytes() : 0;
-    const auto bytes = vertices.size_bytes() + translucent.size_bytes() + pictureBytes;
+    // One buffer: the depth-writing vertices, then the translucent ones.
+    const auto bytes = vertices.size_bytes() + translucent.size_bytes();
     if (bytes > capacity_) {
         vertices_.Reset();
         // Room from the start for a fight's printed marks (some 80,000
@@ -398,19 +396,13 @@ void D3D12Renderer::renderViews(std::span<const ViewTarget> views, std::span<con
         if (!translucent.empty())
             std::memcpy(static_cast<char*>(data) + vertices.size_bytes(), translucent.data(),
                         translucent.size_bytes());
-        if (pictureBytes)
-            std::memcpy(static_cast<char*>(data) + vertices.size_bytes() + translucent.size_bytes(),
-                        picture->vertices.data(), pictureBytes);
         vertices_->Unmap(0, nullptr);
     }
     hr(allocator_->Reset(), "Reset allocator");
     hr(list_->Reset(allocator_.Get(), pipeline_.Get()), "Reset list");
     // The picture first, into its own texture, which every view then samples.
-    if (painting) {
-        D3D12_VERTEX_BUFFER_VIEW buffer{vertices_->GetGPUVirtualAddress(), static_cast<UINT>(bytes), sizeof(Vertex)};
-        list_->IASetVertexBuffers(0, 1, &buffer);
-        recordPicture(*picture, static_cast<unsigned>(vertices.size() + translucent.size()));
-    }
+    if (painting && picture->serial != pictureSerial_)
+        recordPicture(*picture);
     D3D12_RENDER_TARGET_VIEW_DESC rv{};
     rv.Format = format;
     rv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
@@ -833,7 +825,7 @@ void D3D12Renderer::prepareVignette(DXGI_FORMAT targetFormat) {
     if (!vignetteRoot_) {
         D3D12_ROOT_PARAMETER parameter{};
         parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        parameter.Constants.Num32BitValues = 8;
+        parameter.Constants.Num32BitValues = 13;
         parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         D3D12_ROOT_SIGNATURE_DESC rs{1, &parameter, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
         ComPtr<ID3DBlob> signature, error;
@@ -847,13 +839,20 @@ void D3D12Renderer::prepareVignette(DXGI_FORMAT targetFormat) {
         return;
     // Black blended over the view by a cover that grows from `inner` to full
     // over `feather`, measured out from the lens's axis so that 1 is the
-    // middle of each edge of the view (the corners are further out). Black is
-    // black in light and display values alike: no encoding.
+    // middle of each edge of the view (the corners are further out), and is
+    // nowhere less than `least`. Black is
+    // black in light and display values alike: no encoding. Under it the red
+    // of `danger`, measured sideways to the outer edge of an eye's view on both
+    // sides: a direction has the same red in both eyes, though the other eye's
+    // view ends sooner there. `blood` comes in the target's own values.
     const char* shader = R"(
 cbuffer Vignette : register(b0) {
     float4 lens; // tangents of the view: left, right, up, down
     float2 pixel;
     float inner, feather;
+    float3 blood;
+    float least;
+    float danger;
 };
 float4 vs(uint id : SV_VertexID) : SV_POSITION {
     const float2 corner = float2((id << 1) & 2, id & 2);
@@ -864,7 +863,11 @@ float4 ps(float4 position : SV_POSITION) : SV_TARGET {
     const float2 t = float2(lerp(lens.x, lens.y, uv.x), lerp(lens.z, lens.w, uv.y));
     const float2 edge = float2(t.x < 0 ? max(-lens.x, 1e-3) : max(lens.y, 1e-3),
                                t.y > 0 ? max(lens.z, 1e-3) : max(-lens.w, 1e-3));
-    return float4(0, 0, 0, smoothstep(inner, inner + feather, length(t / edge)));
+    const float dark = max(least, smoothstep(inner, inner + feather, length(t / edge)));
+    const float2 wide = float2(max(max(-lens.x, lens.y), 1e-3), edge.y);
+    const float red = danger * .8 * smoothstep(.5, 1.2, length(t / wide));
+    const float cover = 1 - (1 - dark) * (1 - red);
+    return float4(blood * red * (1 - dark) / max(cover, 1e-4), cover);
 }
 )";
     ComPtr<ID3DBlob> vs, ps;
@@ -914,17 +917,23 @@ void D3D12Renderer::recordVignette(const ViewTarget& target, D3D12_CPU_DESCRIPTO
     // Closed all the way, dark from 0.45 of the way to an edge and black from 0.8; open, the cover starts
     // past the corners.
     const float closed = std::isfinite(grade.vignette) ? std::clamp(grade.vignette, 0.f, 1.f) : 0.f;
-    const UINT constants[8] = {value(lens[0], -8, 8),
+    const bool light = srgb(target.format);
+    const UINT constants[13] = {value(lens[0], -8, 8),
                                value(lens[1], -8, 8),
                                value(lens[2], -8, 8),
                                value(lens[3], -8, 8),
                                std::bit_cast<UINT>(1.f / static_cast<float>(target.width)),
                                std::bit_cast<UINT>(1.f / static_cast<float>(target.height)),
                                std::bit_cast<UINT>(1.45f - closed),
-                               std::bit_cast<UINT>(.35f)};
+                               std::bit_cast<UINT>(.35f),
+                               std::bit_cast<UINT>(light ? .33f : .61f),
+                               std::bit_cast<UINT>(light ? .002f : .03f),
+                               std::bit_cast<UINT>(light ? .003f : .04f),
+                               value(grade.cover, 0, 1),
+                               value(grade.danger, 0, 1)};
     list_->SetPipelineState(vignettePipeline_.Get());
     list_->SetGraphicsRootSignature(vignetteRoot_.Get());
-    list_->SetGraphicsRoot32BitConstants(0, 8, constants, 0);
+    list_->SetGraphicsRoot32BitConstants(0, 13, constants, 0);
     list_->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     D3D12_VIEWPORT viewport{0, 0, static_cast<float>(target.width), static_cast<float>(target.height), 0, 1};
     D3D12_RECT rect{0, 0, static_cast<LONG>(target.width), static_cast<LONG>(target.height)};
@@ -982,12 +991,15 @@ struct QuadVertex {
     float x, y, z, u, v;
 };
 } // namespace
-void D3D12Renderer::preparePicture(DXGI_FORMAT targetFormat) {
-    if (!pictureTexture_) {
+void D3D12Renderer::preparePicture(DXGI_FORMAT targetFormat, unsigned width, unsigned height) {
+    if (!pictureTexture_ || width != pictureWidth_ || height != pictureHeight_) {
+        pictureTexture_.Reset();
+        pictureUpload_.Reset();
+        pictureSerial_ = 0;
         D3D12_RESOURCE_DESC d{};
         d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        d.Width = pictureWidth;
-        d.Height = pictureHeight;
+        d.Width = width;
+        d.Height = height;
         d.DepthOrArraySize = 1;
         d.MipLevels = pictureMips;
         d.Format = pictureFormat;
@@ -997,26 +1009,26 @@ void D3D12Renderer::preparePicture(DXGI_FORMAT targetFormat) {
         hr(device_->CreateCommittedResource(&h, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                                             nullptr, IID_PPV_ARGS(&pictureTexture_)),
            "Create picture texture");
-        d.MipLevels = 1;
-        d.Format = DXGI_FORMAT_D32_FLOAT;
-        d.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-        D3D12_CLEAR_VALUE clear{};
-        clear.Format = d.Format;
-        clear.DepthStencil.Depth = 1;
-        hr(device_->CreateCommittedResource(&h, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear,
-                                            IID_PPV_ARGS(&pictureDepth_)),
-           "Create picture depth");
-        D3D12_DESCRIPTOR_HEAP_DESC hd{};
-        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-        hd.NumDescriptors = pictureMips;
-        hr(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&pictureRtv_)), "Create picture RTV heap");
-        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-        hd.NumDescriptors = 1;
-        hr(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&pictureDsv_)), "Create picture DSV heap");
-        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        hd.NumDescriptors = pictureMips + 1;
-        hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-        hr(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&pictureSrv_)), "Create picture SRV heap");
+        D3D12_RESOURCE_DESC buffer{};
+        buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        device_->GetCopyableFootprints(&d, 0, 1, 0, nullptr, nullptr, nullptr, &buffer.Width);
+        buffer.Height = buffer.DepthOrArraySize = buffer.MipLevels = 1;
+        buffer.SampleDesc.Count = 1;
+        buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        h = heap(D3D12_HEAP_TYPE_UPLOAD);
+        hr(device_->CreateCommittedResource(&h, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                            nullptr, IID_PPV_ARGS(&pictureUpload_)),
+           "Create picture upload buffer");
+        if (!pictureRtv_) {
+            D3D12_DESCRIPTOR_HEAP_DESC hd{};
+            hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+            hd.NumDescriptors = pictureMips;
+            hr(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&pictureRtv_)), "Create picture RTV heap");
+            hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+            hd.NumDescriptors = pictureMips + 1;
+            hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+            hr(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&pictureSrv_)), "Create picture SRV heap");
+        }
         const UINT rtvStep = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         const UINT srvStep = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         // A render target view and a shader view a mip, and one shader view of them all last.
@@ -1040,41 +1052,10 @@ void D3D12Renderer::preparePicture(DXGI_FORMAT targetFormat) {
             rtv.ptr += m * rtvStep;
             device_->CreateRenderTargetView(pictureTexture_.Get(), &rv, rtv);
         }
-        device_->CreateDepthStencilView(pictureDepth_.Get(), nullptr, pictureDsv_->GetCPUDescriptorHandleForHeapStart());
-        // The picture drawn as the overlay's own geometry is, into its plane;
-        // z decides, and at a z of its own the later of two.
-        const char* overlay = R"(
-cbuffer Plane : register(b0) { row_major float4x4 vp; };
-struct In { float3 position:POSITION; float4 color:COLOR; };
-struct Out { float4 position:SV_POSITION; float4 color:COLOR; };
-Out vs(In i) { Out o; o.position=mul(vp,float4(i.position,1)); o.color=i.color; return o; }
-float4 ps(Out i):SV_TARGET { return i.color; }
-)";
-        D3D12_ROOT_PARAMETER plane{};
-        plane.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        plane.Constants.Num32BitValues = 16;
-        plane.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-        const D3D12_ROOT_SIGNATURE_DESC pictureSig{1, &plane, 0, nullptr,
-                                                   D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
-        pictureRoot_ = signature(device_.Get(), pictureSig, "Create picture root signature");
-        const auto vs = compile(overlay, "vs", "vs_5_0", "Compile picture vertex shader");
-        const auto ps = compile(overlay, "ps", "ps_5_0", "Compile picture pixel shader");
-        D3D12_INPUT_ELEMENT_DESC layout[] = {
-            {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-            {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
-        auto p = opaquePipeline(pictureRoot_.Get(), vs.Get(), ps.Get(), pictureFormat);
-        p.InputLayout = {layout, 2};
-        p.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-        p.DepthStencilState.DepthEnable = TRUE;
-        p.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-        p.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
-        auto& blend = p.BlendState.RenderTarget[0];
-        blend.BlendEnable = TRUE;
-        blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
-        blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
-        blend.SrcBlendAlpha = D3D12_BLEND_ONE;
-        blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
-        hr(device_->CreateGraphicsPipelineState(&p, IID_PPV_ARGS(&picturePipeline_)), "Create picture pipeline");
+        pictureWidth_ = width;
+        pictureHeight_ = height;
+    }
+    if (!mipPipeline_) {
         // Each mip the average of the four texels of the one above: a
         // bilinear sample at the corner they share. The views decode and
         // encode sRGB, so the average is of light, not of stored values.
@@ -1113,18 +1094,22 @@ float4 ps(float4 position : SV_POSITION) : SV_TARGET {
         // an actual vertex buffer (vkd3d-proton under Proton/Linux does not
         // correctly read a root-constants array indexed per vertex - see the
         // Linux black-screen report), the picture sampled with its mips and
-        // at a slant as sharp as it lets.
-        D3D12_ROOT_PARAMETER quad[2]{};
+        // at a slant as sharp as it lets, and how its corners are rounded.
+        D3D12_ROOT_PARAMETER quad[3]{};
         quad[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         quad[0].Constants.Num32BitValues = 16;
         quad[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
         quad[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         quad[1].DescriptorTable = {1, &range};
         quad[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        quad[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        quad[2].Constants.ShaderRegister = 1;
+        quad[2].Constants.Num32BitValues = 3;
+        quad[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         D3D12_STATIC_SAMPLER_DESC sharp = linear;
         sharp.Filter = D3D12_FILTER_ANISOTROPIC;
         sharp.MaxAnisotropy = 8;
-        const D3D12_ROOT_SIGNATURE_DESC quadSig{2, quad, 1, &sharp,
+        const D3D12_ROOT_SIGNATURE_DESC quadSig{3, quad, 1, &sharp,
                                                 D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
         quadRoot_ = signature(device_.Get(), quadSig, "Create picture quad root signature");
         D3D12_RESOURCE_DESC quadVertexDesc{};
@@ -1143,6 +1128,7 @@ float4 ps(float4 position : SV_POSITION) : SV_TARGET {
     if (!quadPipeline_ || quadFormat_ != targetFormat) {
         const char* quad = R"(
 cbuffer Vp : register(b0) { row_major float4x4 vp; };
+cbuffer Shape : register(b1) { float2 halves; float corner; };
 Texture2D picture : register(t0);
 SamplerState sharp : register(s0);
 struct In { float3 position : POSITION; float2 uv : TEXCOORD; };
@@ -1153,7 +1139,17 @@ Out vs(In i) {
     o.uv = i.uv;
     return o;
 }
-float4 ps(Out i) : SV_TARGET { return float4(picture.Sample(sharp, i.uv).rgb, 1); }
+float4 ps(Out i) : SV_TARGET {
+    const float3 colour = picture.Sample(sharp, i.uv).rgb;
+    if (corner <= 0)
+        return float4(colour, 1);
+    // How far inside the rounded outline, and of the pixel along it only its share.
+    const float2 past = abs(i.uv - .5) * 2 * halves - (halves - corner);
+    const float inside = corner - length(max(past, 0)) - min(max(past.x, past.y), 0);
+    const float share = saturate(inside / max(fwidth(inside), 1e-6));
+    clip(share - 1 / 255.);
+    return float4(colour, share);
+}
 )";
         const auto vs = compile(quad, "vs", "vs_5_0", "Compile picture quad vertex shader");
         const auto ps = compile(quad, "ps", "ps_5_0", "Compile picture quad pixel shader");
@@ -1166,66 +1162,65 @@ float4 ps(Out i) : SV_TARGET { return float4(picture.Sample(sharp, i.uv).rgb, 1)
         p.DepthStencilState.DepthEnable = TRUE;
         p.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
         p.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+        auto& blend = p.BlendState.RenderTarget[0];
+        blend.BlendEnable = TRUE;
+        blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+        blend.DestBlend = blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
         quadPipeline_.Reset();
         hr(device_->CreateGraphicsPipelineState(&p, IID_PPV_ARGS(&quadPipeline_)), "Create picture quad pipeline");
         quadFormat_ = targetFormat;
     }
 }
-void D3D12Renderer::recordPicture(const Picture& picture, unsigned first) {
+void D3D12Renderer::recordPicture(const Picture& picture) {
+    const auto desc = pictureTexture_->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT place{};
+    device_->GetCopyableFootprints(&desc, 0, 1, 0, &place, nullptr, nullptr, nullptr);
+    unsigned char* mapped{};
+    const D3D12_RANGE noRead{0, 0};
+    hr(pictureUpload_->Map(0, &noRead, reinterpret_cast<void**>(&mapped)), "Map picture");
+    for (unsigned y = 0; y < picture.height; ++y)
+        std::memcpy(mapped + static_cast<size_t>(y) * place.Footprint.RowPitch,
+                    picture.pixels.data() + static_cast<size_t>(y) * picture.width, picture.width * 4ull);
+    pictureUpload_->Unmap(0, nullptr);
+    const auto turn = [&](UINT mip, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+        auto barrier = transition(pictureTexture_.Get(), before, after);
+        barrier.Transition.Subresource = mip;
+        list_->ResourceBarrier(1, &barrier);
+    };
+    constexpr auto readable = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    turn(0, readable, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_TEXTURE_COPY_LOCATION to{pictureTexture_.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}},
+        from{pictureUpload_.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
+    from.PlacedFootprint = place;
+    list_->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    turn(0, D3D12_RESOURCE_STATE_COPY_DEST, readable);
+    // Each mip from the one above.
     const UINT rtvStep = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     const UINT srvStep = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    auto writable = transition(pictureTexture_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                               D3D12_RESOURCE_STATE_RENDER_TARGET);
-    list_->ResourceBarrier(1, &writable);
-    const auto rtv = pictureRtv_->GetCPUDescriptorHandleForHeapStart();
-    const auto dsv = pictureDsv_->GetCPUDescriptorHandleForHeapStart();
-    const Vec3 back = finite(picture.background) ? picture.background : Vec3{};
-    const float clear[] = {back.x, back.y, back.z, 1};
-    list_->ClearRenderTargetView(rtv, clear, 0, nullptr);
-    list_->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
-    list_->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
-    const auto size = [&](UINT mip, unsigned full) { return std::max(1u, full >> mip); };
-    const auto area = [&](UINT mip) {
-        const D3D12_VIEWPORT viewport{0, 0, static_cast<float>(size(mip, pictureWidth)),
-                                      static_cast<float>(size(mip, pictureHeight)), 0, 1};
-        const D3D12_RECT rect{0, 0, static_cast<LONG>(size(mip, pictureWidth)),
-                              static_cast<LONG>(size(mip, pictureHeight))};
-        list_->RSSetViewports(1, &viewport);
-        list_->RSSetScissorRects(1, &rect);
-    };
-    area(0);
-    list_->SetPipelineState(picturePipeline_.Get());
-    list_->SetGraphicsRootSignature(pictureRoot_.Get());
-    list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    // The plane onto the texture, its edges to the texture's, and z onto the
-    // depth: 2 cm either side of the plane, further out nearer.
-    const Mat4 flat{1 / picture.halfWidth, 0, 0, 0, 0, 1 / picture.halfHeight, 0, 0, 0, 0, -25, .5f, 0, 0, 0, 1};
-    list_->SetGraphicsRoot32BitConstants(0, 16, flat.data(), 0);
-    list_->DrawInstanced(static_cast<UINT>(picture.vertices.size()), 1, first, 0);
-    // Each mip from the one above, which is readable from then on.
     list_->SetPipelineState(mipPipeline_.Get());
     list_->SetGraphicsRootSignature(mipRoot_.Get());
     ID3D12DescriptorHeap* heaps[] = {pictureSrv_.Get()};
     list_->SetDescriptorHeaps(1, heaps);
-    for (UINT m = 1; m <= pictureMips; ++m) {
-        auto readable = transition(pictureTexture_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
-                                   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        readable.Transition.Subresource = m - 1;
-        list_->ResourceBarrier(1, &readable);
-        if (m == pictureMips)
-            break;
-        auto target = rtv;
+    list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    for (UINT m = 1; m < pictureMips; ++m) {
+        turn(m, readable, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        auto target = pictureRtv_->GetCPUDescriptorHandleForHeapStart();
         target.ptr += m * rtvStep;
         list_->OMSetRenderTargets(1, &target, FALSE, nullptr);
-        area(m);
+        const unsigned w = std::max(1u, picture.width >> m), h = std::max(1u, picture.height >> m);
+        const D3D12_VIEWPORT viewport{0, 0, static_cast<float>(w), static_cast<float>(h), 0, 1};
+        const D3D12_RECT rect{0, 0, static_cast<LONG>(w), static_cast<LONG>(h)};
+        list_->RSSetViewports(1, &viewport);
+        list_->RSSetScissorRects(1, &rect);
         auto above = pictureSrv_->GetGPUDescriptorHandleForHeapStart();
         above.ptr += (m - 1) * srvStep;
         list_->SetGraphicsRootDescriptorTable(0, above);
-        const float texel[] = {1.f / static_cast<float>(size(m, pictureWidth)),
-                               1.f / static_cast<float>(size(m, pictureHeight))};
+        const float texel[] = {1.f / static_cast<float>(w), 1.f / static_cast<float>(h)};
         list_->SetGraphicsRoot32BitConstants(1, 2, texel, 0);
         list_->DrawInstanced(3, 1, 0, 0);
+        turn(m, D3D12_RESOURCE_STATE_RENDER_TARGET, readable);
     }
+    pictureSerial_ = picture.serial;
 }
 void D3D12Renderer::recordPictureQuad(const Picture& picture, const Mat4& viewProjection) {
     const UINT srvStep = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -1249,6 +1244,10 @@ void D3D12Renderer::recordPictureQuad(const Picture& picture, const Mat4& viewPr
     auto all = pictureSrv_->GetGPUDescriptorHandleForHeapStart();
     all.ptr += pictureMips * srvStep;
     list_->SetGraphicsRootDescriptorTable(1, all);
+    const auto& at4 = picture.corners;
+    const float wide = length(at4[1] - at4[0]), high = length(at4[2] - at4[1]);
+    const float shape[3] = {.5f, wide > 0 ? .5f * high / wide : .5f, picture.corner};
+    list_->SetGraphicsRoot32BitConstants(2, 3, shape, 0);
     D3D12_VERTEX_BUFFER_VIEW quadBuffer{quadVertices_->GetGPUVirtualAddress(), sizeof(quadVertices),
                                         sizeof(QuadVertex)};
     list_->IASetVertexBuffers(0, 1, &quadBuffer);

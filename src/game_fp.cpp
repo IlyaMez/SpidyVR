@@ -7,6 +7,7 @@
 //
 // MSVC: functions with __try hold no object that needs a destructor.
 #include "spidy/game_fp.hpp"
+#include "spidy/safe_read.hpp"
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -133,12 +134,8 @@ bool readU64(uint64_t address, uint64_t& value) {
 }
 // Looks like a game entity object: an info pointer at +0x88.
 bool entityOk(uint64_t object) {
-    __try {
-        return okPointer(object) && readable(object, 0x100) &&
-               okPointer(*reinterpret_cast<uint64_t*>(object + 0x88));
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    uint64_t entity[0x100 / 8];
+    return okPointer(object) && safe_read::copy(object, entity, sizeof(entity)) && okPointer(entity[0x88 / 8]);
 }
 // --- the entity pool: 0xc0 bytes an entry, the object pointer first, a generation (11 bits) at +0x10.
 uint64_t poolBase() {
@@ -183,24 +180,20 @@ uint32_t handleOf(uint32_t index) {
 // A skeleton object's asset id and joint count: 0 a skeleton, 1 junk (not an
 // entity), 2 an entity that has no skeleton yet (one still spawning).
 int classify(uint64_t object, uint64_t& asset, unsigned& joints) {
-    __try {
-        if (!okPointer(object) || !readable(object, 0x100))
-            return 1;
-        const uint64_t info = *reinterpret_cast<uint64_t*>(object + 0x88);
-        if (!okPointer(info) || !readable(info, 0x208))
-            return 2;
-        const uint64_t table = *reinterpret_cast<uint64_t*>(info + 0x200);
-        if (!okPointer(table) || !readable(table, 8))
-            return 2;
-        const unsigned n = *reinterpret_cast<uint16_t*>(table + 2);
-        if (!n || n > 600)
-            return 2;
-        asset = *reinterpret_cast<uint64_t*>(info + 8);
-        joints = n;
-        return 0;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    uint64_t entity[0x100 / 8], info[0x208 / 8];
+    uint16_t table[8 / 2];
+    if (!okPointer(object) || !safe_read::copy(object, entity, sizeof(entity)))
         return 1;
-    }
+    if (!okPointer(entity[0x88 / 8]) || !safe_read::copy(entity[0x88 / 8], info, sizeof(info)))
+        return 2;
+    if (!okPointer(info[0x200 / 8]) || !safe_read::copy(info[0x200 / 8], table, sizeof(table)))
+        return 2;
+    const unsigned n = table[1];
+    if (!n || n > 600)
+        return 2;
+    asset = info[1];
+    joints = n;
+    return 0;
 }
 bool classifyNow(uint64_t object, uint64_t& asset, unsigned& joints) {
     return classify(object, asset, joints) == 0;

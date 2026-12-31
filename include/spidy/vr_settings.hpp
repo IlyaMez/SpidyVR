@@ -351,6 +351,12 @@ struct Values {
     // running arms hold the game's sprint while the stick walks forward on
     // the ground, hands free and no fight on.
     bool pumpSprint = false;
+    // The main menu's Spider-Man in a VR headset, and over Christmas in a Santa hat (native_costume.hpp). No row on
+    // the tab: menu_costume=0 in spidy_vr.ini leaves him as the game has him, from the next start on.
+    bool menuCostume = true;
+    // The phone in the hero's hand, among the game's own things (native_phone.hpp). No row on the tab either:
+    // phone_in_game=0 has it drawn over the eyes, as it is without the body.
+    bool phoneInGame = true;
     bool operator==(const Values&) const = default;
 };
 inline constexpr int eyeAimShots = 1, eyeAimZips = 2;

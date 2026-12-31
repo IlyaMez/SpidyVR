@@ -120,9 +120,13 @@ struct WebStrikeConfig {
     // swing's takeoff, October 4). The flight's clock waits for that jump
     // (wait()), for maxWait at most.
     float liftOff = .6f, maxWait = .7f;
-    // A fist that goes out at the marked enemy from weakSpeed on, and never
-    // fast enough, was meant to strike (Refusal::weak).
-    float weakSpeed = 1.7f;
+    // A fist that goes out at the marked enemy from weakSpeed on for
+    // weakReach, and never fast enough, was meant to strike (Refusal::weak).
+    // An arm coming up into the guard goes less far.
+    float weakSpeed = 1.7f, weakReach = .3f;
+    // A swing that opened nothing counts (refused) this long after its end:
+    // its hand shooting a web by then, the arm went out to aim.
+    float verdict = .3f;
     // Thrown at an enemy: the cosine between its motion and the line from
     // the fist to his middle (37 degrees), wider for the one enemy this
     // hand's web holds. Of several, the one it points at best.
@@ -280,6 +284,10 @@ class WebStrike {
     // answered for (it opened a strike or landed a punch).
     std::array<Refusal, 2> came_{};
     std::array<bool, 2> answered_{};
+    // How far it went at the marked enemy at weakSpeed or more; and the last
+    // swing of each hand while its verdict waits.
+    std::array<float, 2> thrownAt_{}, waitedFor_{};
+    std::array<Refusal, 2> waiting_{};
     std::array<std::uint64_t, static_cast<size_t>(Refusal::count)> refused_{};
     Refusal lastRefused_{};
 };

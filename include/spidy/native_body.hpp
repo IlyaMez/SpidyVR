@@ -1,6 +1,8 @@
 #pragma once
 #include "body_calibration.hpp"
 #include "math.hpp"
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -59,6 +61,7 @@ enum Flags : uint32_t {
     kick = 65536, // official v11: feet-first dive target
     wallRun = 131072, // version 16: travel-driven gait in crawlNormal/Ahead/Phase/Motion
     legs = 262144, // version 17: SWING LEGS (Command::legWay, body::Targets::legs)
+    letGo = 524288, // without bodyOn: back to the game's pose at once, unblended (a scene is about to show him)
     ventHands = 32768, // version 10: upper-body contact response; native vent legs stay in control
 };
 inline uint32_t crawlHandFlags(unsigned hands) { return (hands & 3u) << 10; }
@@ -66,7 +69,7 @@ inline unsigned crawlHandMask(uint32_t flags) { return (flags >> 10) & 3u; }
 inline uint32_t crawlTouchFlags(unsigned hands) { return (hands & 3u) << 12; }
 inline unsigned crawlTouchMask(uint32_t flags) { return (flags >> 12) & 3u; }
 struct Command {
-    uint32_t magic = 0x53424443, version = 17, bytes = sizeof(Command), flags{};
+    uint32_t magic = 0x53424443, version = 18, bytes = sizeof(Command), flags{};
     uint64_t serial{};
     uint32_t leaseMs = 250, reserved{};
     Vec3 eyes{};   // between the eyes, relative to the feet
@@ -123,12 +126,15 @@ struct Command {
     Vec3 legWay{0, -1, 0};
     float legTuck{}, legShare{};
     uint32_t legReserved{};
+    // Version 18: how far each hand is round the phone, 0 to 1 (body::Targets::Hand::hold, phone_grip.hpp), and how
+    // far the index finger of the other one is out to touch it (body::Targets::Hand::point).
+    float hold[2]{}, point[2]{};
 };
 constexpr uint32_t commandBytesV1 = 144, commandBytesV2 = 160, commandBytesV3 = 168, commandBytesV4 = 192,
                    commandBytesV5 = 232, commandBytesV6 = 240, commandBytesV7 = 256, commandBytesV8 = 264,
                    commandBytesV10 = 272, commandBytesV14 = 272,
-                   commandBytesV11 = 288, commandBytesV15 = 288, commandBytesV16 = 304;
-static_assert(sizeof(Hand) == 36 && sizeof(Command) == 328 && offsetof(Command, tilt) == commandBytesV1 &&
+                   commandBytesV11 = 288, commandBytesV15 = 288, commandBytesV16 = 304, commandBytesV17 = 328;
+static_assert(sizeof(Hand) == 36 && sizeof(Command) == 344 && offsetof(Command, tilt) == commandBytesV1 &&
               offsetof(Command, shoot) == commandBytesV2 && offsetof(Command, standUp) == commandBytesV3);
 static_assert(offsetof(Command, crawlNormal) == commandBytesV4 && offsetof(Command, crawlPhase) == 228);
 static_assert(offsetof(Command, crawlMotion) == commandBytesV5);
@@ -137,6 +143,8 @@ static_assert(offsetof(Command, crawlStrokes) == commandBytesV7);
 static_assert(offsetof(Command, crawlDistance) == commandBytesV8);
 static_assert(offsetof(Command, kick) == commandBytesV10);
 static_assert(offsetof(Command, runBank) == commandBytesV11 && offsetof(Command, legWay) == commandBytesV16);
+static_assert(offsetof(Command, hold) == commandBytesV17);
+constexpr uint32_t newestCommand = 18;
 inline bool commandFormat(uint32_t version, uint32_t bytes) {
     return (version == 1 && bytes == commandBytesV1) || (version == 2 && bytes == commandBytesV2) ||
            (version == 3 && bytes == commandBytesV3) || (version == 4 && bytes == commandBytesV4) ||
@@ -144,7 +152,8 @@ inline bool commandFormat(uint32_t version, uint32_t bytes) {
            (version == 7 && bytes == commandBytesV7) || (version == 8 && bytes == commandBytesV8) ||
            ((version >= 9 && version <= 14) && bytes == commandBytesV14) ||
            ((version == 11 || version == 15) && bytes == commandBytesV11) ||
-           (version == 16 && bytes == commandBytesV16) || (version == 17 && bytes == sizeof(Command));
+           (version == 16 && bytes == commandBytesV16) || (version == 17 && bytes == commandBytesV17) ||
+           (version == newestCommand && bytes == sizeof(Command));
 }
 // Earlier custom previews used the official kick bit/offset for run data.
 // Version and byte size identify those packets; new commands use a new bit.
@@ -170,6 +179,9 @@ inline bool legsCommand(const Command& c) {
 }
 inline bool validCrawl(const Command& c) {
     if (c.flags & ~0x7ffffu) return false;
+    if (c.version >= 18)
+        for (const float share : {c.hold[0], c.hold[1], c.point[0], c.point[1]})
+            if (!(share >= 0 && share <= 1)) return false;
     if ((c.flags & legs) && (c.version < 17 || !finite(c.legWay) || std::abs(length(c.legWay) - 1) > .01f ||
                              !(c.legTuck >= 0 && c.legTuck <= 1) || !(c.legShare >= 0 && c.legShare <= 1)))
         return false;
@@ -183,7 +195,7 @@ inline bool validCrawl(const Command& c) {
                                    std::isfinite(tuning.z) && tuning.z >= .5f && tuning.z <= 1.5f &&
                                    !runPadding(c))) &&
                (c.version < 14 || (std::isfinite(c.crawlDistance) && c.crawlDistance >= 0 &&
-                                   c.crawlDistance <= 1.396264f)) && (c.version >= 11 && c.version <= 17) &&
+                                   c.crawlDistance <= 1.396264f)) && (c.version >= 11 && c.version <= newestCommand) &&
             !(c.flags & (standing | kneel | crawl | crawlPlanted | crawlHandSync | crawlLeftHeld |
                 crawlRightHeld | crawlLeftTouch | crawlRightTouch | crawlTurnAway | ventHands)) &&
             !kickCommand(c) &&
@@ -194,23 +206,23 @@ inline bool validCrawl(const Command& c) {
                 std::isfinite(c.crawlPhase) && c.crawlPhase >= 0 && c.crawlPhase <= 6.283186f &&
                 std::isfinite(c.crawlMotion) && c.crawlMotion >= .25f && c.crawlMotion <= 80.f));
     if (c.flags & ventHands)
-        return (c.version >= 10 && c.version <= 17) &&
+        return (c.version >= 10 && c.version <= newestCommand) &&
             !(c.flags & (crawl | crawlPlanted | crawlHandSync | crawlTurnAway)) &&
             finite(c.crawlNormal) && std::abs(length(c.crawlNormal) - 1) < .01f && finite(c.floor);
     if ((crawlTouchMask(c.flags) || (c.flags & crawlTurnAway)) &&
-        (!(c.flags & crawlHandSync) || c.version < 9 || c.version > 17))
+        (!(c.flags & crawlHandSync) || c.version < 9 || c.version > newestCommand))
         return false;
-    if (crawlHandMask(c.flags) && (!(c.flags & crawlHandSync) || c.version < 9 || c.version > 17))
+    if (crawlHandMask(c.flags) && (!(c.flags & crawlHandSync) || c.version < 9 || c.version > newestCommand))
         return false;
-    if ((c.flags & crawlHandSync) && (!(c.flags & crawlPlanted) || c.version < 8 || c.version > 17))
+    if ((c.flags & crawlHandSync) && (!(c.flags & crawlPlanted) || c.version < 8 || c.version > newestCommand))
         return false;
     if ((c.flags & crawlHandSync) && c.version >= 9 &&
         (!std::isfinite(c.crawlDistance) || c.crawlDistance < .1f || c.crawlDistance > 1.f))
         return false;
-    if ((c.flags & crawlPlanted) && (!(c.flags & crawl) || c.version < 7 || c.version > 17 ||
+    if ((c.flags & crawlPlanted) && (!(c.flags & crawl) || c.version < 7 || c.version > newestCommand ||
                                    !finite(c.crawlOrigin)))
         return false;
-    return !(c.flags & crawl) || ((c.version >= 5 && c.version <= 17) &&
+    return !(c.flags & crawl) || ((c.version >= 5 && c.version <= newestCommand) &&
         (c.version < 6 || (std::isfinite(c.crawlMotion) && c.crawlMotion >= 0 && c.crawlMotion <= 1)) &&
         finite(c.crawlNormal) && finite(c.crawlAhead) &&
         finite(c.crawlStep) && std::abs(length(c.crawlNormal) - 1) < .01f &&
@@ -259,21 +271,80 @@ struct Status {
 };
 static_assert(sizeof(Status) == 144);
 
+// Whether the hero may be seen, from his pose jobs. A frame draws him as he
+// was posed up to two frames before: on December 30 the first two pairs of
+// play after a scene, rendered once the body had posed him, were inside his
+// mask. So the eyes leave him out until the body has posed him `frames` jobs
+// in a row (one a frame, and one to spare), and start over when a job goes by
+// without it, he is another actor, or none came for `holdMs`.
+class Posed {
+  public:
+    static constexpr uint64_t holdMs = 150;
+    static constexpr uint32_t frames = 4;
+    // After each of his jobs (one thread at a time). `solved`: the body posed him.
+    void job(bool solved, bool sameHero, uint64_t nowMs) {
+        const bool goesOn = sameHero && drawn(nowMs);
+        row_ = !solved ? 0u : goesOn ? std::min(row_.load() + 1, frames) : 1u;
+        if (solved)
+            lastMs_ = nowMs;
+    }
+    // Any thread: the body posed him at his latest job, just now.
+    bool drawn(uint64_t nowMs) const {
+        const uint64_t last = lastMs_.load();
+        return row_.load() && (nowMs <= last || nowMs - last < holdMs);
+    }
+    // And for long enough that the frames now being drawn have him so.
+    bool shown(uint64_t nowMs) const {
+        return row_.load() >= frames && drawn(nowMs);
+    }
+    void reset() {
+        row_ = 0;
+    }
+
+  private:
+    std::atomic<uint32_t> row_{};
+    std::atomic<uint64_t> lastMs_{};
+};
+// While the game's world stands still (a hint's stop, a menu) no pose job
+// runs, and the hero keeps on the game's own screen what the body made of him:
+// without a head, his arms where the player's were (December 30, the opening's
+// first swing). Let go of and with no job for stillMs, he gets the pose the
+// game itself last gave him back. `turned`: his joints are the body's.
+constexpr uint64_t stillMs = 60;
+inline bool givesBack(bool turned, uint32_t flags, uint64_t jobMs, uint64_t nowMs) {
+    return turned && (flags & letGo) && !(flags & bodyOn) && nowMs > jobMs && nowMs - jobMs >= stillMs;
+}
+
 uint32_t start(uintptr_t base);
 // The local player became another actor (zero: none).
 void retarget(uintptr_t record);
 void submit(const Command&);
 // A render frame begins (the stereo module's render setup, main thread).
 void renderFrame();
-// The body turned the hero's joints in the last moments, its head shrunk:
-// the eyes may draw the hero. Otherwise they hide it, as before the body.
+// The body turned the hero's joints in the last moments, its head shrunk
+// (Posed::drawn).
 bool drawn();
+// The eyes may draw the hero (Posed::shown). Otherwise they hide it, as before
+// the body.
+bool shown();
 Status status();
 // Internal VR-worker feedback; no exported packet or protocol layout changes.
 float crawlOutwardWeight();
 // Where the hero's shoulders and wrists are at his own size, from the rig of
 // his latest pose job; false (and `out` untouched) before one was read.
 bool proportions(body_calibration::Proportions& out);
+// The hero's hand (0 the left, 1 the right) in the rig of his latest pose job: its joint, its axes in that joint's
+// own space (phone_grip::Axes), and the joint at the tip of its index finger (-1: the rig names none). False before
+// one was read, or of a rig the body cannot use. Any thread.
+struct HandJoint {
+    int joint = -1;
+    Vec3 fingers{}, palm{}, thumb{};
+    int tip = -1;
+    // How far that job held the hand that points at the phone back from the player's, for its finger to end on the
+    // glass: out of the screen, metres (body::Result::heldBack).
+    float back{};
+};
+bool handJoint(int hand, HandJoint& out);
 uint32_t stop();
 // (guard_pose.hpp) A guarding enemy is to be seen to guard. `move` is a guard_pose::Move (a
 // blocked punch, a refused web pull, his counter, his guard opening) for the enemy with this actor record;

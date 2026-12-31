@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <iterator>
+#include <span>
 #include <windows.h>
 using namespace spidy;
 using namespace spidy::game_player;
@@ -14,6 +15,20 @@ __declspec(dllexport) DWORD WINAPI SpidyPlayerFind(void* output);
 namespace {
 constexpr uintptr_t registryTable = 0x7a44320, registryCount = 0x7a44340;
 constexpr uintptr_t heroLocal = 0x38a93c8, heroMover = 0x38b2c98, moverStandard = 0x4f70168, heroHealthTable = 0x38a6df0;
+// The states a hero waits for the player in: their component types, and each
+// type's name (at +0x60 of it).
+struct State {
+    uintptr_t type, name;
+};
+constexpr State waitingStates[]{
+    {0x6df7ea0, 0x38d2890}, // HeroStateIdle, with it HeroStateAlertedIdle
+    {0x6df4330, 0x38cff50}, // HeroStatePerchIdle
+    {0x6dff9d0, 0x38d90d0}, // HeroStateWallCrawlIdle
+    {0x6de3750, 0x38c00d0}, // HeroStateBeamIdle
+};
+constexpr State examiningStates[]{
+    {0x6df8f10, 0x38d35f0}, // HeroStateObserve
+};
 bool read(uintptr_t p, void* out, size_t n) {
     __try {
         if (p < 0x10000)
@@ -152,6 +167,40 @@ uint64_t game_player::heroHealth(uintptr_t base, uint64_t record) {
         found = address;
     }
     return found;
+}
+
+namespace {
+// Whether the actor `record` is in one of the states.
+bool inState(uintptr_t base, uint64_t record, std::span<const State> states) {
+    // An actor's components by their type, 16 bytes each (type, object): a
+    // table of +0x88 places, or a list of +0x70 for an actor with few.
+    uint16_t count{};
+    if (!record || !read(record + 0x88, &count, sizeof(count)))
+        return false;
+    const bool hashed = count != 0;
+    const uintptr_t entries = pointer(record + (hashed ? 0x80 : 0x68));
+    if (!hashed && !read(record + 0x70, &count, sizeof(count)))
+        return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint64_t entry[2]{};
+        if (!read(entries + i * sizeof(entry), entry, sizeof(entry)))
+            return false;
+        if (!entry[1])
+            continue;
+        for (const auto& state : states)
+            if (entry[0] == base + state.type)
+                return pointer(entry[0] + 0x60) == base + state.name;
+    }
+    return false;
+}
+} // namespace
+
+bool game_player::waits(uintptr_t base, uint64_t record) {
+    return inState(base, record, waitingStates);
+}
+
+bool game_player::examines(uintptr_t base, uint64_t record) {
+    return inState(base, record, examiningStates);
 }
 
 bool game_player::live(uintptr_t base, const Player& p) {

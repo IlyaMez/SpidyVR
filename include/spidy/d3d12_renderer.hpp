@@ -43,31 +43,35 @@ class D3D12Renderer {
         // out). Drawn last, over the overlay too, and with no copy of the
         // image: it only darkens.
         float vignette{};
+        // The whole view dark by this much, 0 to 1 black: the game's own fade
+        // (screen_fade.hpp). Drawn with the vignette.
+        float cover{};
+        // The red at the edge of the view, 0 to 1 (danger_rim.hpp). Drawn with
+        // the vignette, by direction: the same red in both eyes.
+        float danger{};
         bool visible() const {
             return amount > .002f || (ripple >= 0 && ripple < 1 && rippleStrength > 0);
         }
         bool vignetted() const {
-            return vignette > .002f;
+            return vignette > .002f || cover > .002f || danger > .002f;
         }
     };
-    // A flat picture shown on a quad in the views: the phone's screen. Its
-    // vertices lie in its own plane - x right and y up in metres from its
-    // middle, halfWidth and halfHeight to its edges, z out of it: a layer
-    // further out covers one further in, and one drawn later one at its own
-    // z. It is drawn once a frame into a texture of its own (pictureWidth x
-    // pictureHeight, about four texels to a pixel of the eye's at arm's
-    // length) and mipmapped, and each view samples that on `corners` (world;
-    // bottom left, bottom right, top right, top left), depth-tested and
-    // depth-writing with the overlay's opaque geometry. One surface, so
-    // nothing on it can fight another for the depth, and no stroke of it
-    // shimmers as the hand moves: the phone's screen was layers a millimetre
-    // apart, lettering and all, before October 24.
-    static constexpr unsigned pictureWidth = 960, pictureHeight = 2048, pictureMips = 6;
+    // A flat picture shown on a quad in the views: the phone's screen
+    // (phone_painting.hpp). It goes to the GPU when it is another than the
+    // last (its serial), with smaller ones of itself, and each view samples
+    // those on `corners` (world; bottom left, bottom right, top right, top
+    // left), depth-tested and depth-writing with the overlay's opaque
+    // geometry. One surface, so nothing on it can fight another for the
+    // depth, and no stroke of it shimmers as the hand moves: the phone's
+    // screen was layers a millimetre apart, lettering and all, before October
+    // 24.
+    static constexpr unsigned pictureMips = 6;
     struct Picture {
-        std::span<const Vertex> vertices;
-        float halfWidth{}, halfHeight{};
+        std::span<const uint32_t> pixels; // display-encoded RGBA, rows from the top left
+        unsigned width{}, height{};
+        uint64_t serial{}; // another for every picture, from 1
         std::array<Vec3, 4> corners{};
-        Vec3 background{}; // what the texture is cleared to (linear RGB)
+        float corner{}; // how far its corners are rounded, in its widths there (0: square), a pixel of the edge smooth
     };
     // One upload, command list, and submission for a complete eye pair. When
     // asynchronous, the next reuse waits for this submission's own fence only.
@@ -75,8 +79,8 @@ class D3D12Renderer {
     // vertex blended by its opacity: nearer overlay geometry hides it, but it
     // never hides anything itself (it leaves the depth buffer alone). A
     // visible `grade` recolours each preserved image before the overlay. A
-    // `picture` with vertices is drawn first and shown after the opaque
-    // geometry, before the translucent.
+    // `picture` with pixels is shown after the opaque geometry, before the
+    // translucent.
     void renderViews(std::span<const ViewTarget>, std::span<const Vertex>, bool preserveColor,
                      bool waitForCompletion = true, std::span<const Vertex> translucent = {},
                      const Grade* grade = nullptr, const Picture* picture = nullptr);
@@ -126,12 +130,12 @@ class D3D12Renderer {
     void prepareVignette(DXGI_FORMAT targetFormat);
     void recordVignette(const ViewTarget& target, D3D12_CPU_DESCRIPTOR_HANDLE rtv, const Grade& grade,
                         unsigned view);
-    // The picture's texture, depth, views and pipelines (made once; the
-    // quad's again for another target format), its drawing into list_ (open,
-    // its vertices `first` on in the bound vertex buffer, the texture left
-    // readable), and the quad's draw into a view.
-    void preparePicture(DXGI_FORMAT targetFormat);
-    void recordPicture(const Picture& picture, unsigned first);
+    // The picture's texture and views (again for another size) and pipelines
+    // (the quad's again for another target format), its way into the texture
+    // in list_ (open; the texture left readable), and the quad's draw into a
+    // view.
+    void preparePicture(DXGI_FORMAT targetFormat, unsigned width, unsigned height);
+    void recordPicture(const Picture& picture);
     void recordPictureQuad(const Picture& picture, const Mat4& viewProjection);
     ComPtr<ID3D12Device> device_;
     ComPtr<ID3D12CommandQueue> queue_;
@@ -172,14 +176,17 @@ class D3D12Renderer {
     ComPtr<ID3D12RootSignature> vignetteRoot_;
     ComPtr<ID3D12PipelineState> vignettePipeline_;
     DXGI_FORMAT vignetteFormat_ = DXGI_FORMAT_UNKNOWN;
-    // The picture: its sRGB texture with its mips and its depth, a render
-    // target view a mip, a shader view a mip and one of them all, and the
-    // pipelines that draw it, shrink each mip from the one above, and show it.
-    ComPtr<ID3D12Resource> pictureTexture_, pictureDepth_;
-    ComPtr<ID3D12DescriptorHeap> pictureRtv_, pictureDsv_, pictureSrv_;
-    ComPtr<ID3D12RootSignature> pictureRoot_, mipRoot_, quadRoot_;
-    ComPtr<ID3D12PipelineState> picturePipeline_, mipPipeline_, quadPipeline_;
+    // The picture: its sRGB texture with its mips and the buffer it comes
+    // from, a render target view a mip, a shader view a mip and one of them
+    // all, the pipelines that shrink each mip from the one above and show it,
+    // and which picture is in it (0 none).
+    ComPtr<ID3D12Resource> pictureTexture_, pictureUpload_;
+    ComPtr<ID3D12DescriptorHeap> pictureRtv_, pictureSrv_;
+    ComPtr<ID3D12RootSignature> mipRoot_, quadRoot_;
+    ComPtr<ID3D12PipelineState> mipPipeline_, quadPipeline_;
     DXGI_FORMAT quadFormat_ = DXGI_FORMAT_UNKNOWN;
+    unsigned pictureWidth_{}, pictureHeight_{};
+    uint64_t pictureSerial_{};
     // The quad's own four corners, written fresh each frame (see QuadVertex
     // in d3d12_renderer.cpp).
     ComPtr<ID3D12Resource> quadVertices_;

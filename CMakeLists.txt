@@ -37,7 +37,8 @@ add_library(spidy_core src/swing.cpp src/web_grab.cpp src/web_tie.cpp src/web_li
             src/web_visual.cpp src/body_ik.cpp src/punch.cpp src/shooter.cpp src/vr_settings.cpp
             src/body_calibration.cpp src/overlay_text.cpp src/slow_motion.cpp src/web_strike.cpp
             src/impact_sound.cpp src/prompt_buttons.cpp src/gadget_wheel.cpp src/spider_sense.cpp src/phone.cpp
-            src/body_haptics.cpp src/tech_marks.cpp src/vr_texts.cpp src/combat_lesson.cpp src/leg_weight.cpp)
+            src/body_haptics.cpp src/tech_marks.cpp src/vr_texts.cpp src/combat_lesson.cpp src/leg_weight.cpp
+            src/title_costume.cpp src/phone_model.cpp src/song_name.cpp)
 target_include_directories(spidy_core PUBLIC include)
 if(MSVC)
   target_compile_options(spidy_core PRIVATE /W4 /permissive-)
@@ -51,8 +52,8 @@ add_test(NAME realistic_flips COMMAND spidy_realistic_flip_tests)
 add_executable(spidy_tests tests/core_tests.cpp)
 target_link_libraries(spidy_tests PRIVATE spidy_core)
 if(WIN32)
-  # The game target scan's class rules, tried on the test's own classes.
-  target_sources(spidy_tests PRIVATE src/game_targets.cpp)
+  # The game target scan's class rules, tried on the test's own classes, and the reads of the game's memory.
+  target_sources(spidy_tests PRIVATE src/game_targets.cpp src/safe_read.cpp)
 endif()
 add_test(NAME core COMMAND spidy_tests)
 # The guards (guard.hpp): which classes give a guard, the rules file, and each enemy's guard book.
@@ -69,8 +70,26 @@ target_link_libraries(spidy_sim PRIVATE spidy_core)
 # Draws the combat marks over eye captures without a headset (tools/preview-marks.ps1).
 add_executable(spidy_mark_preview apps/mark_preview.cpp)
 target_link_libraries(spidy_mark_preview PRIVATE spidy_core)
-add_executable(spidy_phone_preview apps/phone_preview.cpp)
-target_link_libraries(spidy_phone_preview PRIVATE spidy_core)
+# The phone's painted screen reads its letters with the stb_truetype that Dear ImGui has in it (from
+# tools/bootstrap.ps1): apart from spidy_core, which builds with nothing fetched.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui/imstb_truetype.h")
+  add_library(spidy_phone_screen STATIC src/phone_screen.cpp)
+  target_link_libraries(spidy_phone_screen PUBLIC spidy_core)
+  target_include_directories(spidy_phone_screen SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
+  if(MSVC)
+    target_compile_options(spidy_phone_screen PRIVATE /W4 /permissive-)
+  else()
+    target_compile_options(spidy_phone_screen PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+  # Draws the phone without a headset, for its looks and the README's picture of it.
+  add_executable(spidy_phone_preview apps/phone_preview.cpp)
+  target_link_libraries(spidy_phone_preview PRIVATE spidy_phone_screen)
+  add_executable(spidy_phone_tests tests/phone_screen_tests.cpp)
+  target_link_libraries(spidy_phone_tests PRIVATE spidy_phone_screen)
+  target_compile_definitions(spidy_phone_tests PRIVATE
+                             SPIDY_FONTS="${CMAKE_CURRENT_SOURCE_DIR}/apps/launcher/fonts")
+  add_test(NAME phone_screen COMMAND spidy_phone_tests)
+endif()
 if(SPIDY_BUILD_OBSERVER)
   if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "The game observer requires 64-bit Windows")
@@ -94,7 +113,7 @@ if(SPIDY_BUILD_OBSERVER)
   target_compile_options(spidy_view PRIVATE /W4 /permissive-)
   target_link_libraries(spidy_view PRIVATE minhook)
   add_library(spidy_stereo_probe SHARED src/stereo_probe.cpp src/native_eye_gpu.cpp src/native_webs.cpp
-              src/native_body.cpp src/native_hud.cpp src/game_fp.cpp)
+              src/native_body.cpp src/native_hud.cpp src/game_fp.cpp src/safe_read.cpp)
   target_include_directories(spidy_stereo_probe PRIVATE include)
   target_compile_definitions(spidy_stereo_probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
   target_compile_options(spidy_stereo_probe PRIVATE /W4 /permissive-)
@@ -164,7 +183,7 @@ if(SPIDY_BUILD_XR)
   set(BUILD_WITH_SYSTEM_JSONCPP OFF CACHE BOOL "" FORCE)
   set(DYNAMIC_LOADER OFF CACHE BOOL "" FORCE)
   add_subdirectory(third_party/OpenXR-SDK EXCLUDE_FROM_ALL)
-  add_library(spidy_d3d12 src/d3d12_renderer.cpp)
+  add_library(spidy_d3d12 src/d3d12_renderer.cpp src/costume_renderer.cpp src/phone_renderer.cpp)
   target_link_libraries(spidy_d3d12 PUBLIC spidy_core d3d12 dxgi d3dcompiler)
   target_compile_definitions(spidy_d3d12 PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX)
   add_library(spidy_openxr src/xr_session.cpp)
@@ -220,7 +239,9 @@ if(SPIDY_BUILD_XR)
   if(SPIDY_BUILD_OBSERVER)
     target_sources(spidy_stereo_probe PRIVATE src/game_xr.cpp src/game_player.cpp src/game_pad.cpp
                    src/game_menu.cpp src/game_time.cpp src/game_prompts.cpp src/game_steam.cpp
-                   src/phone_music.cpp src/phone_pc_media.cpp src/diag_log.cpp src/voice_pool.cpp)
+                   src/phone_music.cpp src/phone_pc_media.cpp src/diag_log.cpp src/voice_pool.cpp
+                   src/native_costume.cpp src/native_order.cpp src/native_phone.cpp src/phone_painting.cpp
+                   apps/phone_fonts.rc)
     # The build's id in the session's diagnostics (diag_log.hpp): the commit where git knows it, and
     # always when it was configured, so two builds of one version can be told apart.
     find_package(Git QUIET)
@@ -233,7 +254,8 @@ if(SPIDY_BUILD_XR)
     string(TIMESTAMP SPIDY_BUILD_STAMP "%Y%m%d-%H%MZ" UTC)
     set_source_files_properties(src/diag_log.cpp PROPERTIES COMPILE_DEFINITIONS
                                 "SPIDY_BUILD_COMMIT=\"${SPIDY_BUILD_COMMIT}\";SPIDY_BUILD_STAMP=\"${SPIDY_BUILD_STAMP}\"")
-    target_link_libraries(spidy_stereo_probe PRIVATE spidy_openxr spidy_bhaptics shell32 ole32 uuid runtimeobject)
+    target_link_libraries(spidy_stereo_probe PRIVATE spidy_openxr spidy_bhaptics spidy_phone_screen shell32 ole32 uuid
+                          runtimeobject)
   endif()
   add_executable(spidy_xr_lab apps/xr_lab.cpp)
   target_link_libraries(spidy_xr_lab PRIVATE spidy_openxr)
@@ -241,7 +263,7 @@ if(SPIDY_BUILD_XR)
   target_link_libraries(spidy_headset_probe PRIVATE openxr_loader)
   spidy_stamp_version(spidy_headset_probe "Spidy VR headset probe")
   # For developers: an OpenXR runtime with no headset behind it, driven by tools/sim_headset.py
-  # (docs/AUTOMATION.md). tools/package.ps1 names what ships, and this is not in it.
+  # (docs/DEVELOPMENT.md). tools/package.ps1 names what ships, and this is not in it.
   add_library(spidy_sim_headset SHARED apps/sim_headset.cpp)
   target_include_directories(spidy_sim_headset PRIVATE include "${CMAKE_CURRENT_SOURCE_DIR}/third_party/OpenXR-SDK/include")
   target_link_libraries(spidy_sim_headset PRIVATE d3d12 dxgi)
@@ -250,9 +272,13 @@ if(SPIDY_BUILD_XR)
        "{\n  \"file_format_version\": \"1.0.0\",\n  \"runtime\": {\n    \"name\": \"Spidy simulated headset\",\n    \"library_path\": \"./spidy_sim_headset.dll\"\n  }\n}\n")
   add_executable(spidy_xr_swapchain_probe apps/xr_swapchain_probe.cpp)
   target_link_libraries(spidy_xr_swapchain_probe PRIVATE spidy_openxr)
+  # Draws what the main menu's Spider-Man wears, without the game.
+  add_executable(spidy_costume_preview apps/costume_preview.cpp)
+  target_link_libraries(spidy_costume_preview PRIVATE spidy_d3d12)
   add_executable(spidy_graphics_test tests/graphics_test.cpp)
   target_link_libraries(spidy_graphics_test PRIVATE spidy_d3d12 spidy_core)
-  foreach(target spidy_d3d12 spidy_openxr spidy_xr_lab spidy_graphics_test spidy_bhaptics spidy_haptics_test)
+  foreach(target spidy_d3d12 spidy_openxr spidy_xr_lab spidy_graphics_test spidy_costume_preview spidy_bhaptics
+          spidy_haptics_test)
     target_compile_options(${target} PRIVATE /W4 /permissive-)
   endforeach()
 endif()
@@ -264,8 +290,8 @@ if(SPIDY_BUILD_LAUNCHER)
   if(NOT EXISTS "${SPIDY_IMGUI}/imgui.h")
     message(FATAL_ERROR "Run tools/bootstrap.ps1 to fetch the pinned Dear ImGui")
   endif()
-  add_executable(spidy_launcher WIN32 apps/launcher/main.cpp apps/launcher/ui.cpp apps/launcher/system.cpp
-                 apps/launcher/update.cpp src/vr_settings.cpp apps/launcher/launcher.rc
+  add_executable(spidy_launcher WIN32 apps/launcher/main.cpp apps/launcher/ui.cpp apps/launcher/christmas.cpp
+                 apps/launcher/system.cpp apps/launcher/update.cpp src/vr_settings.cpp apps/launcher/launcher.rc
                  apps/launcher/launcher.manifest
                  ${SPIDY_IMGUI}/imgui.cpp ${SPIDY_IMGUI}/imgui_draw.cpp ${SPIDY_IMGUI}/imgui_tables.cpp
                  ${SPIDY_IMGUI}/imgui_widgets.cpp ${SPIDY_IMGUI}/backends/imgui_impl_win32.cpp
@@ -274,8 +300,9 @@ if(SPIDY_BUILD_LAUNCHER)
   target_compile_definitions(spidy_launcher PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
                              SPIDY_VERSION="${PROJECT_VERSION}"
                              SPIDY_VERSION_NUMBERS=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0)
-  set_source_files_properties(apps/launcher/main.cpp apps/launcher/ui.cpp apps/launcher/system.cpp
-                              apps/launcher/update.cpp PROPERTIES COMPILE_OPTIONS "/W4;/permissive-")
+  set_source_files_properties(apps/launcher/main.cpp apps/launcher/ui.cpp apps/launcher/christmas.cpp
+                              apps/launcher/system.cpp apps/launcher/update.cpp PROPERTIES COMPILE_OPTIONS
+                              "/W4;/permissive-")
   # The resource script compiles the fonts and the controls pictures in; a changed one builds it again.
   file(GLOB SPIDY_LAUNCHER_FONTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/apps/launcher/fonts/*.ttf")
   file(GLOB SPIDY_LAUNCHER_PICTURES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/docs/images/readme/controls-*.jpg")

@@ -1,38 +1,94 @@
 # Validation — 2026-10-27
 
-## December 30: toward 1.0 (local, unreleased)
+## December 31: the phone in the hand (local, unreleased)
 
-The game was not installed on this PC, so **nothing below ran in the game or in a
-headset**. What ran:
+Nobody has held it with a headset on yet. In the game on the simulated headset
+(RTX 4080 Laptop, 1680 x 1760 per eye at 90 Hz): five sessions in the street of
+the first mission, 24 minutes in all.
 
 | Check | Result |
 |---|---|
-| Core, guards, launcher, realistic flips | 4 of 4 suites, 861/861 core tests |
-| Python protocol suites | all seven OK |
+| Core, guards, launcher, realistic flips, the phone's screens | 5 of 5 suites, 889/889 core tests |
+| Graphics test | the phone on a stand-in of the game's surfaces: 20,550 of its pixels there, none different with the depth the other way round, the HUD's image emptied where it is in front; over the eyes, its screen's corners round |
+| The phone's screens | 117 pictures, 28 changes: a new picture for each and for nothing else; long names, Hebrew, Arabic and Cyrillic in their places |
+| Python protocol suites | all seven OK, 197 tests |
+| It is there | in every frame of both eyes that looked at it, but for the first quarter of a second of a session's first draw, while its shapes are made: in either hand, 19 to 35 cm from the eye, turned, from its back, and with the head turning 94 degrees a second; the hand as drawn and as posed 0 mm apart |
+| Its light | the street's: dark in the shade, the low sun on its rim; the suit's fingers and thumb in front of its edges |
+| The finger | 12 taps and one slide: MUSIC, play, the volume from 90 to 30, home by the app's name, GEAR, MENU (the game's map, and B back to play), with the phone in either hand. The tip as the script aimed it to 0.2 mm |
+| The glass | ten presses 15 to 30 mm too deep, one of them in 0.05 s, and three slides that deep: the fingertip as drawn 4.0 mm over the glass, its pad on it, in every frame, until MENU put the phone away. The seven presses on a button counted, each once. From behind the phone nothing held the hand; slid off the edge, it went on in steps of 6 mm a frame at most |
+| A hand let down past the phone | took the game's camera out in the third session. Since then only a finger that comes down on the glass presses: the same way again, in 0.4 and in 0.2 s, pressed nothing |
+| The pocket | out, back in and out again without letting go; B as before |
+| The hint card and the HUD | behind the phone |
+| What it costs | the game 56.0 to 56.2 frames a second with it, 56.7 to 57.7 without, in turns at one spot; a step of its drawing 20 to 80 us, its body 120 to 210 us an eye |
+| The frame lost every second | before: about 445 of 450 frames in 5 s, one of 10 to 21 ms a second, in play only. After: 450 of 450, the longest 11 ms, in every sample but those where the script took a picture |
+
+Left for a person: whether it lies right in the hand and reads well at arm's
+length, whether the pocket finds it as before, whether taps land where they are
+meant without looking twice, and whether one ever comes unmeant.
+
+## December 30: toward 1.0 (local, unreleased)
+
+Nobody has worn a headset with any of this. What ran without the game:
+
+| Check | Result |
+|---|---|
+| Core, guards, launcher, realistic flips | 4 of 4 suites, 880/880 core tests |
+| Graphics test | every picture as expected; new: the game's fade over the whole view, the red edge in the same directions in both eyes, the menu's headset and hat about his head only |
+| Python protocol suites | all seven OK, 196 tests |
+| `game_texts.py check` | passes against the installed game, the wordings for WEB BUTTON: TRIGGER included |
 | SWING LEGS on against off | one swing from 55 degrees on a 20 m web, let go on the way up, the fall and the landing, two rigs, 90 solves a second: every joint not under a hip bit for bit the same, and the solve's grounded flag, head and hand errors, yaw and weight equal. Feet never under the ground, knees never backward, no foot more than 5.5 cm from one frame to the next against its hip |
 | SWING LEGS, the poses | drawn as stick figures from the solver: trailing on the way down, long at the bottom (1.8 times the weight), forward on the way up, drawn up at the top, settled 0.2 s after touching down |
 | PUMP TO SPRINT | starts in 0.3 to 1.7 s at 1.2 to 2.4 strokes a second and holds without a gap; arms together, the small swings of a walk, slow arms, one waving hand and a one-two of jabs never start it; every part of the gate ends it at once |
 | COMBAT LESSON | its steps, hints, skip and end in core tests; its panel in both styles drawn by `tools/preview-marks.ps1` and looked at |
 | The simulated headset | `spidy_headset_probe`, `spidy_xr_swapchain_probe` and `spidy_xr_lab` ran on it: 90 frames a second, both eyes' pictures |
 
-To run in the game, on a fresh save, with each WEB BUTTON and with and without a
-second pad connected:
+In the game, on the simulated headset (RTX 4080 Laptop, 1680 x 1760 per eye at
+90 Hz): 21 sessions, 5.7 hours, 3.6 of them VR play. New game to the first
+mission, the opening's fight, a free roam with a crowd, "Don't Touch the Art" to
+Rosemann's office as MJ. Every session that reached play ended with "Test
+passed" but two: one was closed together with the game, one ended when another
+program held a picture file open (fixed, below).
 
-1. The opening: does the first swing stay in VR, does the shown action advance
-   it, does control come back after a retry (`view_switches`).
-2. The Gadget Page from the scripted phone shot: one press of the menu button
-   opens it; B comes back with no web shot and no dodge; the map, the skill tree
-   and the camera after it. Pausing still works once the prompt has gone.
-3. Statue photography (GitHub #88), the rescue prompts (#13), Fisk's turrets and
-   vents, Shocker, a chase, MJ and Miles, the robbery interior, a death, a reload,
-   first-person and screen cutscenes.
-4. COMBAT LESSON in a real fight, and the counts of `came_to_nothing` in a crowd,
-   against a guard, a ranged attack and a boss, and in the air, with WEB TIE and
-   Enemy types off and on.
+| What | Result |
+|---|---|
+| Speed | 88 to 90 pictures a second reached the headset in every session; indoors 84 to 90 of them were new ones, in the open street 55 to 70 |
+| The opening's first swing | Before: the world stopped at "Squeeze a grip to shoot a web", and a grip did nothing on the headset's screen. After: the grip goes on and VR is back within a second, four new games or loads, once with WEB BUTTON: TRIGGER, the last with the final build |
+| The T-pose | asked for once he stood still; not in the fall, not on the web |
+| "Turn your head to the object to aim at it" | never true in VR before, so the web lesson at the truss could not be left; true with the left eye's picture answering, and the lesson passed |
+| The statue photo (GitHub #88) | from one spot at the office door: "Subject Obscured", red, with the fix switched off (`SpidySight`), "Subject in Frame", green, with it on; photo taken, mission went on |
+| Scenes that end on a waiting shot | eight in four sessions (F.E.A.S.T., MJ's arrival, the restroom's door and the office's among them): each freed by a tenth of a second of the camera's stick, VR back at once; nobody moved for it |
+| Under a roof | in the auction house's attic the head was out through the roof in 38,827 of 59,568 crawl frames; with the fix inside it, all six directions looked at, and in two vents |
+| The game's own shot | fires on RB let go within 0.25 s; with the tap and an aim within half a degree of the head the lesson's ring is hit (0.9 m past it before) |
+| A vent beside the wall he stands on | "Enter Vent" picked by looking at it, no hand pointed |
+| Full-screen effects | left out: the aim's ripple, the dive's streaks, the burst of speed, the game's red (11,206 draws in one session). Kept, seen in both eyes: the grey of MJ's look for clues, High Contrast Background |
+| Little health | the game's own warning starts just under a quarter (there at 24 of 100, not at 24.5). Spidy's edge, from there down: as red in one eye as in the other, 62 against 60 of 255 at 24, 76 against 78 as a blow lands, nothing in the middle |
+| Laying a thing back on the desk | the walking camera is at work for 1.1 s; the screen stays up through it (`examining`), and leaving the desk is VR at once |
+| COMBAT LESSON | all four steps and the last panel, twice: in the opening's street fight and in a crowd |
+| Strikes in a crowd | 86 opened, 84 landed, 2 missed. "Too slow" was said 123 times, mostly to arms coming up into the guard; with the new rule once in a fight of 10 strikes |
+| A death, a checkpoint, SWITCH TO GAME SCREEN and back | VR comes back by itself |
+| The main menu's Spider-Man | headset and hat in every session with them on; with `menu_costume=0` as the game has him |
+| LOOK AT WAYPOINT (accessibility) | on, one scan as MJ: the view did not turn |
+
+To run in the game, on a copy of a save:
+
+1. The Gadget Page from the scripted phone shot, most likely in "Landmarking":
+   one press of the menu button opens it; B comes back with no web shot and no
+   dodge; the map, the skill tree and the camera after it. Pausing still works
+   once the prompt has gone.
+2. A rescue (#13), Fisk's turrets, Shocker, a chase, Miles, a robbery's
+   interior, first-person cutscenes.
+3. The counts of `came_to_nothing` against a guard, a ranged attack and a boss,
+   and in the air, with WEB TIE and Enemy types off and on.
+4. A second pad connected, one that holds a button.
+5. STAY UPRIGHT, SWING LEGS and PUMP TO SPRINT, once each.
 
 To judge in a headset: the lesson panel's place and size, STAY UPRIGHT on a wall
 run, SWING LEGS off and on over the same swing (drop it if the view seems to
-move), PUMP TO SPRINT on foot and beside a fight, a perch and a hard landing.
+move), PUMP TO SPRINT on foot and beside a fight, a perch and a hard landing;
+how red the edge at little health should be and how far in; whether the grey of
+MJ's look for clues is comfortable (its smear at the rim differs a little
+between the eyes); the menu's Spider-Man in his headset, at the game screen's
+depth.
 
 ## November 22: the game's tutorials in VR wording (local, unreleased)
 

@@ -1,6 +1,7 @@
 #pragma once
 #include "gadget_wheel.hpp"
 #include "math.hpp"
+#include "phone_model.hpp"
 #include "tracking.hpp"
 #include "vertex.hpp"
 #include <array>
@@ -10,10 +11,13 @@
 
 // Spidy's phone (the player, October 17: "an overlay of something that looks
 // like a flat phone screen ... I can start stop go back a track and auto play
-// music"). Drawn from a back pocket, it opens in the hand that drew it
-// (Phone). The stick picks a button, A presses it, B puts the phone away. The
-// music goes on with the phone away. Songs are the files in the Music folder
-// beside the launcher (phone_music.hpp).
+// music"; December 31: "make it a real ingame object in my hand"). Drawn from
+// a back pocket, it is in the hand that drew it (Phone): a body of the game's
+// own world, the hero's fingers round it (native_phone.hpp), or without his
+// body one drawn over the eyes (appendPhone); its screen is painted for both
+// (phone_screen.hpp). The stick picks a button, A presses it, B puts the
+// phone away. The music goes on with the phone away. Songs are the files in
+// the Music folder beside the launcher (phone_music.hpp).
 namespace spidy {
 enum class PhoneButton : int { previous, play, next, autoplay };
 constexpr int phoneButtons = 4;
@@ -21,8 +25,8 @@ constexpr int phoneButtons = 4;
 // October 17: "a home screen with apps on it ... look more like the fnsm app
 // from the 2nd game").
 enum class PhoneScreen : int { home, music, gear };
-// The apps on the home screen in their order: music, the game's menu, gear
-// and the camera. The menu and the camera have no screen of their own: each
+// The apps on the home screen, two by two: music and the game's menu, gear
+// and the camera under them. The menu and the camera have no screen of their own: each
 // puts the phone away and opens the game's own. MENU is the game's Back, its
 // menu of the map, suits and skills (the user, October 23: "lets move the
 // menu we open with x to the phone"; a tap of X was it until then, and MENU
@@ -55,11 +59,71 @@ class PhoneControls {
   private:
     bool aHeld_ = true, bHeld_ = true, stickHeld_ = true, leftHeld_ = true, rightHeld_ = true;
 };
+// Where the phone's buttons are on its screens, for the painter
+// (phone_screen.hpp) and for a finger that touches one (PhoneTouch):
+// millimetres from the screen's top left, right and down.
+struct PhoneArea {
+    float x{}, y{}, w{}, h{};
+    bool has(float px, float py, float more = 0) const {
+        return px >= x - more && px <= x + w + more && py >= y - more && py <= y + h + more;
+    }
+};
+namespace phone_layout {
+constexpr float across = 2000 * phone_model::screenHalfWidth, down = 2000 * phone_model::screenHalfHeight;
+PhoneArea app(int index);            // an app's tile on the home screen
+PhoneArea song();                    // what plays, under them
+PhoneArea music(PhoneButton button); // MUSIC's buttons
+PhoneArea volume();                  // its volume's bar
+PhoneArea gear(int row);             // GEAR's rows, 0 to PhoneUi::gearShown - 1
+PhoneArea back();                    // an app's way home, top left
+} // namespace phone_layout
+// The other hand's index finger on the screen (December 31: "make it a real
+// ingame object in my hand"; whoever holds a phone taps it). From its tip in
+// the phone's own frame (phone_model.hpp), as the hero's hands are in the
+// picture (native_phone::finger). It touches where it goes through the glass
+// from the front, between two looks at it too: a quick poke takes one. One
+// that comes from behind or past an edge does not, and one that touches is
+// off the glass again before it touches anew. A press is a finger that comes
+// down on the glass: a hand on its way past the phone goes along it, and
+// presses nothing (December 31: one let down to the side took the game's
+// camera out).
+class PhoneTouch {
+  public:
+    // Metres over the glass. A finger that comes at a slant touches with its
+    // pad, some millimetres before its tip does.
+    static constexpr float touches = .005f, lifts = .012f, nears = .035f, through = -.06f, beside = .01f;
+    // Its way is that of a point it draws after it, `leash` behind: into the
+    // glass at least `steep` times what it goes along it is down on it. One
+    // that touched along it, or lay just over it before, still is where it goes
+    // on into it within `stays` of there.
+    static constexpr float leash = .006f, steep = .5f, stays = .006f;
+    struct Event {
+        bool over{}; // the glass is under it, and near
+        bool down{}; // it presses now
+        bool held{}; // it is on the glass, pressing or not
+        float x{}, y{}; // where, as phone_layout has it; lifted off again, where it was last on it
+    };
+    // seen: whether the tip is known now.
+    Event update(bool seen, Vec3 tip);
+    // Whether a hand with its tip there is about to touch it, and is to point: within a hand's breadth of the screen
+    // and in front of it. already: it points, and does until a little further off.
+    static bool reaching(Vec3 tip, bool already);
+    void reset() {
+        known_ = front_ = held_ = waits_ = false;
+    }
+
+  private:
+    bool known_{}, front_{}, held_{}; // it was seen, in front of the glass, on it
+    bool waits_{};                    // on it, and may yet press
+    Vec3 was_{}, after_{};            // where it was, and the point it draws after it
+    float x_{}, y_{};                 // where it was on the glass last
+    float fromX_{}, fromY_{};         // where it came onto it
+};
 // What the phone's screens make of those steps. On the home screen the stick
-// picks an app and A opens it, B puts the phone away; in an app B goes home.
-// In MUSIC left and right pick a button and A presses it; in GEAR up and down
-// scroll the list. A on MENU or CAMERA puts the phone away, each its own
-// action.
+// goes from app to app the way it is pushed and A opens one, B puts the phone
+// away; in an app B goes home. In MUSIC the stick goes from button to button
+// and A presses one; in GEAR up and down scroll the list. A on MENU or CAMERA
+// puts the phone away, each its own action.
 enum class PhoneAction : int { none, close, previous, play, next, autoplay, camera, menu };
 class PhoneUi {
   public:
@@ -67,6 +131,17 @@ class PhoneUi {
     static constexpr int gearShown = 6;
     // gearRows: how many rows GEAR has now.
     PhoneAction update(const PhoneControls::Event& e, int gearRows);
+    // The finger: near a button it picks it, down on one it presses it, as the
+    // stick and A do; what plays opens MUSIC, an app's name goes home. Down on
+    // the volume's bar and drawn along it, it sets the volume (`volume`,
+    // percent; -1 where it does not); up and down GEAR's list it moves that.
+    // pressed: it pressed something.
+    struct Touched {
+        PhoneAction action = PhoneAction::none;
+        bool pressed{};
+        int volume = -1;
+    };
+    Touched touch(const PhoneTouch::Event& e, int gearRows);
     PhoneScreen screen() const {
         return screen_;
     }
@@ -85,12 +160,20 @@ class PhoneUi {
         app_ = 0;
         button_ = PhoneButton::play;
         gearTop_ = 0;
+        sliding_ = drawing_ = false;
     }
 
   private:
+    // The app picked opened, the button picked pressed.
+    PhoneAction open();
+    PhoneAction press() const;
     PhoneScreen screen_ = PhoneScreen::home;
     int app_{}, gearTop_{};
     PhoneButton button_ = PhoneButton::play;
+    // A finger on the volume's bar; one on GEAR's list, from where it came down and what was at the top then.
+    bool sliding_{}, drawing_{};
+    float drawnFrom_{};
+    int topThen_{};
 };
 // The volume's step, and where it starts until the player sets it, percent.
 constexpr int phoneVolumeStep = 10, phoneVolume = 80;
@@ -109,6 +192,7 @@ struct PhoneView {
         char name[24]{};
         int ammo{}, most{}; // most 0: none to count
         bool equipped{};
+        Gadget gadget = Gadget::none;
     };
     GearRow gear[gadgetPlaces]{};
     int gearCount{}, gearTop{};
@@ -116,12 +200,16 @@ struct PhoneView {
     bool playing{}, autoplay = true, failed{};
     int track{}, tracks{}; // track counts from 0; tracks 0: no songs
     int volume = phoneVolume; // percent
-    char song[64]{};
+    // The song and who sings it (song_name.hpp), where in it the music is and
+    // how long it is (seconds; 0: not known).
+    char title[96]{}, artist[96]{};
+    float position{}, length{};
     // PC MEDIA (phone_pc_media.hpp): MUSIC is what the PC plays, `source` the
     // app it plays in; tracks 1 while it plays anything, 0 with nothing.
     // noVolume: no volume of the app's to show.
     bool pcMedia{}, noVolume{};
     char source[24]{};
+    char clock[12]{}, date[24]{}; // the PC's
 };
 // The phone as an eye image has it (NativeEyeFrame): open as the game rendered
 // it, and the image's own way from tracking space into its world. Where the
@@ -134,9 +222,10 @@ struct PhoneImage {
     bool open{};
     Pose toWorld{};
 };
-// The phone held in a hand: just above it, facing the eyes, its top up (the
-// player, October 17: "make the phone kinda stick to you hand until u press
-// b"). In front of the head instead if the hand is not to be had.
+// The phone drawn over the eyes, held in a hand: just above it, facing the
+// eyes, its top up (the player, October 17: "make the phone kinda stick to you
+// hand until u press b"). In front of the head instead if the hand is not to
+// be had.
 WheelFrame phoneFrameAt(Pose head, Vec3 hand);
 // Which of the controllers' controls the phone has (Phone). It takes a
 // control, and gives one back, only while that control is let go of: one held
@@ -182,6 +271,10 @@ class Phone {
     // does A on MENU or CAMERA (PhoneAction::menu, PhoneAction::camera: the
     // caller opens the game's menu, or takes its camera out).
     Use take(XrFrame& frame, int gearRows);
+    // And the other hand's finger, once more is known of it: its tip in the
+    // phone's own frame (native_phone::finger). MENU and CAMERA put the phone
+    // away as with A.
+    PhoneUi::Touched touch(bool seen, Vec3 tip, int gearRows);
     // Once the frame knows. play: VR shows play and no calibration has the
     // controllers. head, grips: tracking space; tracked: each grip's.
     // drawHand: the hand a back-pocket draw brought the phone out with this
@@ -202,6 +295,10 @@ class Phone {
     int hand() const {
         return hand_;
     }
+    // Back into its pocket (PocketDraw): away at once, whatever its screen shows.
+    void putAway() {
+        open_ = live_ = false;
+    }
     // Where it is now, in tracking space.
     const WheelFrame& place() const {
         return place_;
@@ -216,12 +313,52 @@ class Phone {
 
   private:
     PhoneControls controls_;
+    PhoneTouch finger_;
     PhoneUi ui_;
     PhoneHold hold_;
     bool open_{}, live_{};
     int hand_ = -1;
     float age_{};
     WheelFrame place_{};
+};
+// How much of the phone is in the hero's hand as it comes and goes
+// (native_phone.hpp). It is there from the pocket on, the fingers closing
+// round it on the way, and its screen lights up once it is out in front: "like
+// im pulling it from my back pocket then the screen pops up" (the player,
+// October 17). Put away, the screen goes dark first and then the phone goes;
+// so does one let go of on the way.
+class PhonePresence {
+  public:
+    // Seconds each takes, coming and going.
+    static constexpr float comes = .12f, goes = .2f, closes = .15f, lets = .25f, lights = .25f, darkens = .08f;
+    // hand: the one that has the phone or is drawing it, -1 none. live: it is
+    // out (Phone::live). ingame: the game's world can have it. One that comes
+    // without that is drawn over the eyes until it is put away, and so is one
+    // that loses it.
+    void update(float seconds, int hand, bool live, bool ingame);
+    // The hand it is in, -1 with nothing of it there.
+    int hand() const {
+        return hand_;
+    }
+    bool ingame() const {
+        return ingame_;
+    }
+    // 0 to 1: how much of it is there, of its screen's light, and of the
+    // fingers' hold on it.
+    float share() const {
+        return share_;
+    }
+    float lit() const {
+        return lit_;
+    }
+    float hold() const {
+        return hold_;
+    }
+
+  private:
+    int hand_ = -1;
+    bool ingame_{};
+    float share_{}, lit_{}, hold_{};
 };
 // The phone drawn from a back pocket (the player, October 17: "like im
 // pulling it from my back pocket then the screen pops up"). A grip squeezed
@@ -230,6 +367,11 @@ class Phone {
 // draw's from its squeeze until it is let go (hands()), so it shoots no web.
 // Let go or too slow, nothing opens. Nothing begins or comes out outside VR
 // play; a moment out of it (a game hitch) does not end a draw.
+//
+// It goes back the way it came: the hand that has it squeezed at a pocket
+// again. The caller puts the phone away as that begins (drawing()), and since
+// it is a draw like any other, the hand brought up in front still squeezed has
+// it out again.
 //
 // The pocket is the body's, not the head's: the body faces where the head
 // has for a while - it turns with the head only past yawDeadZone, at up to
@@ -300,9 +442,11 @@ class PocketDraw {
     }
     // seconds: since the previous update. play: the controllers play VR.
     // head, grips: in one space; tracked: each grip's pose; squeezes: each
-    // hand's. True as the phone comes out: hand() says where.
+    // hand's. phoneIn: the hand that has the phone, the only one whose squeeze
+    // counts then; -1 it is away. True as the phone comes out: hand() says
+    // where.
     bool update(float seconds, bool play, const Pose& head, const Pose grips[2], const bool tracked[2],
-                const float squeezes[2]);
+                const float squeezes[2], int phoneIn = -1);
     // SEATED on: the pocket is the seated one (pocketAboveSeated).
     void seated(bool on) {
         seated_ = on;
@@ -313,6 +457,11 @@ class PocketDraw {
     // A bit per hand whose grip is the draw's.
     unsigned hands() const {
         return hands_;
+    }
+    // The hand with a draw under way, from the pocket until the phone is out
+    // or the draw is off; -1 none.
+    int drawing() const {
+        return drawing_;
     }
     Vec3 hand() const {
         return hand_;
@@ -332,44 +481,22 @@ class PocketDraw {
 
   private:
     bool down_[2]{}, yawSet_{}, seated_{};
+    bool returned_{}; // the draw under way began by putting the phone back: no draw of the report's unless it comes out
     unsigned hands_{}, draws_{};
     int drawing_ = -1, drewWith_{};
     float time_{}, yaw_{}, lost_[2]{lostSeconds + 1, lostSeconds + 1};
     Vec3 hand_{}, seen_[2]{}, going_[2]{};
     Stats stats_;
 };
-// The phone as the eyes see it (the user, October 24: "currently its very
-// flat with tons of zfighting"): a body 9 mm deep with rounded corners and
-// edges - black glass on its face, a graphite frame round it with its
-// buttons, a red back with the camera's bump - lit as from above and behind
-// the player, so its edges catch the light as it turns in the hand. Back,
-// sides and then face, in that order, so a drawing without a depth buffer
-// (the preview) shows it right from the front. viewer: the eyes' middle.
-// Its screen is a picture of its own (appendPhoneScreen), not part of it.
+// The phone drawn over the eyes, where the game's world has none: its body
+// (phone_model.hpp) in triangles, lit as from above and behind the player, so
+// its edges catch the light as it turns in the hand. viewer: the eyes' middle.
 void appendPhone(std::vector<Vertex>& out, const PhoneView& view, Vec3 viewer);
-// The screen's picture: half its size in metres, and what it is cleared to
-// (the glass's black, which its rounded corners show).
-constexpr float phoneScreenHalfWidth = .0375f, phoneScreenHalfHeight = .08f;
-Vec3 phoneScreenGlass();
-// What the screen shows, in the screen's own plane: x right and y up in
-// metres from its middle, z out of it, a layer further out covering one
-// further in (D3D12Renderer::Picture).
-void appendPhoneScreen(std::vector<Vertex>& out, const PhoneView& view);
-// Where the picture goes in the world: just over the glass, bottom left,
-// bottom right, top right and top left, as the phone grows out of its middle.
+// Where its screen's picture goes (D3D12Renderer::Picture): just over the
+// glass, bottom left, bottom right, top right and top left, as the phone grows
+// out of its middle. Its corners are round like the glass's, in its widths.
 std::array<Vec3, 4> phoneScreenCorners(const PhoneView& view);
-// The picture laid onto those corners as overlay vertices, for a drawing
-// with no picture of its own (the preview, the tests). In place.
-void placePhoneScreen(std::vector<Vertex>& picture, const PhoneView& view);
-// What the phone shows for a song's file name (UTF-8): no folder or extension,
-// an accented Latin letter as its letter ("Beyoncé" as BEYONCE), and only what
-// the overlay's font draws. A name with nothing of that (a Hebrew, Cyrillic or
-// Japanese one) is TRACK and its number: `track`, from 0.
-std::string phoneSongName(const std::string& fileName, int track);
-// PC MEDIA's song (UTF-8): ARTIST - TITLE as phoneSongName shows a name, its
-// dots kept ("MR. BRIGHTSIDE"); the title alone without an artist, and
-// SONG with neither drawable.
-std::string phoneMediaSong(const std::string& artist, const std::string& title);
+constexpr float phoneScreenRounding = phone_model::screenCorner / (2 * phone_model::screenHalfWidth);
 // The app a song plays in, from the name Windows' media controls give it (its
 // AppUserModelID): "Spotify.exe" and Spotify's Store package as SPOTIFY,
 // "MSEdge" as EDGE, an unreadable one (Firefox names itself by a hash) as PC.

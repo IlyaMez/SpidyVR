@@ -3,9 +3,127 @@
 Every build, newest first, with what changed, why, and what was measured.
 Per-check results are in [VALIDATION.md](VALIDATION.md).
 
-**Toward 1.0 (December 30, unreleased): the first session, readable combat,
-the body's legs.** Built and tested without the game; nothing here has run in
-it or in a headset yet (VALIDATION.md has the list).
+**Toward 1.0 (December 30 and 31, unreleased): the first session, readable
+combat, the body's legs, a phone in your hand, Christmas.** Played in the game
+on the simulated headset, from a new game's first swing to MJ's part of "Don't
+Touch the Art". Nobody has worn a real one with it yet (VALIDATION.md has what
+ran and what is left).
+
+*Your phone, in your hand*
+
+- **It is a thing of the game's world now**, not a picture laid over it: a metal
+  frame, a glass screen, a red case with a web, the spider and two cameras on
+  its back. Spidy draws it among the game's own surfaces, before the game's
+  light falls on them. So the street's sun, lamps and shadows are on it, and
+  the suit's fingers close round it and are in front where they hold it
+  (`native_phone.hpp`, `phone_model.hpp`, `phone_grip.hpp`). The old one was
+  flat, and its screen flickered against its body.
+- **It is in your hand from the pocket on**, and its screen lights up once it is
+  out in front. It goes back the way it came: that hand behind your hip again,
+  its grip squeezed. B still puts it away.
+- **Tap it with your other hand.** The index finger comes out as that hand nears
+  the screen: tap an app, play, a song's name; slide along the volume; draw the
+  gadget list up and down; tap an app's name at the top to go back. The stick,
+  A, B and the triggers work as before. A hand that only passes in front of it
+  presses nothing (`PhoneTouch`).
+- **Your finger stops on the glass**, as on a real one. Your own hand feels
+  none and goes on, a centimetre or three; the suit's hand stays on the screen
+  and slides along it with you (`stopAtGlass` in `body_ik.cpp`).
+- **New screens**: the clock and the date over four apps, two by two, and what
+  plays under them. MUSIC shows the song's and the artist's names from the
+  file's own tags, a cover, and where in the song it is; GEAR each gadget's
+  picture and charges (`phone_screen.hpp`, `song_name.hpp`).
+- **The game's hint cards and its HUD are behind the phone.** They lay over it.
+- With BODY off there is no hand to hold it: the phone is drawn over the view as
+  before, in the new look, and no finger reaches it. `phone_in_game=0` in
+  `spidy_vr.ini` has it that way always.
+
+*Christmas*
+
+- **The launcher dresses up from December 1 to January 6**, by the PC's date:
+  snow, a string of lights on a strand of web, a Santa hat on Spidy's disc, a
+  greeting. A click on the disc turns it off. It holds still where Windows'
+  animation effects are off.
+- **The main menu's Spider-Man wears a VR headset**, and a Santa hat on the
+  same days. Spidy draws both into the game's own picture of the scene, so menus
+  and fades lie over them, on the monitor and in the headset
+  (`title_costume.hpp`, `native_costume.hpp`). `menu_costume=0` in
+  `spidy_vr.ini` leaves both out, the launcher's switch the hat.
+
+*Found by playing it, and fixed*
+
+- **The headset no longer misses a frame every second in play.** Since it knows
+  Peter, MJ and Miles from Spider-Man (0.8.1, and 0.8.5 to 0.8.8), Spidy looked
+  once a second whether the game's memory of the hero could be read, by asking
+  Windows. For the game's memory Windows took 10 to 20 ms to answer, more than
+  a frame at 90 Hz has. It copies the few bytes now, in a way that says no
+  where there is nothing (`safe_read.hpp`): 450 of 450 frames in 5 s, where it
+  was about 445.
+- **A new game's first swing goes on with a grip.** The game stops its world at
+  that line until it gets its RT, and the headset shows its screen, where the
+  controllers are an Xbox controller's. The line said "Squeeze a grip to shoot
+  a web", and a grip was a bumper: only the right trigger went on. A line in VR
+  words is now answered by the control it names on that screen as well
+  (`game_pad::WordedPress`).
+- **The T-pose is asked for once you stand still**, out of a fight and off any
+  web, and leaves when the game takes you on. It came 1.5 s into play: in a new
+  game that is the fall of the first swing, where it took the grips and hid the
+  line that asks for a web.
+- **What you look at counts.** The game asks its own camera's picture whether
+  the player sees a thing, and in VR play that camera draws nothing. "Turn your
+  head to the object to aim at it" never came true, so the web lesson in "Don't
+  Touch the Art" kept VR players on its perch for good, in 0.8.8 too. The left
+  eye's picture answers now (`native_sight.hpp`). The statue of GitHub #88 is
+  the same fault: from one spot at the office door the viewfinder says "Subject
+  Obscured" without this and "Subject in Frame" with it. Rescue prompts (#13)
+  ask the same way, but no rescue has been played yet.
+- **VR comes back by itself from scenes that wait for a stick.** Some end on a
+  shot that stays until the player moves (F.E.A.S.T., MJ's arrival, the drop
+  from a vent), and in the headset that was a picture on a screen with nothing
+  to say so. Spidy pushes the game's camera stick for a tenth of a second there,
+  which moves nobody (`HeldShot`).
+- **The screen stays up while you look through things.** Laying a leaflet back
+  on a desk dropped the view into the world for a second, then onto the screen
+  again (`Examining`).
+- **"Pull your right trigger to fire" fires.** The game's own shot is a tap: RB
+  let go within a quarter of a second. A longer pull did nothing. Any pull is a
+  tap now. And while the game aims, its camera follows your head to half a
+  degree instead of four, which had put the web 0.9 m past the lesson's ring.
+- **The view holds still at its edge while the game aims.** The game's
+  full-screen effects that bend or smear its picture (the aim's ripple, the
+  streaks of a dive or a burst of speed, water on the lens) are made for one
+  flat picture, and in two eyes they do not meet. The eyes go without them, by
+  what each effect's material does, not by a list of names
+  (`screen_effects.hpp`). Flashes and everything that stands in the world stay,
+  and so do two that are there to be seen: the grey world of MJ's look for
+  clues, and High Contrast Background in the game's accessibility settings.
+- **Little health left is a red edge of Spidy's own**, brighter for a moment as a
+  blow lands then (`danger_rim.hpp`). The game's red is one of those effects: it
+  filled each eye but for a hole about 12 degrees off straight ahead, a
+  different way in each. This one goes by direction, the same for both, and
+  starts where the game's does, under a quarter of his health. That share is
+  now of the most he can have, as the game counts it, not of the most seen since
+  the start: a save loaded with him hurt was full health to Spidy, for the
+  vest's heartbeat too.
+- **The head stays under a vent's and an attic's roof.** The auction house's
+  attic has one that lets the body through, so the rays that look for a roof
+  passed it; a single hitch or a strut across the way did the same.
+- **A vent or a door beside the wall you stand on: look at it and press Y.**
+  Only a hand pointed at it picked it, and nothing said so.
+- **"Too slow" is said of strikes alone.** An arm coming up into the guard, or
+  out to shoot a web, counted as one (`Config::weakReach`, `verdict`).
+- **The game's fade to black covers the view.** It was a black box on the HUD's
+  panel, in the middle of the world (`screen_fade.hpp`).
+- **Spider-Man is whole in scenes.** He had no head for a scene's first third of
+  a second and all through the first swing's stop, and the first pictures of
+  play after a scene were inside his mask.
+- **A picture another program holds open no longer ends VR** (the session
+  clears its old ones as it goes).
+- **Spidy's own texts name the settings where they are**: VR SETUP to VR
+  DISPLAY. The calibration's panel, the console and the launcher still sent
+  players to a SPIDY VR tab, which 0.8.5 split up.
+
+*Built before that, without the game*
 
 - **The menu button is the game's Back while the game asks for it.** In a shot
   the game plays on its own screen no VR control sent Back, so a prompt for the

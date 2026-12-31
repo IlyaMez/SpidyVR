@@ -5,6 +5,7 @@
 #include "spidy/monitor_rate.hpp"
 #include "spidy/presentation_gate.hpp"
 #include <MinHook.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -65,7 +66,7 @@ struct Marker {
 };
 thread_local Marker currentMarker{};
 struct Event {
-    unsigned eye{};
+    unsigned eye{}, over{}; // over: one of overImages, from 1
     bool marker{}, ended{}, hud{};
     EyePairState::Stamp stamp{};
     D3D12_RESOURCE_TRANSITION_BARRIER transition{};
@@ -95,6 +96,8 @@ struct CopyCommands {
     uint64_t fence{};
 };
 std::array<CopyCommands, 3> captureCommands, presentCommands, screenCommands, mirrorCommands, shownCommands;
+static_assert(pairSlots == std::tuple_size_v<decltype(captureCommands)>);
+std::atomic<const PairInk*> pairInk{};
 std::array<ComPtr<ID3D12Resource>, 2> stagedEyes;
 EyePairState::Stamp capturedStamp;
 uint64_t capturedPairs{}, reusedPairs{}, capturedMs{};
@@ -170,6 +173,89 @@ struct HudProbe {
 std::atomic<ID3D12Resource*> hudWatched{};
 std::atomic<bool> hudWanted{}, hudLayerWanted{};
 std::array<CopyCommands, 3> hudCommands, hudLayerCommands;
+// The images drawOver and drawInto drew on lately (recording lock): the state the game's executed barriers left each
+// in, a depth buffer's two planes (its depth and its stencil) each their own. Only their addresses: a buffer of the
+// window's that anything still holds could not be made anew at another size.
+struct OverImage {
+    ID3D12Resource* image{};
+    uint32_t parts{}; // its subresources; of more than two only what is done to all of them is followed
+    D3D12_RESOURCE_STATES state[2]{};
+    bool known[2]{};
+    uint64_t sinceMs{}, usedMs{};
+    bool wholly() const {
+        return known[0] && (parts != 2 || known[1]);
+    }
+};
+std::array<OverImage, 16> overImages; // five of each eye's, and the window's buffers
+std::array<std::atomic<ID3D12Resource*>, 16> overWatched{};
+std::atomic<bool> overWanted{};
+std::array<CopyCommands, overSlots> overCommands;
+std::array<CopyCommands, intoSlots> intoCommands;
+// A list the game was filling as an image was first followed has barriers nobody noted: what the first ones say is
+// not taken for the image's state.
+constexpr uint64_t overLearnMs = 40;
+unsigned overIndex(const ID3D12Resource* image) { // from 1; 0: none of them
+    if (overWanted && image)
+        for (unsigned i = 0; i < overWatched.size(); ++i)
+            if (overWatched[i].load() == image)
+                return i + 1;
+    return 0;
+}
+void followOver(const Event& e, bool ownQueue) { // recording held by caller
+    auto& own = overImages[e.over - 1];
+    if (own.image != e.transition.pResource)
+        return;
+    const auto part = e.transition.Subresource;
+    const bool all = part == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    // Of a barrier in two halves the first leaves the image on its way.
+    const bool settled = ownQueue && !(e.flags & D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY) &&
+                         GetTickCount64() - own.sinceMs >= overLearnMs && (all || own.parts <= 2);
+    for (uint32_t p = 0; p < 2; ++p)
+        if (all || own.parts > 2 || part == p) {
+            own.known[p] = settled;
+            own.state[p] = e.transition.StateAfter;
+        }
+}
+// Its entry, one made for it where there is none: the one not drawn on for the longest makes room.
+OverImage& overEntry(ID3D12Resource* image, uint64_t now) { // recording held by caller
+    auto own = std::find_if(overImages.begin(), overImages.end(), [&](const auto& o) { return o.image == image; });
+    if (own == overImages.end()) {
+        own = std::min_element(overImages.begin(), overImages.end(),
+                               [](const auto& a, const auto& b) { return a.usedMs < b.usedMs; });
+        const auto desc = image->GetDesc();
+        const bool stencil = desc.Format == DXGI_FORMAT_R32G8X24_TYPELESS ||
+                             desc.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT ||
+                             desc.Format == DXGI_FORMAT_R24G8_TYPELESS || desc.Format == DXGI_FORMAT_D24_UNORM_S8_UINT;
+        *own = {};
+        own->image = image;
+        own->parts = desc.MipLevels * desc.DepthOrArraySize * (stencil ? 2u : 1u);
+        own->sinceMs = now;
+        overWatched[static_cast<size_t>(own - overImages.begin())] = image;
+        overWanted = true;
+    } else if (now - own->usedMs > 500) {
+        // After a pause another image may live at this address: its state is learnt anew.
+        own->known[0] = own->known[1] = false;
+        own->sinceMs = now;
+    }
+    own->usedMs = now;
+    return *own;
+}
+// The image from the state the game has it in to the one wanted, or back: of a depth buffer in two states each plane
+// from its own.
+void turnImage(ID3D12GraphicsCommandList* list, const OverImage& own, D3D12_RESOURCE_STATES wanted, bool back) {
+    D3D12_RESOURCE_BARRIER b[2]{};
+    UINT n{};
+    const bool apart = own.parts == 2 && own.state[0] != own.state[1];
+    for (UINT p = 0; p < (apart ? 2u : 1u); ++p) {
+        if (own.state[p] == wanted)
+            continue;
+        b[n].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b[n++].Transition = {own.image, apart ? p : D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                             back ? wanted : own.state[p], back ? own.state[p] : wanted};
+    }
+    if (n)
+        originalBarrier(list, n, b);
+}
 void publishHud() { // recording held by caller
     std::lock_guard lock(telemetry);
     auto& d = SpidyHudCapture;
@@ -290,7 +376,7 @@ void STDMETHODCALLTYPE barrier(ID3D12GraphicsCommandList* list, UINT count,
         for (UINT n = 0; n < count; ++n)
             relevant |= bs[n].Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION &&
                         (bs[n].Transition.pResource == left || bs[n].Transition.pResource == right ||
-                         (panel && bs[n].Transition.pResource == panel));
+                         (panel && bs[n].Transition.pResource == panel) || overIndex(bs[n].Transition.pResource));
         if (!relevant) {
             originalBarrier(list, count, bs);
             return;
@@ -306,15 +392,18 @@ void STDMETHODCALLTYPE barrier(ID3D12GraphicsCommandList* list, UINT count,
                         e.flags = bs[n].Flags;
                         add(list, e);
                     }
-                // The HUD probe's: a full list is skipped, never a fault.
-                if (panel && hud.resource && bs[n].Transition.pResource == hud.resource.Get()) {
-                    ++hud.barriers;
+                // The HUD probe's and drawOver's: a full list is skipped, never a fault.
+                const bool ofPanel = panel && hud.resource && bs[n].Transition.pResource == hud.resource.Get();
+                const auto over = overIndex(bs[n].Transition.pResource);
+                if (ofPanel || over) {
+                    hud.barriers += ofPanel;
                     auto found = lists.find(list);
                     if (found == lists.end() && lists.size() < 4096)
                         found = lists.emplace(list, std::vector<Event>{}).first;
                     if (found != lists.end() && found->second.size() < 4096) {
                         Event e{};
-                        e.hud = true;
+                        e.hud = ofPanel;
+                        e.over = ofPanel ? 0 : over;
                         e.transition = bs[n].Transition;
                         e.flags = bs[n].Flags;
                         found->second.push_back(e);
@@ -396,7 +485,7 @@ bool makeReadbacks() {
     }
     return true;
 }
-CopyCommands* readyCommands(std::array<CopyCommands, 3>& pool) {
+template <size_t N> CopyCommands* readyCommands(std::array<CopyCommands, N>& pool) {
     const auto completed = fence->GetCompletedValue();
     if (completed == UINT64_MAX) {
         fault = 3301;
@@ -485,7 +574,7 @@ void stagePair(EyePairState::Stamp stamp) {
     for (unsigned i = 0; i < 2; ++i)
         if (!stagedEyes[i]) {
             auto desc = resources[i]->GetDesc();
-            desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+            desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET; // for inkPairs
             D3D12_HEAP_PROPERTIES heap{};
             heap.Type = D3D12_HEAP_TYPE_DEFAULT;
             if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
@@ -501,6 +590,19 @@ void stagePair(EyePairState::Stamp stamp) {
     for (unsigned i = 0; i < 2; ++i)
         copyEyeTexture(slot->list.Get(), resources[i].Get(), states[i], stagedEyes[i].Get(), originalBarrier,
                        D3D12_RESOURCE_STATE_COPY_SOURCE);
+    if (const auto* ink = pairInk.load(); ink && ink->wanted(stamp.generation)) {
+        for (const auto& eye : stagedEyes)
+            turn(slot->list.Get(), eye.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        ink->draw({slot->list.Get(),
+                   static_cast<unsigned>(slot - captureCommands.data()),
+                   stamp.generation,
+                   fenceValue + 1,
+                   {stagedEyes[0].Get(), stagedEyes[1].Get()},
+                   width,
+                   height});
+        for (const auto& eye : stagedEyes)
+            turn(slot->list.Get(), eye.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    }
     const auto hudSkip = hudLayerWanted ? stageHud(slot->list.Get()) : hud_capture::skipNoResource;
     if (!submitCommands(*slot))
         return;
@@ -615,14 +717,18 @@ void STDMETHODCALLTYPE execute(ID3D12CommandQueue* q, UINT count, ID3D12CommandL
         std::lock_guard recordLock(recording);
         for (UINT n = 0; n < count; ++n)
             if (auto found = lists.find(commands[n]); found != lists.end() && !found->second.empty()) {
-                // The HUD probe's barriers elsewhere leave its state unknown.
-                const auto own = std::count_if(found->second.begin(), found->second.end(),
-                                               [](const Event& e) { return e.hud; });
-                if (own) {
-                    hud.otherQueue += own;
-                    hud.known = false;
+                // The HUD probe's barriers elsewhere leave its state unknown, and drawOver's theirs.
+                size_t own{};
+                for (const auto& e : found->second) {
+                    own += e.hud || e.over;
+                    if (e.hud) {
+                        ++hud.otherQueue;
+                        hud.known = false;
+                    } else if (e.over) {
+                        followOver(e, false);
+                    }
                 }
-                if (static_cast<size_t>(own) < found->second.size()) {
+                if (own < found->second.size()) {
                     fault = 3401;
                     copyReady.notify_all();
                 }
@@ -637,6 +743,10 @@ void STDMETHODCALLTYPE execute(ID3D12CommandQueue* q, UINT count, ID3D12CommandL
     for (UINT n = 0; n < count; ++n)
         if (auto found = lists.find(commands[n]); found != lists.end())
             for (const auto& e : found->second) {
+                if (e.over) {
+                    followOver(e, true);
+                    continue;
+                }
                 if (e.hud) {
                     ++hud.executed;
                     hud.executedMs = GetTickCount64();
@@ -1451,6 +1561,99 @@ void hudLayerShown() {
     std::lock_guard recordLock(recording);
     ++hud.layerFrames;
     publishHud();
+}
+ComPtr<ID3D12Device> gameDevice() {
+    return enabled ? device : nullptr;
+}
+Over drawOver(ID3D12Resource* image, const std::function<bool(ID3D12GraphicsCommandList*, unsigned)>& record) {
+    if (!enabled || !image)
+        return Over::stopped;
+    std::lock_guard submitLock(submission);
+    std::lock_guard recordLock(recording);
+    const auto now = GetTickCount64();
+    if (!enabled || fault || now >= deadline)
+        return Over::stopped;
+    const auto& own = overEntry(image, now);
+    if (!own.wholly())
+        return Over::unknownState;
+    auto* slot = readyCommands(overCommands);
+    if (!slot)
+        return fault ? Over::stopped : Over::busy; // earlier draws still in flight: not on this frame
+    turnImage(slot->list.Get(), own, D3D12_RESOURCE_STATE_RENDER_TARGET, false);
+    const bool drew = record(slot->list.Get(), static_cast<unsigned>(slot - overCommands.data()));
+    turnImage(slot->list.Get(), own, D3D12_RESOURCE_STATE_RENDER_TARGET, true);
+    if (!submitCommands(*slot))
+        return Over::stopped;
+    return drew ? Over::drawn : Over::nothing;
+}
+void turn(ID3D12GraphicsCommandList* list, ID3D12Resource* image, D3D12_RESOURCE_STATES from,
+          D3D12_RESOURCE_STATES to) {
+    if (from == to)
+        return;
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition = {image, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to};
+    originalBarrier(list, 1, &b);
+}
+void follow(std::span<const Into> images) {
+    if (!enabled)
+        return;
+    std::lock_guard recordLock(recording);
+    const auto now = GetTickCount64();
+    for (const auto& i : images)
+        if (i.image)
+            overEntry(i.image, now);
+}
+Over drawInto(std::span<const Into> images, const std::function<bool(ID3D12GraphicsCommandList*, unsigned)>& record) {
+    if (!enabled || images.empty() || images.size() > 8)
+        return Over::stopped;
+    for (const auto& i : images)
+        if (!i.image)
+            return Over::stopped;
+    std::lock_guard submitLock(submission);
+    std::lock_guard recordLock(recording);
+    const auto now = GetTickCount64();
+    if (!enabled || fault || now >= deadline)
+        return Over::stopped;
+    std::array<OverImage, 8> own;
+    bool learnt = true;
+    for (size_t i = 0; i < images.size(); ++i) {
+        own[i] = overEntry(images[i].image, now);
+        learnt = learnt && own[i].wholly();
+    }
+    if (!learnt)
+        return Over::unknownState;
+    auto* slot = readyCommands(intoCommands);
+    if (!slot)
+        return fault ? Over::stopped : Over::busy;
+    for (size_t i = 0; i < images.size(); ++i)
+        turnImage(slot->list.Get(), own[i], images[i].state, false);
+    const bool drew = record(slot->list.Get(), static_cast<unsigned>(slot - intoCommands.data()));
+    for (size_t i = 0; i < images.size(); ++i)
+        turnImage(slot->list.Get(), own[i], images[i].state, true);
+    if (!submitCommands(*slot))
+        return Over::stopped;
+    return drew ? Over::drawn : Over::nothing;
+}
+void inkPairs(const PairInk* ink) {
+    // Under the lock: once this is back, none of the ink there was is being laid.
+    std::lock_guard submitLock(submission);
+    pairInk = ink;
+}
+bool passed(uint64_t value) {
+    const auto done = fence ? fence->GetCompletedValue() : UINT64_MAX;
+    return done >= value;
+}
+uint64_t intoFence() {
+    return fenceValue + 1;
+}
+void endOver() {
+    std::lock_guard recordLock(recording);
+    overWanted = false;
+    for (unsigned i = 0; i < overImages.size(); ++i) {
+        overImages[i] = {};
+        overWatched[i] = nullptr;
+    }
 }
 bool arm(uint64_t serial, ID3D12Resource* left, ID3D12Resource* right) {
     std::lock_guard submitLock(submission);

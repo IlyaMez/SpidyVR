@@ -9,11 +9,14 @@
 #include "spidy/native_eye_gpu.hpp"
 #include "spidy/native_hud.hpp"
 #include "spidy/native_pace.hpp"
+#include "spidy/native_phone.hpp"
+#include "spidy/native_sight.hpp"
 #include "spidy/native_stream.hpp"
 #include "spidy/native_view.hpp"
 #include "spidy/native_webs.hpp"
 #include "spidy/near_clip.hpp"
 #include "spidy/recording_fov.hpp"
+#include "spidy/screen_effects.hpp"
 #include "spidy/spectator_smoothing.hpp"
 #include "spidy/steady_hud.hpp"
 #include <MinHook.h>
@@ -95,17 +98,20 @@ struct ShadowData {
     ShadowEye eyes[2];
 };
 static_assert(sizeof(ShadowEye) == 336 && sizeof(ShadowData) == 736);
-// The game's speed blur (radialBlur below): on, the hook that leaves it out
-// of the eyes is in place; keep, the eyes have it all the same
-// (SpidyEyeSpeedBlur); and how often the game's visual effects asked it, a
-// frame and a view at a time, of its own views and of the eyes, left out or
-// kept.
+// The game's speed blur (radialBlur below) and its effects that rework the
+// picture on the screen (drawPart): on, the hooks that leave them out of the
+// eyes are in place (bit 1 the blur's, bit 2 the effects'); keep, the eyes
+// have them all the same (SpidyEyeSpeedBlur, the same bits); how often the
+// game's visual effects asked the blur, a frame and a view at a time, of its
+// own views and of the eyes, left out or kept; the effects' parts the eyes
+// went without or kept; and which effects those were.
 struct BlurData {
-    uint32_t magic = 0x424c5552, version = 1, bytes = sizeof(BlurData), on{};
+    uint32_t magic = 0x424c5552, version = 2, bytes = sizeof(BlurData), on{};
     uint32_t keep{}, reserved{};
-    volatile LONG64 game{}, eyesLeftOut{}, eyesKept{};
+    volatile LONG64 game{}, eyesLeftOut{}, eyesKept{}, partsLeftOut{}, partsKept{};
+    screen_effects::Effect effects[16];
 };
-static_assert(sizeof(BlurData) == 48);
+static_assert(sizeof(BlurData) == 64 + 16 * 64);
 extern "C" {
 __declspec(dllexport) CommandData SpidyCommandData;
 __declspec(dllexport) ShadowData SpidyShadowData;
@@ -120,6 +126,8 @@ __declspec(dllexport) native_pace::Data SpidyPaceData;
 __declspec(dllexport) BlurData SpidyBlurData;
 // Frames in which the eyes marked what they drew for the game (rested, below).
 __declspec(dllexport) volatile LONG64 SpidyDrawnFrames;
+// What the player sees, where the game asks for it (native_sight.hpp).
+__declspec(dllexport) native_sight::Data SpidySightData;
 }
 namespace {
 using Maintain = void (*)(void*);
@@ -306,6 +314,27 @@ using ImpostorQueries = void* (*)(void*, void*);
 ImpostorQueries originalImpostorQueries{};
 void* impostorQueriesHook{};
 std::atomic<uint32_t> impostorReach{150};
+// How much of a thing the player sees (native_sight.hpp): the questions about an instance (1890880) and about a
+// box (1890a40), the counts of the last frames (188e4e0), and the four checks of whether the player looks at a
+// thing: 1e35630 at an instance, 1e359a0 at a volume, 1e6c870 a prompt's, 1e35230 whether the line meets the box of
+// any of some instances (OnLookAtActorAction: "aim at the object", December 30).
+using AskSeen = bool (*)(void*, void*);
+using SeenCount = bool (*)(void*, void*, void*, uint32_t);
+using AskBox = void* (*)(void*, uintptr_t, const float*, const float*, const float*, const float*, uintptr_t,
+                         uintptr_t);
+using LooksAtThing = bool (*)(void*, void*, void*, uint32_t, uintptr_t);
+using LooksAtVolume = bool (*)(void*, void*, void*, uint32_t);
+using LooksAtOffer = bool (*)(void*, void*);
+using MeetsAny = bool (*)(void*, void*, void* const*, int32_t);
+AskSeen originalAskSeen{};
+SeenCount originalSeenCount{};
+AskBox originalAskBox{};
+LooksAtThing originalLooksAtThing{};
+LooksAtVolume originalLooksAtVolume{};
+LooksAtOffer originalLooksAtOffer{};
+MeetsAny originalMeetsAny{};
+std::array<void*, 7> sightHooks{};
+void* phoneHooked{}; // native_phone's, while it is on
 // Which impostors that query returns is the cone about the head while the left
 // eye stands in (native_stream.hpp): the lens covering both eyes, widened by
 // a margin each way, placed with the eyes for the frame's offscreen pass
@@ -350,6 +379,21 @@ RadialBlur originalRadialBlur{};
 void* radialBlurHook{};
 bool radialBlurs{};
 std::atomic<bool> eyeSpeedBlur{};
+// 19f0e40: a part of a visual effect becomes a draw for one view, on a job
+// thread: the part's record in the effect's asset, the effect (+10 of the
+// third), the view (the sixth and the seventh). It answers 0 where there is
+// nothing to draw, which 19f0352, the one caller for parts on the screen,
+// never looks at (19f0af4 does, for parts in the world only). The eyes go
+// without the parts that rework the picture on the screen
+// (screen_effects.hpp); SpidyEyeSpeedBlur keeps them.
+using DrawPart = void* (*)(const uint8_t*, void*, const uint8_t*, const float*, void*, void*, void*, void*, float,
+                           float);
+using FindAsset = const uint32_t* (*)(void*, uint64_t);
+DrawPart originalDrawPart{};
+void* drawPartHook{};
+bool drawsParts{};
+std::atomic<bool> eyeScreenEffects{};
+SRWLOCK effectsLock = SRWLOCK_INIT;
 // The texture streamer's budget while the eyes render (keepTextureBudget):
 // the game's, and the one the eyes got (0 none). SpidyTextureBudget(0) keeps
 // the game's. Given back for the session where the card ran short.
@@ -1068,6 +1112,8 @@ void setupDisplay(void* view, void* settings, void* profile, uint32_t flags) {
             reinterpret_cast<Enqueue>(base + 0x187e130)(reinterpret_cast<void*>(address + 0x15b0), 0x88, 0,
                                                         nullptr);
             appearanceEvent(eye, false);
+            // The phone in the hero's hand, among the scene's surfaces (native_phone.hpp).
+            native_phone::queue(view, eye, generation.load(), playerRecord.load());
             // 19203c2 queues TemporalAa (0x8a) unless the profile's +68c is set.
             uint8_t left{};
             if ((eyeTemporal.load() & 4) && read(reinterpret_cast<uintptr_t>(profile) + 0x68c, &left, 1) && left)
@@ -1566,6 +1612,92 @@ void* impostorQueries(void* view, void* cull) {
         writeFloat(reinterpret_cast<uintptr_t>(result) + 0x88, reach * impostorReach.load() / 100.f);
     return result;
 }
+bool sighted(uint32_t part) {
+    return enabled && (SpidySightData.on & SpidySightData.mode & part);
+}
+// The view that answers a question put to the resting game view: the left eye (native_sight.hpp).
+void* answering(void* questions) {
+    const auto resting = rested.load(std::memory_order_relaxed);
+    const auto eye = reinterpret_cast<uintptr_t>(eyes[0].load(std::memory_order_relaxed));
+    return resting && eye && reinterpret_cast<uintptr_t>(questions) == resting + 0x1df0 &&
+                   sighted(native_sight::questions) && pointer(eye + 0x1df0 + 0x18) == eye
+               ? reinterpret_cast<void*>(eye + 0x1df0)
+               : questions;
+}
+bool askSeen(void* questions, void* instance) {
+    const auto by = answering(questions);
+    const bool taken = originalAskSeen(by, instance);
+    if (by != questions) {
+        InterlockedIncrement64(&SpidySightData.asked);
+        if (taken)
+            InterlockedIncrement64(&SpidySightData.taken);
+    }
+    return taken;
+}
+// count: the pixels in sight at +10, all of the thing's at +14.
+bool seenCount(void* questions, void* count, void* instance, uint32_t fresh) {
+    const auto by = answering(questions);
+    const bool known = originalSeenCount(by, count, instance, fresh);
+    if (by != questions) {
+        InterlockedIncrement64(&SpidySightData.lookups);
+        if (known) {
+            InterlockedIncrement64(&SpidySightData.answers);
+            if (*reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(count) + 0x10))
+                InterlockedIncrement64(&SpidySightData.seen);
+        }
+    }
+    return known;
+}
+// Only a photo's boxes (the return addresses after its three calls): flares ask about theirs in each view that
+// renders, the left eye among them, and a box is taken once a frame.
+void* askBox(void* questions, uintptr_t key, const float* a, const float* b, const float* c, const float* d,
+             uintptr_t flags, uintptr_t more) {
+    const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress()) - base;
+    const bool photo = caller == 0xca7d98 || caller == 0xca7dea || caller == 0xca8e3f;
+    const auto by = photo ? answering(questions) : questions;
+    if (by != questions)
+        InterlockedIncrement64(&SpidySightData.boxes);
+    return originalAskBox(by, key, a, b, c, d, flags, more);
+}
+// Whether a look of `player`'s starts at the eyes: the game's view is on the head (activeView), and there they are.
+bool looking(void* player, float (&from)[3]) {
+    const auto primary = pointer(base + 0x7a34dd0);
+    if (!sighted(native_sight::looks) || !activeAligned || !player ||
+        reinterpret_cast<uintptr_t>(player) != playerRecord.load() || !primary ||
+        !read(primary + 0x30, from, sizeof(from)) || !std::isfinite(from[0] + from[1] + from[2]))
+        return false;
+    InterlockedIncrement64(&SpidySightData.lines);
+    return true;
+}
+constexpr uintptr_t cameraData = 0x7c30ff0; // HeroSyncedCameraData's type
+bool looksAtThing(void* check, void* player, void* thing, uint32_t before, uintptr_t index) {
+    if (float from[3]; looking(player, from)) {
+        native_sight::Looker eyesOnly(base + cameraData, from);
+        return originalLooksAtThing(check, eyesOnly.record(), thing, before, index);
+    }
+    return originalLooksAtThing(check, player, thing, before, index);
+}
+bool looksAtVolume(void* check, void* player, void* volume, uint32_t before) {
+    if (float from[3]; looking(player, from)) {
+        native_sight::Looker eyesOnly(base + cameraData, from);
+        return originalLooksAtVolume(check, eyesOnly.record(), volume, before);
+    }
+    return originalLooksAtVolume(check, player, volume, before);
+}
+bool looksAtOffer(void* offer, void* player) {
+    if (float from[3]; looking(player, from)) {
+        native_sight::Looker eyesOnly(base + cameraData, from);
+        return originalLooksAtOffer(offer, eyesOnly.record());
+    }
+    return originalLooksAtOffer(offer, player);
+}
+bool meetsAny(void* check, void* player, void* const* things, int32_t count) {
+    if (float from[3]; looking(player, from)) {
+        native_sight::Looker eyesOnly(base + cameraData, from);
+        return originalMeetsAny(check, eyesOnly.record(), things, count);
+    }
+    return originalMeetsAny(check, player, things, count);
+}
 void restGameView(uintptr_t primary, bool rest) {
     if (const auto was = rested.load(); was && (was != primary || !rest)) {
         // A load replaces the pool's views: only the same view is given back.
@@ -1613,6 +1745,55 @@ void radialBlur(void* view, float strength, float inner, float outer, const floa
     } else
         InterlockedIncrement64(&SpidyBlurData.game);
     originalRadialBlur(view, strength, inner, outer, centre);
+}
+// A part on the screen whose material reads the picture drawn so far. The
+// material is the effect's own for all its parts (+110), else the one the
+// part names (+8), found as 19f115c finds it.
+bool reworksPicture(const uint8_t* part, const uint8_t* effect) {
+    if (!(*reinterpret_cast<const uint64_t*>(part + 0x18) & screen_effects::onScreen))
+        return false;
+    auto material = *reinterpret_cast<const uint8_t* const*>(effect + 0x110);
+    if (!material) {
+        const auto name = *reinterpret_cast<const uint64_t*>(part + 8);
+        const auto index = name ? reinterpret_cast<FindAsset>(base + 0x1bcf4e0)(
+                                      reinterpret_cast<void*>(base + 0x6058208), name)
+                                : nullptr;
+        if (!index)
+            return false;
+        material = *reinterpret_cast<const uint8_t* const*>(base + 0x6058240) +
+                   *index * *reinterpret_cast<const uint64_t*>(base + 0x6058248);
+    }
+    return screen_effects::readsPicture(material);
+}
+void* drawPart(const uint8_t* part, void* second, const uint8_t* entry, const float* place, void* values,
+               void* view, void* camera, void* last, float strength, float alpha) {
+    if (view && (view == eyes[0].load() || view == eyes[1].load())) {
+        const auto effect = *reinterpret_cast<const uint8_t* const*>(entry + 0x10);
+        if (reworksPicture(part, effect)) {
+            const auto asset = *reinterpret_cast<const uint8_t* const*>(effect + 0x108);
+            const auto id = *reinterpret_cast<const uint64_t*>(asset + 8);
+            if (!eyeScreenEffects.load(std::memory_order_relaxed) && !screen_effects::askedFor(id)) {
+                InterlockedIncrement64(&SpidyBlurData.partsLeftOut);
+                AcquireSRWLockExclusive(&effectsLock);
+                for (auto& e : SpidyBlurData.effects) {
+                    if (!e.id) {
+                        char path[200]{};
+                        read(pointer(reinterpret_cast<uintptr_t>(asset) + 0x10), path, sizeof(path) - 1);
+                        screen_effects::nameOf(path, e.name);
+                        e.id = id;
+                    }
+                    if (e.id == id) {
+                        ++e.draws;
+                        break;
+                    }
+                }
+                ReleaseSRWLockExclusive(&effectsLock);
+                return nullptr;
+            }
+            InterlockedIncrement64(&SpidyBlurData.partsKept);
+        }
+    }
+    return originalDrawPart(part, second, entry, place, values, view, camera, last, strength, alpha);
 }
 // The scene's slot pool (native_stream::poolMargin): its size and the slots in
 // use (7a42f80 +1c8, +1cc), into SpidyStreamData. False where it does not read.
@@ -1792,7 +1973,7 @@ void placeEyes() {
     if (render && enabled && controlled && (config.createViews & 4) &&
         (desired.enabled != 3 || screenHudFrame == frameIndex))
         native_hud::eyesShown(desired.enabled == 3);
-    latchedHide = latchedImmersive && !sceneEyes && !native_body::drawn();
+    latchedHide = latchedImmersive && !sceneEyes && !native_body::shown();
     if ((config.createViews & 4) && ((latchedImmersive && !sceneEyes) || hiddenHero.load()))
         updateHero(latchedImmersive && !sceneEyes, latchedHide);
     if (!render)
@@ -2336,6 +2517,26 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyStart(void* value) {
         const unsigned char initBuffersBytes[] = {0x40, 0x53, 0x48, 0x83, 0xec, 0x30, 0x44, 0x8b, 0x4a, 0x04};
         const unsigned char radialBlurBytes[] = {0x40, 0x53, 0x48, 0x83, 0xec, 0x50, 0x0f,
                                                  0x29, 0x74, 0x24, 0x40, 0x0f, 0x28, 0xc1};
+        // A part's draw: its start, its material's lookup (19f118e), the
+        // lookup's own start, the game's question of a material (174c8e0,
+        // which screen_effects::readsPicture answers as it does), and how the
+        // caller for parts on the screen hands it the view and drops the
+        // answer (19f0337 to the call's end).
+        const unsigned char drawPartBytes[] = {0x48, 0x8b, 0xc4, 0x4c, 0x89, 0x48, 0x20, 0x4c, 0x89, 0x40,
+                                               0x18, 0x48, 0x89, 0x50, 0x10, 0x55, 0x53, 0x56, 0x57, 0x41,
+                                               0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0xa8};
+        const unsigned char partMaterialBytes[] = {0x48, 0x8d, 0x0d, 0x73, 0x70, 0x66, 0x04, 0xe8,
+                                                   0x46, 0xe3, 0x1d, 0x00, 0x48, 0x85, 0xc0, 0x74,
+                                                   0x11, 0x8b, 0x00, 0x48, 0x0f, 0xaf, 0x05, 0x9f,
+                                                   0x70, 0x66, 0x04, 0x48, 0x03, 0x05, 0x90, 0x70};
+        const unsigned char findAssetBytes[] = {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0x8b, 0xc2};
+        const unsigned char readsPictureBytes[] = {0x8b, 0x41, 0x60, 0x25, 0x80, 0x08, 0x00, 0x00, 0x3d, 0x80,
+                                                   0x08, 0x00, 0x00, 0x75, 0x45, 0x4c, 0x8b, 0x49, 0x40, 0x41,
+                                                   0x0f, 0xb6, 0x81, 0x82};
+        const unsigned char partForViewBytes[] = {0x48, 0x89, 0x44, 0x24, 0x38, 0x49, 0x8b, 0xce,
+                                                  0x48, 0x8b, 0x45, 0x88, 0x48, 0x89, 0x7c, 0x24,
+                                                  0x30, 0x48, 0x89, 0x7c, 0x24, 0x28, 0x48, 0x89,
+                                                  0x44, 0x24, 0x20, 0xe8, 0xe9, 0x0a, 0x00, 0x00};
         // A buffer set's sizes; the test for which targets its kind gets, and
         // the kinds' masks it reads (3d11b18: an offscreen view's is 0x20);
         // TemporalAa up to its test of the render context's anti-aliasing.
@@ -2381,6 +2582,37 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyStart(void* value) {
                                                       0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x41, 0x56, 0x41, 0x57};
         const unsigned char reachFirstBytes[] = {0xc7, 0x80, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0x43};
         const unsigned char reachLastBytes[] = {0xf3, 0x0f, 0x11, 0xbb, 0x88, 0x00, 0x00, 0x00, 0x48, 0x8b, 0xc3};
+        // What the player sees: the questions and the looks, each up to where its registers are saved, and in
+        // the looks the camera's offset added to the player's place.
+        const unsigned char askSeenBytes[] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x40,
+                                              0x48, 0x8b, 0xfa, 0x48, 0x8b, 0xd9, 0x48, 0x85, 0xd2};
+        const unsigned char seenCountBytes[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c,
+                                                0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57,
+                                                0x41, 0x54, 0x41, 0x55, 0x41, 0x56};
+        const unsigned char askBoxBytes[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24,
+                                             0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48, 0x89, 0x7c,
+                                             0x24, 0x20, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57};
+        const unsigned char looksAtThingBytes[] = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x08, 0x48,
+                                                   0x89, 0x70, 0x18, 0x55, 0x57, 0x41, 0x54, 0x41,
+                                                   0x56, 0x41, 0x57, 0x48, 0x8d, 0x68, 0xa9};
+        const unsigned char looksAtVolumeBytes[] = {0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x57, 0x48, 0x8d, 0x6c,
+                                                    0x24, 0xf0, 0x48, 0x81, 0xec, 0x10, 0x01, 0x00, 0x00};
+        const unsigned char looksAtOfferBytes[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x81,
+                                                   0xec, 0xb0, 0x00, 0x00, 0x00, 0x66, 0x83, 0xba,
+                                                   0x88, 0x00, 0x00, 0x00, 0x00};
+        const unsigned char meetsAnyBytes[] = {0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x48, 0x8d, 0xac, 0x24,
+                                               0x30, 0xff, 0xff, 0xff, 0x48, 0x81, 0xec, 0xd0, 0x01, 0x00, 0x00};
+        const unsigned char thingFromBytes[] = {0xf3, 0x0f, 0x10, 0x50, 0x08, 0xf3, 0x0f, 0x58, 0x53, 0x5c,
+                                                0xf3, 0x0f, 0x10, 0x48, 0x04, 0xf3, 0x0f, 0x58, 0x4b, 0x58,
+                                                0xf3, 0x0f, 0x10, 0x00, 0xf3, 0x0f, 0x58, 0x43, 0x54};
+        const unsigned char volumeFromBytes[] = {0xf3, 0x0f, 0x58, 0x53, 0x5c, 0xf3, 0x0f, 0x58,
+                                                 0x4b, 0x58, 0xf3, 0x0f, 0x58, 0x43, 0x54};
+        const unsigned char offerFromBytes[] = {0xf3, 0x44, 0x0f, 0x58, 0x47, 0x54, 0xf3, 0x44, 0x0f,
+                                                0x58, 0x4f, 0x58, 0xf3, 0x44, 0x0f, 0x58, 0x57, 0x5c};
+        const unsigned char ownerPlaceBytes[] = {0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x41, 0x08, 0x48, 0x8b,
+                                                 0x00, 0x48, 0x85, 0xc0, 0x74, 0x09, 0x48, 0x83, 0xc0, 0x30};
+        const unsigned char componentBytes[] = {0x44, 0x0f, 0xb7, 0x49, 0x08, 0x4c, 0x8b, 0xc2,
+                                                0x4c, 0x8b, 0x11, 0x41, 0xff, 0xc9, 0x49, 0xc1};
         // The cone: the cull builder up to its read of a lens's flags, the
         // slot pool's room check, and the full models' and the hibernate
         // zones' loads of the scene registry (7a42f80) they check it on.
@@ -2601,7 +2833,54 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyStart(void* value) {
             radialBlurs = entry(0x1841bf0, radialBlurBytes, sizeof(radialBlurBytes)) &&
                           MH_CreateHook(radialBlurHook, reinterpret_cast<void*>(radialBlur),
                                         reinterpret_cast<void**>(&originalRadialBlur)) == MH_OK;
+            // Nor the effects that rework the picture on the screen.
+            drawPartHook = reinterpret_cast<void*>(base + 0x19f0e40);
+            drawsParts = entry(0x19f0e40, drawPartBytes, sizeof(drawPartBytes)) &&
+                         entry(0x19f118e, partMaterialBytes, sizeof(partMaterialBytes)) &&
+                         entry(0x1bcf4e0, findAssetBytes, sizeof(findAssetBytes)) &&
+                         entry(0x174c8e0, readsPictureBytes, sizeof(readsPictureBytes)) &&
+                         entry(0x19f0337, partForViewBytes, sizeof(partForViewBytes)) &&
+                         MH_CreateHook(drawPartHook, reinterpret_cast<void*>(drawPart),
+                                       reinterpret_cast<void**>(&originalDrawPart)) == MH_OK;
+            // Nor is telling the game what the player sees (sightHooks: the questions' three, the looks' four).
+            const bool questions = entry(0x1890880, askSeenBytes, sizeof(askSeenBytes)) &&
+                                   entry(0x188e4e0, seenCountBytes, sizeof(seenCountBytes)) &&
+                                   entry(0x1890a40, askBoxBytes, sizeof(askBoxBytes));
+            const bool looks = entry(0x1e35630, looksAtThingBytes, sizeof(looksAtThingBytes)) &&
+                               entry(0x1e359a0, looksAtVolumeBytes, sizeof(looksAtVolumeBytes)) &&
+                               entry(0x1e6c870, looksAtOfferBytes, sizeof(looksAtOfferBytes)) &&
+                               entry(0x1e35230, meetsAnyBytes, sizeof(meetsAnyBytes)) &&
+                               entry(0x1e35315, volumeFromBytes, sizeof(volumeFromBytes)) &&
+                               entry(0x1e356a3, thingFromBytes, sizeof(thingFromBytes)) &&
+                               entry(0x1e35a27, volumeFromBytes, sizeof(volumeFromBytes)) &&
+                               entry(0x1e6c902, offerFromBytes, sizeof(offerFromBytes)) &&
+                               entry(0x1676930, ownerPlaceBytes, sizeof(ownerPlaceBytes)) &&
+                               entry(0x16799a0, componentBytes, sizeof(componentBytes));
+            const struct {
+                bool known;
+                uintptr_t rva;
+                void* detour;
+                void** original;
+            } sightCalls[] = {
+                {questions, 0x1890880, reinterpret_cast<void*>(askSeen), reinterpret_cast<void**>(&originalAskSeen)},
+                {questions, 0x188e4e0, reinterpret_cast<void*>(seenCount),
+                 reinterpret_cast<void**>(&originalSeenCount)},
+                {questions, 0x1890a40, reinterpret_cast<void*>(askBox), reinterpret_cast<void**>(&originalAskBox)},
+                {looks, 0x1e35630, reinterpret_cast<void*>(looksAtThing),
+                 reinterpret_cast<void**>(&originalLooksAtThing)},
+                {looks, 0x1e359a0, reinterpret_cast<void*>(looksAtVolume),
+                 reinterpret_cast<void**>(&originalLooksAtVolume)},
+                {looks, 0x1e6c870, reinterpret_cast<void*>(looksAtOffer),
+                 reinterpret_cast<void**>(&originalLooksAtOffer)},
+                {looks, 0x1e35230, reinterpret_cast<void*>(meetsAny), reinterpret_cast<void**>(&originalMeetsAny)}};
+            for (size_t i = 0; i < sightHooks.size(); ++i) {
+                const auto at = reinterpret_cast<void*>(base + sightCalls[i].rva);
+                if (sightCalls[i].known && MH_CreateHook(at, sightCalls[i].detour, sightCalls[i].original) == MH_OK)
+                    sightHooks[i] = at;
+            }
         }
+        // Nor is the phone in the hero's hand: another game build has it over the eyes.
+        void* phoneHook = config.createViews & 4 ? native_phone::makeHook(base) : nullptr;
         attempted = false;
         stopRequested = false;
         deadline = config.durationMs ? GetTickCount64() + config.durationMs : UINT64_MAX;
@@ -2620,6 +2899,13 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyStart(void* value) {
                 s = MH_QueueEnableHook(hook);
         poolCounts = poolCounts && s == MH_OK && MH_QueueEnableHook(poolRoomHook) == MH_OK;
         radialBlurs = radialBlurs && s == MH_OK && MH_QueueEnableHook(radialBlurHook) == MH_OK;
+        drawsParts = drawsParts && s == MH_OK && MH_QueueEnableHook(drawPartHook) == MH_OK;
+        uint32_t sights = native_sight::questions | native_sight::looks;
+        for (size_t i = 0; i < sightHooks.size(); ++i)
+            if (!sightHooks[i] || s != MH_OK || MH_QueueEnableHook(sightHooks[i]) != MH_OK)
+                sights &= ~(i < 3 ? native_sight::questions : native_sight::looks);
+        if (phoneHook && (s != MH_OK || MH_QueueEnableHook(phoneHook) != MH_OK))
+            phoneHook = nullptr;
         if (s == MH_OK)
             s = MH_ApplyQueued();
         if (s != MH_OK) {
@@ -2629,18 +2915,29 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyStart(void* value) {
                 MH_QueueDisableHook(poolRoomHook);
             if (radialBlurs)
                 MH_QueueDisableHook(radialBlurHook);
+            if (drawsParts)
+                MH_QueueDisableHook(drawPartHook);
+            for (auto hook : sightHooks)
+                if (hook)
+                    MH_QueueDisableHook(hook);
+            if (phoneHook)
+                MH_QueueDisableHook(phoneHook);
             MH_ApplyQueued();
             result = 1300 + s;
             break;
         }
         if (poolCounts)
             SpidyStreamData.features |= 4;
-        SpidyBlurData.on = radialBlurs ? 1u : 0u;
+        SpidyBlurData.on = (radialBlurs ? 1u : 0u) | (drawsParts ? 2u : 0u);
+        SpidySightData.on = sights;
         enabled = true;
         // The rest of the HUD on the panel (native_hud.cpp). Without it the
         // panel still goes in front of the head; SpidyHudData says why not.
         if (config.createViews & 4)
             native_hud::start(base);
+        phoneHooked = phoneHook;
+        if (phoneHook)
+            native_phone::start(base);
     } while (false);
     AcquireSRWLockExclusive(&telemetry);
     InterlockedIncrement64(&SpidyStereoData.sequence);
@@ -2662,6 +2959,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyStop(void*) {
     enabled = false;
     ReleaseSRWLockExclusive(&creation);
     hiddenHud = 0;
+    native_phone::stop();
     // Keep maintenance installed until both owned views are excluded from jobs
     // and the main thread has restored the hero's native visibility.
     const auto limit = GetTickCount64() + 5000;
@@ -2690,7 +2988,15 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyStop(void*) {
             MH_DisableHook(poolRoomHook);
         if (radialBlurs)
             MH_DisableHook(radialBlurHook);
+        if (drawsParts)
+            MH_DisableHook(drawPartHook);
         SpidyBlurData.on = 0;
+        for (auto hook : sightHooks)
+            if (hook)
+                MH_DisableHook(hook);
+        SpidySightData.on = 0;
+        if (phoneHooked)
+            MH_DisableHook(phoneHooked);
     }
     // Maintenance normally restores the avatar. If the game stopped running
     // frames (for example during a load), restore the same live instance here.
@@ -2812,15 +3118,27 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyEyePacing(void* on) {
     ReleaseSRWLockExclusive(&telemetry);
     return 0;
 }
-// The game's speed blur in the eyes (radialBlur): 0 they go without it (unless
-// set), 1 they keep it as the game's own view does, as before November 1
-// (tools/probe_vr_swing.py compares the two). From the next frame.
+// The game's speed blur in the eyes (radialBlur, bit 1) and its effects that
+// rework the picture on the screen (drawPart, bit 2): 0 they go without
+// (unless set), a bit set they keep it as the game's own view does, as before
+// November 1 (tools/probe_vr_swing.py compares the blur) and before 1.0. From
+// the next frame.
 extern "C" __declspec(dllexport) DWORD WINAPI SpidyEyeSpeedBlur(void* keep) {
     const auto value = reinterpret_cast<uintptr_t>(keep);
-    if (value > 1)
+    if (value > 3)
         return 4801;
-    eyeSpeedBlur = value != 0;
+    eyeSpeedBlur = (value & 1) != 0;
+    eyeScreenEffects = (value & 2) != 0;
     SpidyBlurData.keep = static_cast<uint32_t>(value);
+    return 0;
+}
+// What the player sees, for the game (native_sight.hpp): bit 1 the left eye answers for the resting game view, bit
+// 2 a look starts at the eyes; 0 neither, as before 1.0. Takes effect at once. For comparisons.
+extern "C" __declspec(dllexport) DWORD WINAPI SpidySight(void* parts) {
+    const auto value = reinterpret_cast<uintptr_t>(parts);
+    if (value > (native_sight::questions | native_sight::looks))
+        return 4901;
+    SpidySightData.mode = static_cast<uint32_t>(value);
     return 0;
 }
 // The texture budget while the eyes render (keepTextureBudget): 1 raised where

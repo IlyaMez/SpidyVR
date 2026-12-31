@@ -136,7 +136,9 @@ keyboard for the player. Samples carry `presentation` (`immersive`, `flat`,
 `game_screen`, `game_screen_3d` for a scene in stereo on that screen, or
 `none` for a frame without an image), `screen_submitted` (game-screen frames)
 and `screen_3d_submitted` (those in stereo), `gate` (why gameplay was unavailable: `no_player`,
-`bridge_stopped`, `no_camera_commit`, `other_camera`, `tracking`),
+`bridge_stopped`, `no_camera_commit`, `other_camera`, `tracking`, `stopped_for_line`
+(the game's world stands still for the button one of its lines asks for), `menu`,
+`examining` (a thing looked over is being laid back)),
 `camera_mover` (the class of the camera that last committed; a scene played on
 the screen names the camera the gate is missing), `camera_commits` and
 `player_commits` (the bridge's commits, and those the gate accepts), `players` and
@@ -174,7 +176,7 @@ the sides and holds both triggers for 1.5 s. From its start until each is let
 go after it, the triggers, grips, A and B do nothing in the game; B skips it.
 `run_game_vr.py --eye-height MM --arm-length MM` (the launcher passes the last
 calibration) sizes the body without asking; `--no-calibration-prompt` (the
-player skipped it) asks for none; Settings > SPIDY VR > CALIBRATE BODY: ON
+player skipped it) asks for none; Settings > VR SETUP > CALIBRATE BODY: ON
 RESUME asks again. Samples carry `calibration` (`phase`: none, waiting,
 holding, done; `hint`: what the panel asks for; `progress`; `done` and
 `skipped` this session; `reach_m`, each arm at the last one) and, in

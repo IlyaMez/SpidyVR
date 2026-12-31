@@ -51,7 +51,8 @@ const char* forText(uint32_t hash, std::string_view original, Setting setting = 
 // by its words where the game copied them on): the buttons the game's own English words named, all of them where
 // one wording stands for several texts (the gadget wheel's variants name LB, RB or LB as a toggle; the VR player
 // holds X for each). False for any other text. game_prompts reads a prompt's demand from this, so a line in VR
-// wording still lets the VR controls send what the game waits for (game_pad::NamedPress).
+// wording still lets the VR controls send what the game waits for (game_pad::NamedPress). It is marked `worded`, and
+// `web` where the game's RT in it is its web swing, which the line gives the webs' own button.
 bool asked(const char* shown, std::string_view words, prompt_buttons::Demand& out);
 // The [TOKEN]s a VR wording may hold: only the game's pictures that are no button (its marks and gadgets). A
 // wording writes its buttons out in plain text ("Press A", "your right trigger"): the game's icons are an Xbox

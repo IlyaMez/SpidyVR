@@ -189,6 +189,12 @@ struct Targets {
         // two middle fingers pressed into the palm, the first and the little
         // one out, the thumb out to its side.
         float shoot{};
+        // How far it is round the phone (phone_grip.hpp), 0 to 1: that much
+        // less of a fist and of the shooting pose.
+        float hold{};
+        // How far its index finger points at the phone in the other hand
+        // (PhoneTouch), 0 to 1: out, the rest of the hand closed.
+        float point{};
     };
     std::array<Hand, 2> hands{}; // 0 the left controller, 1 the right
     // A flip's tilt of the player, model space (the identity while level):
@@ -302,6 +308,26 @@ struct Config {
     // look a bit goofy with fingers spread too wide", October 25).
     float openBend[3]{.22f, .3f, .22f};
     float openThumb = .18f, openSpread = .3f;
+    // Round the phone (Hand::hold), the index finger first and the little one
+    // last: how far each lies from the hand's way toward the thumb, in the
+    // palm's plane, and its joints' bends (knuckle, middle, tip), radians.
+    // The thumb's two joints' bends, the way from its base to its tip
+    // (along the fingers, out of the palm, toward the thumb's side), and its
+    // turn about that way.
+    // Fitted to the suit's own glove and the phone as phone_grip.hpp lays it:
+    // the fingertips on its far edge, the thumb along the near one.
+    float holdSpread[4]{-.036f, .028f, .129f, .153f};
+    float holdBend[4][3]{{.439f, .456f, .236f}, {.377f, .862f, .380f}, {.296f, .921f, .424f}, {.634f, .421f, .316f}};
+    float holdThumbBend[2]{-.02f, -.02f}, holdThumbRoll = .811f;
+    Vec3 holdThumb{.826f, .129f, .548f};
+    // Pointing (Hand::point): the index finger's joints, the others and the
+    // thumb a fist's.
+    float pointBend[3]{.08f, .14f, .1f};
+    // On the phone's glass its tip goes no further than this over it (its pad
+    // is on it there), metres; past the phone's edges there is none, within
+    // glassEdge. Slid off one, the hand is the player's again in glassLets
+    // seconds.
+    float glassRest = .004f, glassEdge = .008f, glassLets = .1f;
     // Feet within this height of the ground in the game's pose stand on it:
     // the legs bend to keep them there. Higher, the legs keep the game's pose.
     float groundedFoot = .3f;
@@ -376,6 +402,14 @@ struct State {
         Quat orientation{};
     };
     std::array<Held, 2> held{};
+    // The tip of the finger that points at the phone, as the player's own hand
+    // has it: where it last was in the phone's frame, from its glass; whether
+    // it is there from the front; and how much of the glass's hold it has.
+    struct Glass {
+        bool known{}, front{};
+        Vec3 was{};
+        float share{};
+    } glass;
 };
 // Turns the body's yaw by `radians` about the up, at once: the player snap
 // turned (body and all), or the model turned under the body (the hero's
@@ -389,7 +423,15 @@ struct Result {
     std::array<float, 2> handError{-1, -1};
     float headError = -1;
     float yaw{};
+    // How far the hand that points at the phone stayed behind the player's for
+    // its finger to end on the glass, out of the screen, metres.
+    float heldBack{};
 };
+// The fingers of hand `i` (0 the left): open, closed into a fist, shooting a
+// web or round the phone, each at its own angles, over the hand as the rest
+// pose holds it. `own`: this body's share, `size` the hand's (1 the game's).
+void poseHand(Pose& pose, const Rig& rig, int i, const Targets::Hand& hand, const Config& config, float own,
+              float size);
 // One frame. `wanted` turns the body on (it blends in) or off (it blends
 // out, toward the same targets); `dt` seconds since the last call. `scale`
 // sizes the body about the feet (1 the game's size), and `armScale` its arms

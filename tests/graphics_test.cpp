@@ -1,9 +1,12 @@
 #include "spidy/body_calibration.hpp"
 #include "spidy/copy_eye_texture.hpp"
+#include "spidy/costume_renderer.hpp"
 #include "spidy/d3d12_renderer.hpp"
 #include "spidy/gadget_wheel.hpp"
 #include "spidy/lab_world.hpp"
 #include "spidy/phone.hpp"
+#include "spidy/phone_model.hpp"
+#include "spidy/phone_renderer.hpp"
 #include "spidy/tracking.hpp"
 #include "spidy/web_visual.hpp"
 #include <algorithm>
@@ -41,6 +44,523 @@ void saveBmp(const std::filesystem::path& file, const std::vector<unsigned char>
     f.write(reinterpret_cast<const char*>(bgra.data()), bgra.size());
     if (!f)
         throw std::runtime_error("Failed to save diagnostic image");
+}
+// The main menu's costume over a plain picture, as the game's frame gets it: about his head only, in its slot's
+// memory while the frames before are still being drawn, and nothing where he is not to be seen.
+void costume(D3D12Renderer& renderer, const char* folder) {
+    constexpr unsigned width = 640, height = 360;
+    constexpr float sky[4]{.72f, .58f, .53f, 1};
+    auto* const device = renderer.device();
+    const auto make = [&](DXGI_FORMAT format) {
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width = width;
+        d.Height = height;
+        d.DepthOrArraySize = d.MipLevels = 1;
+        d.Format = format;
+        d.SampleDesc.Count = 1;
+        d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        D3D12_CLEAR_VALUE clear{};
+        clear.Format = format;
+        std::copy_n(sky, 4, clear.Color);
+        ComPtr<ID3D12Resource> image;
+        require(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                &clear, IID_PPV_ARGS(&image)));
+        return image;
+    };
+    struct Frame {
+        ComPtr<ID3D12CommandAllocator> allocator;
+        ComPtr<ID3D12GraphicsCommandList> list;
+        ComPtr<ID3D12DescriptorHeap> rtv;
+    };
+    CostumeRenderer worn;
+    // One frame: the plain sky, then the costume. True when it drew.
+    const auto draw = [&](Frame& f, unsigned slot, ID3D12Resource* image, const title_costume::Head& head,
+                          const CostumeRenderer::Look& look) {
+        require(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&f.allocator)));
+        require(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, f.allocator.Get(), nullptr,
+                                          IID_PPV_ARGS(&f.list)));
+        const D3D12_DESCRIPTOR_HEAP_DESC h{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+        require(device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&f.rtv)));
+        const auto rtv = f.rtv->GetCPUDescriptorHandleForHeapStart();
+        device->CreateRenderTargetView(image, nullptr, rtv);
+        f.list->ClearRenderTargetView(rtv, sky, 0, nullptr);
+        // The camera at the origin, looking along -z.
+        const CostumeRenderer::View view{{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, -.32f, .32f, -.18f, .18f};
+        const bool drew = worn.record(f.list.Get(), slot, image, width, height, head, view, look);
+        require(f.list->Close());
+        ID3D12CommandList* lists[] = {f.list.Get()};
+        renderer.queue()->ExecuteCommandLists(1, lists);
+        return drew;
+    };
+    const auto wrong = [](const char* what) { throw std::runtime_error(std::string("The menu's costume: ") + what); };
+    // He faces the camera, 1.7 m off, right of the middle.
+    const auto facing = [](Vec3 at) { return title_costume::Head{at, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}}; };
+    const auto him = facing({.25f, -.07f, -1.7f});
+    const auto image = make(DXGI_FORMAT_R8G8B8A8_UNORM);
+    Frame frame;
+    const CostumeRenderer::Look bare{false, 1, 10}, hat{true, 1, 10};
+    if (draw(frame, 0, image.Get(), him, bare))
+        wrong("drawn before it was prepared");
+    renderer.waitIdle();
+    const auto plain = renderer.readback(image.Get());
+    if (!worn.prepare(device, DXGI_FORMAT_R8G8B8A8_UNORM, false) ||
+        !worn.prepare(device, DXGI_FORMAT_R8G8B8A8_UNORM, false)) // again, with nothing left to do
+        wrong(worn.why());
+    const auto picture = [&](const title_costume::Head& head, const CostumeRenderer::Look& look, bool drawn) {
+        if (draw(frame, 0, image.Get(), head, look) != drawn)
+            wrong(drawn ? worn.why() : "drawn where there is nothing to draw");
+        renderer.waitIdle();
+        return renderer.readback(image.Get());
+    };
+    // A place of head space in the picture.
+    const auto pixel = [&](Vec3 p) {
+        const Vec3 q = him.at + him.out(p);
+        return std::pair{static_cast<int>((q.x / -q.z / .32f + 1) / 2 * width),
+                         static_cast<int>((1 - q.y / -q.z / .18f) / 2 * height)};
+    };
+    const auto colour = [&](const std::vector<unsigned char>& p, Vec3 at) {
+        const auto [x, y] = pixel(at);
+        const auto* c = &p[(static_cast<size_t>(y) * width + x) * 4];
+        return std::array<int, 3>{c[0], c[1], c[2]};
+    };
+    // How much of the picture changed, and that all of it is about his head.
+    const auto changed = [&](const std::vector<unsigned char>& p) {
+        const auto [cx, cy] = pixel(title_costume::about);
+        const int room = static_cast<int>(title_costume::reach / 1.4f / .32f * width / 2) + 2;
+        int count{};
+        for (int y = 0; y < static_cast<int>(height); ++y)
+            for (int x = 0; x < static_cast<int>(width); ++x) {
+                const size_t i = (static_cast<size_t>(y) * width + x) * 4;
+                if (!std::equal(&p[i], &p[i] + 3, &plain[i])) {
+                    ++count;
+                    if (std::abs(x - cx) > room || std::abs(y - cy) > room)
+                        wrong("something drawn away from his head");
+                }
+            }
+        return count;
+    };
+    const auto inHeadset = picture(him, bare, true), inHat = picture(him, hat, true);
+    if (folder) {
+        saveBmp(std::filesystem::path(folder) / "menu-headset.bmp", inHeadset, width, height);
+        saveBmp(std::filesystem::path(folder) / "menu-hat.bmp", inHat, width, height);
+    }
+    const int bareCount = changed(inHeadset), hatCount = changed(inHat);
+    const Vec3 plate{.026f, .06f, .185f}, lens{0, .061f, .187f}, crown{-.02f, .185f, .02f}, fur{0, .125f, .115f};
+    const auto shell = colour(inHeadset, plate), glass = colour(inHeadset, lens), cloth = colour(inHat, crown),
+               white = colour(inHat, fur), bareCrown = colour(inHeadset, crown);
+    if (!(shell[0] > 120 && shell[1] > 100 && shell[2] > 90) || !(glass[0] < 90 && glass[1] < 90 && glass[2] < 100))
+        wrong("no pale front plate with dark glass in it");
+    if (!(cloth[0] > 110 && cloth[1] < 70 && cloth[2] < 80) || !(white[0] > 110 && white[1] > 95 && white[2] > 85))
+        wrong("no red hat with a pale brim");
+    if (bareCrown != colour(plain, crown) || hatCount < bareCount * 5 / 4)
+        wrong("a hat where there is none");
+    // Not put on yet: exactly the picture as it was. Half way: between the two.
+    if (picture(him, {true, 0, 10}, true) != plain)
+        wrong("seen before he put it on");
+    const auto half = colour(picture(him, {false, .5f, 10}, true), plate), was = colour(plain, plate);
+    for (int c = 0; c < 3; ++c)
+        if (std::abs(half[c] - (shell[c] + was[c]) / 2) > 3)
+            wrong("it does not come up evenly");
+    // Behind the camera, beside the view, too far, in the camera's face: nothing, and nothing spoilt.
+    for (const Vec3 at : {Vec3{0, 0, 1.7f}, {3, 0, -1.7f}, {0, 0, -60}, {0, 0, -.3f}})
+        if (picture(facing(at), hat, false) != plain)
+            wrong("the picture changed without it");
+    // Six frames under way together, each in its own slot; one of them needs a larger image of its own.
+    std::array<Frame, CostumeRenderer::slots> frames;
+    std::array<ComPtr<ID3D12Resource>, CostumeRenderer::slots> images;
+    for (unsigned i = 0; i < frames.size(); ++i) {
+        images[i] = make(DXGI_FORMAT_R8G8B8A8_UNORM);
+        if (!draw(frames[i], i, images[i].Get(), i == 2 ? facing({.05f, -.07f, -.7f}) : him, i % 2 ? bare : hat))
+            wrong(worn.why());
+    }
+    renderer.waitIdle();
+    for (unsigned i = 1; i < frames.size(); i += 2)
+        if (renderer.readback(images[i].Get()) != inHeadset)
+            wrong("frames under way together mixed");
+    // Another kind of picture: light itself, ten bits.
+    for (const auto& [format, light] :
+         {std::pair{DXGI_FORMAT_R16G16B16A16_FLOAT, true}, {DXGI_FORMAT_R10G10B10A2_UNORM, false}}) {
+        const auto other = make(format);
+        if (!worn.prepare(device, format, light) || !draw(frame, 0, other.Get(), him, hat))
+            wrong(worn.why());
+        renderer.waitIdle();
+    }
+    std::cout << "PASS the main menu's costume: a headset (" << bareCount << " pixels) and a hat (" << hatCount
+              << ") about his head only, six frames at once, nothing out of view.\n";
+}
+// The phone in the hand (phone_renderer.hpp): its body written into the scene's images as the game writes its own
+// surfaces, with a finger in front of it, and its lit screen over the finished eye wherever nothing hides it.
+void phoneInScene(D3D12Renderer& renderer, const char* folder) {
+    constexpr unsigned scene = 512, whole = 1024; // what the game renders, and the eye it makes of it
+    constexpr float lens = 2.2f, nearest = .05f, farthest = 1000, wall = 2, finger = .3f;
+    // Where the finger is in the scene: it hides the picture's lower left part.
+    constexpr D3D12_RECT hidden{150, 270, 240, 340};
+    auto* const device = renderer.device();
+    const auto wrong = [](const std::string& what) { throw std::runtime_error("The phone in the scene: " + what); };
+    const auto make = [&](DXGI_FORMAT format, unsigned size, bool depth = false) {
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width = d.Height = size;
+        d.DepthOrArraySize = d.MipLevels = 1;
+        d.Format = format;
+        d.SampleDesc.Count = 1;
+        d.Flags = depth ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        ComPtr<ID3D12Resource> image;
+        require(device->CreateCommittedResource(
+            &heap, D3D12_HEAP_FLAG_NONE, &d,
+            depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr,
+            IID_PPV_ARGS(&image)));
+        return image;
+    };
+    const auto surface = make(DXGI_FORMAT_R16G16B16A16_UINT, scene),
+               diffuse = make(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, scene), distance = make(DXGI_FORMAT_R32_FLOAT, scene),
+               motion = make(DXGI_FORMAT_R16G16_FLOAT, scene),
+               depth = make(DXGI_FORMAT_D32_FLOAT_S8X24_UINT, scene, true),
+               eye = make(DXGI_FORMAT_R8G8B8A8_UNORM, whole);
+    ComPtr<ID3D12DescriptorHeap> targets, depths;
+    const D3D12_DESCRIPTOR_HEAP_DESC six{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 6, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0},
+        oneDepth{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    require(device->CreateDescriptorHeap(&six, IID_PPV_ARGS(&targets)));
+    require(device->CreateDescriptorHeap(&oneDepth, IID_PPV_ARGS(&depths)));
+    const auto target = [&](unsigned i) {
+        return D3D12_CPU_DESCRIPTOR_HANDLE{
+            targets->GetCPUDescriptorHandleForHeapStart().ptr +
+            static_cast<SIZE_T>(i) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)};
+    };
+    ID3D12Resource* const images[] = {surface.Get(), diffuse.Get(), distance.Get(), motion.Get(), eye.Get()};
+    for (unsigned i = 0; i < 5; ++i)
+        device->CreateRenderTargetView(images[i], nullptr, target(i));
+    device->CreateDepthStencilView(depth.Get(), nullptr, depths->GetCPUDescriptorHandleForHeapStart());
+    const auto run = [&](const auto& record) {
+        ComPtr<ID3D12CommandAllocator> allocator;
+        ComPtr<ID3D12GraphicsCommandList> list;
+        require(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)));
+        require(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr,
+                                          IID_PPV_ARGS(&list)));
+        record(list.Get());
+        require(list->Close());
+        ID3D12CommandList* lists[] = {list.Get()};
+        renderer.queue()->ExecuteCommandLists(1, lists);
+        renderer.waitIdle();
+    };
+    const auto turn = [](ID3D12GraphicsCommandList* list, ID3D12Resource* image, D3D12_RESOURCE_STATES from,
+                         D3D12_RESOURCE_STATES to) {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition = {image, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to};
+        list->ResourceBarrier(1, &b);
+    };
+    // An image's pixels as they lie in it.
+    const auto read = [&]<class T>(ID3D12Resource* image, T) {
+        const auto d = image->GetDesc();
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT place{};
+        UINT64 total{};
+        device->GetCopyableFootprints(&d, 0, 1, 0, &place, nullptr, nullptr, &total);
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC b{};
+        b.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        b.Width = total;
+        b.Height = b.DepthOrArraySize = b.MipLevels = 1;
+        b.SampleDesc.Count = 1;
+        b.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        ComPtr<ID3D12Resource> buffer;
+        require(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &b, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                nullptr, IID_PPV_ARGS(&buffer)));
+        run([&](ID3D12GraphicsCommandList* list) {
+            turn(list, image, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            D3D12_TEXTURE_COPY_LOCATION to{buffer.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {place}},
+                from{image, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
+            list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+            turn(list, image, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        });
+        std::vector<T> pixels(static_cast<size_t>(d.Width) * d.Height);
+        unsigned char* bytes{};
+        require(buffer->Map(0, nullptr, reinterpret_cast<void**>(&bytes)));
+        for (UINT y = 0; y < d.Height; ++y)
+            std::memcpy(&pixels[y * d.Width], bytes + place.Offset + static_cast<size_t>(y) * place.Footprint.RowPitch,
+                        d.Width * sizeof(T));
+        buffer->Unmap(0, nullptr);
+        return pixels;
+    };
+    using Four = std::array<uint16_t, 4>;
+    using Bytes = std::array<uint8_t, 4>;
+    using Two = std::array<uint16_t, 2>;
+    // The game's matrices take a point as a row: the phone's place, then the camera at the origin looking along -z.
+    const auto times = [](const Mat4& a, const Mat4& b) {
+        Mat4 m{};
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+                for (int k = 0; k < 4; ++k)
+                    m[r * 4 + c] += a[r * 4 + k] * b[k * 4 + c];
+        return m;
+    };
+    struct Place {
+        Vec3 right, up, out, at;
+    };
+    const auto turned = [](float side, float tip, Vec3 at) {
+        const Quat q = Quat{0, std::sin(side / 2), 0, std::cos(side / 2)} *
+                       Quat{std::sin(tip / 2), 0, 0, std::cos(tip / 2)};
+        return Place{q.rotate({1, 0, 0}), q.rotate({0, 1, 0}), q.rotate({0, 0, 1}), at};
+    };
+    // The depth from 0 at the nearest to 1 at the farthest; the other way round, as the game's own views have it.
+    bool nearIsOne{};
+    const auto clip = [&](const Place& p, float jitter) {
+        const Mat4 there{p.right.x, p.right.y, p.right.z, 0, p.up.x, p.up.y, p.up.z, 0,
+                         p.out.x,   p.out.y,   p.out.z,   0, p.at.x, p.at.y, p.at.z, 1};
+        const float zero = nearIsOne ? farthest : nearest, one = nearIsOne ? nearest : farthest,
+                    a = one / (zero - one);
+        const Mat4 seen{lens, 0, 0, 0, 0, lens, 0, 0, 0, 0, a, -1, 0, 0, zero * a, 0},
+            jittered{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, jitter, -jitter, 0, 1};
+        return times(times(there, seen), jittered);
+    };
+    const auto held = turned(.3f, -.25f, {.01f, -.01f, -.42f});
+    constexpr float jitter = .7f / scene;
+    PhoneRenderer phone;
+    const auto clearScene = [&](ID3D12GraphicsCommandList* list) {
+        const float none[4]{}, plain[4]{.2f, .2f, .2f, 1}, far4[4]{wall}, near4[4]{finger}, grey[4]{.5f, .5f, .5f, 1};
+        list->ClearRenderTargetView(target(0), none, 0, nullptr);
+        list->ClearRenderTargetView(target(1), plain, 0, nullptr);
+        list->ClearRenderTargetView(target(2), far4, 0, nullptr);
+        list->ClearRenderTargetView(target(2), near4, 1, &hidden);
+        list->ClearRenderTargetView(target(3), none, 0, nullptr);
+        list->ClearRenderTargetView(target(4), grey, 0, nullptr);
+        const auto dsv = depths->GetCPUDescriptorHandleForHeapStart();
+        const float farOff = nearIsOne ? 0.f : 1.f;
+        list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, farOff, 128, 0, nullptr);
+        list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1 - farOff, 0, 1, &hidden);
+    };
+    const PhoneRenderer::Scene into{surface.Get(), diffuse.Get(), distance.Get(), motion.Get(), depth.Get(),
+                                    0,             0,             scene,          scene};
+    // One frame: the scene, the phone in it, the finished eye and the phone's light. Which of the two were drawn.
+    const auto frame = [&](const Place& now, const Place& before, float share, float light, double seconds,
+                           uint64_t fence) {
+        std::pair<bool, bool> drew{};
+        run([&](ID3D12GraphicsCommandList* list) {
+            clearScene(list);
+            PhoneRenderer::Body body{clip(now, jitter), clip(before, jitter), now.right, now.up, now.out, share, 3};
+            drew.first = phone.body(list, 0, into, body, turn);
+            drew.second = phone.screen(list, 0, 0, eye.Get(), whole, whole,
+                                       {clip(now, 0), body.clip, light, seconds, fence});
+        });
+        return drew;
+    };
+    if (frame(held, held, 1, 1, 0, 0) != std::pair{false, false})
+        wrong("drawn before it was made");
+    if (!phone.prepare(device) || !phone.room(scene, scene) || !phone.ready(scene, scene) || phone.pictured())
+        wrong(phone.why());
+    // A picture of four colours, the first letter's corner red.
+    constexpr unsigned across = 120, down = 256;
+    constexpr Bytes colours[2][2] = {{{200, 40, 30, 255}, {30, 180, 60, 255}},
+                                     {{20, 60, 210, 255}, {230, 220, 90, 255}}};
+    std::vector<uint32_t> four(across * down), black(across * down, 0xff000000u);
+    for (unsigned y = 0; y < down; ++y)
+        for (unsigned x = 0; x < across; ++x)
+            std::memcpy(&four[y * across + x], colours[y * 2 / down][x * 2 / across].data(), 4);
+    static uint64_t done;
+    const auto passed = [](uint64_t fence) { return fence <= done; };
+    if (!phone.picture(four, across, down, 1, passed) || !phone.pictured())
+        wrong(phone.why());
+    // It moved a centimetre to the right since the frame before.
+    auto before = held;
+    before.at.x -= .01f;
+    if (frame(held, before, 1, 1, 5, 7) != std::pair{true, true})
+        wrong(phone.why());
+    const auto normals = read(surface.Get(), Four{});
+    const auto scattered = read(diffuse.Get(), Bytes{});
+    const auto distances = read(distance.Get(), float{});
+    const auto moved = read(motion.Get(), Two{});
+    const auto shown = read(eye.Get(), Bytes{});
+    // A place of the phone's, x and y from its middle on its glass, in the scene's pixels.
+    const auto pixel = [&](const Place& p, float x, float y, float jittered) {
+        const auto m = clip(p, jittered);
+        const float z = phone_model::halfDepth;
+        const auto of = [&](int c) { return x * m[c] + y * m[4 + c] + z * m[8 + c] + m[12 + c]; };
+        return std::array{(of(0) / of(3) * .5f + .5f) * scene, (.5f - of(1) / of(3) * .5f) * scene, of(3)};
+    };
+    const auto half = [](uint16_t h) {
+        const int e = h >> 10 & 31, m = h & 1023;
+        const float v = e ? std::ldexp(1.f + m / 1024.f, e - 15) : std::ldexp(static_cast<float>(m), -24);
+        return h & 0x8000 ? -v : v;
+    };
+    const auto light = [](uint8_t v) {
+        const float c = v / 255.f;
+        return c <= .04045f ? c / 12.92f : std::pow((c + .055f) / 1.055f, 2.4f);
+    };
+    // Its glass: the surface it wrote, read back the way the game's lighting reads it.
+    unsigned looked{};
+    for (const auto& [x, y] : {std::pair{0.f, 0.f}, {.025f, .05f}, {-.025f, .06f}, {.02f, -.06f}}) {
+        const auto at = pixel(held, x, y, jitter);
+        const auto i = static_cast<size_t>(at[1]) * scene + static_cast<size_t>(at[0]);
+        const auto n = normals[i];
+        const float ex = ((n[0] & 0xfff) - 2048) / 5791.20459f, ey = ((n[1] & 0xfff) - 2048) / 5791.20459f;
+        const float s = 8 * (ex * ex + ey * ey), z = 1 - s, w = std::sqrt(std::max(0.f, 1 - z * z));
+        const float flat = std::hypot(ex, ey);
+        const Vec3 normal{flat > 1e-6f ? ex / flat * w : 0, flat > 1e-6f ? ey / flat * w : 0, n[1] & 0x8000 ? -z : z};
+        if (length(normal - held.out) > .01f || (n[0] & 0xf000) != 0x1000 || (n[1] & 0x7000) != 0x3000)
+            wrong("its glass does not face the way it does");
+        const float mirror = std::pow((n[2] >> 8) / 255.f, 2.f), gloss = (n[3] & 255) / 255.f;
+        if (mirror < .03f || mirror > .06f || gloss < .9f || scattered[i][0] > 30 || scattered[i][3] != 255)
+            wrong("its glass is not black glass");
+        if (std::abs(distances[i] - at[2]) > .002f)
+            wrong("it is not as far ahead as it is");
+        const auto was = pixel(before, x, y, jitter);
+        if (std::abs(half(moved[i][0]) - (at[0] - was[0])) > .1f ||
+            std::abs(half(moved[i][1]) - (at[1] - was[1])) > .1f)
+            wrong("it did not move as it did");
+        ++looked;
+    }
+    // The finger before it hides all of that, and nothing is written where the phone is not.
+    const auto inFinger = [&](unsigned px, unsigned py, LONG inside) {
+        const auto x = static_cast<LONG>(px), y = static_cast<LONG>(py);
+        return x >= hidden.left + inside && x < hidden.right - inside && y >= hidden.top + inside &&
+               y < hidden.bottom - inside;
+    };
+    unsigned body{}, away{};
+    for (unsigned y = 0; y < scene; ++y)
+        for (unsigned x = 0; x < scene; ++x) {
+            const size_t i = static_cast<size_t>(y) * scene + x;
+            const bool under = inFinger(x, y, 0);
+            body += distances[i] < 1 && !under;
+            away += (under && distances[i] != finger) || (normals[i][0] != 0 && !(distances[i] < 1));
+        }
+    if (away || body < 20000)
+        wrong("drawn over what is in front of it, or not drawn: " + std::to_string(away) + ", " + std::to_string(body));
+    // The lit picture, its colours where they belong and only there.
+    const auto over = [&](Bytes c, float share) {
+        std::array<int, 3> out{};
+        for (int k = 0; k < 3; ++k) {
+            const float l = light(c[k]) * share,
+                        d = l <= .0031308f ? l * 12.92f : 1.055f * std::pow(l, 1 / 2.4f) - .055f;
+            out[k] = static_cast<int>(std::lround((d + 128 / 255.f * (1 - d)) * 255));
+        }
+        return out;
+    };
+    const auto eyeAt = [&](const std::vector<Bytes>& p, float x, float y) {
+        const auto at = pixel(held, x, y, 0);
+        return p[static_cast<size_t>(at[1] * 2) * whole + static_cast<size_t>(at[0] * 2)];
+    };
+    const auto near3 = [](Bytes c, std::array<int, 3> want, int room) {
+        for (int k = 0; k < 3; ++k)
+            if (std::abs(c[k] - want[k]) > room)
+                return false;
+        return true;
+    };
+    constexpr float sx = phone_model::screenHalfWidth, sy = phone_model::screenHalfHeight;
+    for (int r = 0; r < 2; ++r)
+        for (int c = 0; c < 2; ++c)
+            if (!(r == 1 && c == 0) &&
+                !near3(eyeAt(shown, sx * (c ? .5f : -.5f), sy * (r ? -.8f : .5f)), over(colours[r][c], 1), 3))
+                wrong("its picture is not where it belongs");
+    const Bytes grey{128, 128, 128, 255};
+    unsigned lit{}, through{};
+    for (unsigned y = 0; y < whole; ++y)
+        for (unsigned x = 0; x < whole; ++x) {
+            const bool changed = std::memcmp(shown[static_cast<size_t>(y) * whole + x].data(), grey.data(), 3) != 0;
+            lit += changed;
+            // Three of the scene's pixels inside the finger's edge.
+            through += changed && inFinger(x / 2, y / 2, 3);
+        }
+    if (through || lit < 70000)
+        wrong("its light goes through a finger, or it has none: " + std::to_string(through) + ", " +
+              std::to_string(lit));
+    for (const auto& [x, y] : {std::pair{1.03f, 0.f}, {-1.03f, 0.f}, {0.f, 1.02f}, {.99f, .995f}, {-.99f, .995f}})
+        if (!near3(eyeAt(shown, sx * x, sy * y), {128, 128, 128}, 0))
+            wrong("lit beyond its glass");
+    if (folder) {
+        std::vector<unsigned char> flat(shown.size() * 4);
+        std::memcpy(flat.data(), shown.data(), flat.size());
+        saveBmp(std::filesystem::path(folder) / "phone-in-scene.bmp", flat, whole, whole);
+    }
+    // Half there: half of its pixels.
+    if (frame(held, held, .5f, 0, 5, 7) != std::pair{true, false})
+        wrong("switched off, it shines");
+    unsigned grains{};
+    for (const auto d : read(distance.Get(), float{}))
+        grains += d < 1 && d != finger;
+    if (std::abs(static_cast<float>(grains) / static_cast<float>(body) - .5f) > .04f)
+        wrong("half of it is " + std::to_string(grains) + " of " + std::to_string(body) + " pixels");
+    // The next picture takes over evenly, in light.
+    if (!phone.picture(black, across, down, 10, passed) ||
+        frame(held, held, 1, 1, 10 + PhoneRenderer::fadeSeconds / 2, 8) != std::pair{true, true})
+        wrong(phone.why());
+    if (!near3(eyeAt(read(eye.Get(), Bytes{}), -sx * .5f, sy * .5f), over(colours[0][0], .5f), 4))
+        wrong("the picture before does not fade");
+    if (frame(held, held, 1, 1, 11, 9) != std::pair{true, true} ||
+        !near3(eyeAt(read(eye.Get(), Bytes{}), -sx * .5f, sy * .5f), {128, 128, 128}, 1))
+        wrong("the picture before stays");
+    // A picture's place is free again once the GPU is past the last frame that showed it.
+    if (!phone.picture(four, across, down, 12, passed) || phone.picture(four, across, down, 13, passed))
+        wrong("a picture on its way to the eye was painted over");
+    done = 9;
+    if (!phone.picture(four, across, down, 13, passed))
+        wrong(phone.why());
+    // Its back to the eye it is still there, and dark; beside the view and behind it there is nothing.
+    if (frame(turned(3, 0, held.at), held, 1, 1, 20, 10) != std::pair{true, false})
+        wrong("lit from behind");
+    for (const Vec3 at : {Vec3{2, 0, -.42f}, {0, 0, .42f}})
+        if (frame(turned(0, 0, at), held, 1, 1, 20, 11) != std::pair{false, false})
+            wrong("drawn where it is not");
+    if (frame(held, held, 1, 1, 20, 12) != std::pair{true, true})
+        wrong(phone.why());
+    // With the depth the other way round it is the same phone, behind the same finger.
+    nearIsOne = true;
+    if (frame(held, before, 1, 1, 20, 12) != std::pair{true, true})
+        wrong(phone.why());
+    unsigned other{};
+    const auto alike = [&](const auto& now, const auto& then) {
+        for (size_t i = 0; i < now.size(); ++i)
+            other += now[i] != then[i];
+    };
+    alike(read(surface.Get(), Four{}), normals);
+    alike(read(diffuse.Get(), Bytes{}), scattered);
+    alike(read(distance.Get(), float{}), distances);
+    alike(read(eye.Get(), Bytes{}), shown);
+    if (other > 200) // of parts of it that lie in one another
+        wrong("another picture with the depth the other way round: " + std::to_string(other) + " pixels");
+    // The HUD the game lays over the eye in the end is behind it: nothing left where the phone is, all of it elsewhere.
+    const auto hides = [&](ID3D12Resource* panel) {
+        bool did{};
+        run([&](ID3D12GraphicsCommandList* list) {
+            const float card[4]{.2f, .4f, .6f, .8f};
+            device->CreateRenderTargetView(panel, nullptr, target(5));
+            list->ClearRenderTargetView(target(5), card, 0, nullptr);
+            did = phone.hide(list, panel, clip(held, 0));
+        });
+        return did;
+    };
+    unsigned hollow{};
+    const auto emptied = [&](const auto& pixels) {
+        const auto card = pixels[0];
+        const auto empty = [&](float x, float y) {
+            const auto at = pixel(held, x, y, 0);
+            const auto& p = pixels[static_cast<size_t>(at[1] * 2) * whole + static_cast<size_t>(at[0] * 2)];
+            return std::all_of(p.begin(), p.end(), [](auto v) { return v == 0; }) ? 1 : p == card ? 0 : -1;
+        };
+        constexpr float bx = phone_model::halfWidth, by = phone_model::halfHeight;
+        for (const auto& [x, y] : {std::pair{0.f, 0.f}, {.97f, 0.f}, {-.97f, .5f}, {0.f, .985f}, {.3f, -.985f}})
+            if (empty(bx * x, by * y) != 1 || empty(bx * (x < 0 ? -1.2f : 1.2f), by * y) || empty(bx * x, by * 1.1f))
+                return false;
+        hollow = 0;
+        for (const auto& p : pixels)
+            hollow += p != card;
+        return hollow > body * 4 && hollow < (body + 90 * 70) * 4;
+    };
+    const auto panel = make(DXGI_FORMAT_R8G8B8A8_UNORM, whole), deep = make(DXGI_FORMAT_R16G16B16A16_FLOAT, whole);
+    if (!hides(panel.Get()) || !emptied(read(panel.Get(), Bytes{})) || !hides(deep.Get()) ||
+        !emptied(read(deep.Get(), Four{})))
+        wrong("the game's HUD is not behind it, or not whole beside it: " + std::to_string(hollow) + " pixels empty");
+    if (hides(distance.Get()))
+        wrong("an image of another kind taken for the HUD's");
+    std::cout << "PASS the phone in the scene: " << body << " pixels of its body as the game's own surfaces at "
+              << looked << " places, " << lit << " of its light, a finger before both, pictures that fade, and the "
+              << "same with the depth the other way round (" << other << " pixels differ), the HUD behind it ("
+              << hollow << ").\n";
 }
 int main(int argc, char** argv) {
     try {
@@ -632,6 +1152,70 @@ int main(int argc, char** argv) {
                 if (overlay.readback(copied[eye].Get()) != flat[eye])
                     throw std::runtime_error("The comfort vignette open changed the image");
             std::cout << "PASS comfort vignette: the edge dark, the middle as it was, nothing when open.\n";
+            // The game's fade: the whole of both views darker by half of it, and black at the end.
+            for (const float cover : {.5f, 1.f}) {
+                grade.cover = cover;
+                overlay.renderViews(pairedViews, wall, true);
+                overlay.renderViews(pairedViews, {}, true, true, {}, &grade);
+                for (unsigned eye = 0; eye < 2; ++eye) {
+                    const auto image = overlay.readback(copied[eye].Get());
+                    for (const auto& [u, v] : {std::pair{.5f, .5f}, {.03f, .5f}, {.02f, .03f}, {.97f, .96f}}) {
+                        const auto is = at(image, u, v), was = at(flat[eye], u, v);
+                        for (int c = 0; c < 3; ++c)
+                            if (cover == 1 ? is[c] > 1 : was[c] > 20 && !(is[c] < was[c] - 4 && is[c] > 2))
+                                throw std::runtime_error("The game's fade is not even over the view");
+                    }
+                }
+            }
+            grade.cover = 0;
+            std::cout << "PASS the game's fade: the whole view darker by as much, black at the end.\n";
+            // Little health left: red at the edge, the middle as it was. Through lenses that see further out than
+            // in, a direction is as red in one eye as in the other, and the dark lies over it.
+            {
+                const auto tangents = grade.tangents;
+                const float out = .942f, in = .698f, up = .768f, down = .96f;
+                grade.tangents = {{{-out, in, up, -down}, {-in, out, up, -down}}};
+                grade.danger = 1;
+                overlay.renderViews(pairedViews, wall, true);
+                overlay.renderViews(pairedViews, {}, true, true, {}, &grade);
+                const std::vector<unsigned char> images[2] = {overlay.readback(copied[0].Get()),
+                                                              overlay.readback(copied[1].Get())};
+                // The share of a view the red took, `x` and `y` tangents right and up of straight ahead: by its
+                // green, of which the red has none.
+                const auto reddened = [&](unsigned eye, float x, float y) {
+                    const float left = eye ? in : out;
+                    const float u = (x + left) / (in + out), v = (up - y) / (up + down);
+                    const auto light = [](int c) { return std::pow(static_cast<float>(c) / 255, 2.2f); };
+                    const auto is = at(images[eye], u, v), was = at(flat[eye], u, v);
+                    if (was[1] < 40)
+                        throw std::runtime_error("The wall is too dark to see the red on");
+                    return 1 - light(is[1]) / light(was[1]);
+                };
+                for (unsigned eye = 0; eye < 2; ++eye) {
+                    const float side = eye ? .9f : -.9f;
+                    if (reddened(eye, side, 0) < .4f || reddened(eye, 0, -.9f) < .4f || reddened(eye, 0, .72f) < .4f)
+                        throw std::runtime_error("Little health left shows no red at the edge");
+                    if (std::abs(reddened(eye, 0, 0)) > .02f || std::abs(reddened(eye, .2f, .1f)) > .02f)
+                        throw std::runtime_error("The red reaches the middle of the view");
+                }
+                for (const auto& [x, y] :
+                     {std::pair{.66f, 0.f}, {-.66f, 0.f}, {.6f, .5f}, {-.6f, -.7f}, {0.f, -.85f}})
+                    if (std::abs(reddened(0, x, y) - reddened(1, x, y)) > .04f || reddened(0, x, y) < .05f)
+                        throw std::runtime_error("The two eyes have the red in different places (" +
+                                                 std::to_string(reddened(0, x, y)) + ", " +
+                                                 std::to_string(reddened(1, x, y)) + ")");
+                if (argc >= 2)
+                    saveBmp(std::filesystem::path(argv[1]) / "danger-rim.bmp", images[0], width, height);
+                grade.cover = 1;
+                overlay.renderViews(pairedViews, wall, true);
+                overlay.renderViews(pairedViews, {}, true, true, {}, &grade);
+                const auto dark = overlay.readback(copied[0].Get());
+                if (const auto c = at(dark, .03f, .5f); c[0] > 1 || c[1] > 1 || c[2] > 1)
+                    throw std::runtime_error("The red shines through the game's fade to black");
+                grade.cover = grade.danger = 0;
+                grade.tangents = tangents;
+                std::cout << "PASS little health left: red at the edge, by direction in both eyes, under the dark.\n";
+            }
             // The meter over the left wrist, 62% full, in slow motion, drawn over
             // the recoloured image as the headset draws it. Saved for inspection.
             SlowMotionView view;
@@ -738,59 +1322,108 @@ int main(int argc, char** argv) {
                       << std::max({errors[0], errors[1], errors[2]}) << " level.\n";
         }
         {
-            // The phone's screen as a picture (D3D12Renderer::Picture): drawn into
-            // a texture of its own and shown on a quad 1 m ahead - its halves as
-            // drawn, a layer further out over one further in whatever the order,
-            // the overlay's own nearer geometry over the quad, and nothing of it
-            // off the quad.
+            // The phone's screen as a picture (D3D12Renderer::Picture) on a quad ahead: each quarter where the
+            // picture has it and of its very colour, the overlay's own nearer geometry over it, nothing of it off the
+            // quad, another picture with another serial only, and from afar its finest detail as one even tone.
             auto d = td;
             d.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
             ComPtr<ID3D12Resource> eye;
             require(renderer.device()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d,
                                                                D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr,
                                                                IID_PPV_ARGS(&eye)));
-            const Vec3 redHalf{.8f, .02f, .02f}, greenHalf{.02f, .7f, .05f}, blueLayer{.03f, .05f, .9f}, greyBlock{.4f, .4f, .4f};
-            constexpr float hw = .04f, hh = .08f;
-            std::vector<Vertex> picture;
-            const auto rect = [&](float x0, float y0, float x1, float y1, float z, Vec3 c) {
-                picture.insert(picture.end(), {Vertex{{x0, y0, z}, c}, Vertex{{x1, y0, z}, c}, Vertex{{x1, y1, z}, c},
-                                               Vertex{{x0, y0, z}, c}, Vertex{{x1, y1, z}, c}, Vertex{{x0, y1, z}, c}});
-            };
-            rect(-.01f, -.01f, .01f, .01f, .003f, blueLayer); // first, and further out
-            rect(-hw, -hh, 0, hh, .001f, redHalf);
-            rect(0, -hh, hw, hh, .001f, greenHalf);
-            constexpr float qx = .1f, qy = .2f;
-            const D3D12Renderer::Picture shown{
-                picture, hw, hh, {Vec3{-qx, -qy, -1}, Vec3{qx, -qy, -1}, Vec3{qx, qy, -1}, Vec3{-qx, qy, -1}}, {}};
+            constexpr unsigned across = 128, down = 256;
+            // Its quarters' colours, as alpha, blue, green and red.
+            constexpr uint32_t topLeft = 0xff1420e6, topRight = 0xff28c81e, lowLeft = 0xfff03c0a, lowRight = 0xfffafafa;
+            std::vector<uint32_t> quarters(across * down), fine(across * down);
+            for (unsigned y = 0; y < down; ++y)
+                for (unsigned x = 0; x < across; ++x) {
+                    const bool right = x >= across / 2;
+                    quarters[y * across + x] = y < down / 2 ? (right ? topRight : topLeft)
+                                                            : (right ? lowRight : lowLeft);
+                    fine[y * across + x] = (x + y) % 2 ? 0xffffffff : 0xff000000;
+                }
+            constexpr float qx = .1f, qy = .2f, tangent = .3f;
             std::vector<Vertex> nearer;
-            addBox(nearer, {-.2f, .14f, -.9f}, {.2f, .3f, -.85f}, greyBlock);
-            constexpr float tangent = .3f;
-            const auto vp = multiply(projection(-tangent, tangent, -tangent, tangent), viewMatrix({{0, 0, 0}, {}}));
+            addBox(nearer, {-.2f, .14f, -.9f}, {.2f, .3f, -.85f}, {.4f, .4f, .4f});
+            const float half = std::atan(tangent);
+            const auto vp = multiply(projection(-half, half, -half, half), viewMatrix({{0, 0, 0}, {}}));
             const D3D12Renderer::ViewTarget view{eye.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, width, height, vp};
-            for (int frame = 0; frame < 3; ++frame)
-                overlay.renderViews(std::span(&view, 1), nearer, false, true, {}, nullptr, &shown);
-            const auto image = overlay.readback(eye.Get());
-            // A point's pixel, from the camera at the origin looking down -z.
-            const auto at = [&](float x, float y, float z) {
+            const auto draw = [&](const std::vector<uint32_t>& pixels, uint64_t serial, float off, float round = 0) {
+                const D3D12Renderer::Picture shown{
+                    pixels, across, down, serial,
+                    {Vec3{-qx, -qy, -off}, Vec3{qx, -qy, -off}, Vec3{qx, qy, -off}, Vec3{-qx, qy, -off}}, round};
+                for (int frame = 0; frame < 3; ++frame)
+                    overlay.renderViews(std::span(&view, 1), nearer, false, true, {}, nullptr, &shown);
+                return overlay.readback(eye.Get());
+            };
+            // A point's pixel, from the camera at the origin looking down -z, and how far off a colour it is.
+            const auto at = [&](const std::vector<unsigned char>& image, float x, float y, float z) {
                 const auto px = static_cast<size_t>((x / -z / tangent * .5f + .5f) * static_cast<float>(width));
                 const auto py = static_cast<size_t>((.5f - y / -z / tangent * .5f) * static_cast<float>(height));
                 return &image[(py * width + px) * 4];
             };
-            const unsigned char* left = at(-.05f, -.1f, -1);
-            const unsigned char* right = at(.05f, -.1f, -1);
-            const unsigned char* middle = at(0, 0, -1);
-            const unsigned char* covered = at(.05f, .17f, -1);
-            const unsigned char* off = at(.15f, -.1f, -1);
-            if (left[0] < 150 || left[1] > 80 || right[1] < 150 || right[0] > 80)
-                throw std::runtime_error("Picture's halves are not where they were drawn");
-            if (middle[2] < 150 || middle[0] > 80)
-                throw std::runtime_error("Picture's outer layer was covered by one drawn later further in");
+            const auto off = [](const unsigned char* c, uint32_t colour) {
+                int most{};
+                for (int i = 0; i < 3; ++i)
+                    most = std::max(most, std::abs(int(c[i]) - int(colour >> 8 * i & 255)));
+                return most;
+            };
+            const auto image = draw(quarters, 1, 1);
+            if (off(at(image, -.05f, .05f, -1), topLeft) > 2 || off(at(image, .05f, .05f, -1), topRight) > 2 ||
+                off(at(image, -.05f, -.1f, -1), lowLeft) > 2 || off(at(image, .05f, -.1f, -1), lowRight) > 2)
+                throw std::runtime_error("Picture's quarters are not where, or not of the colours, they are in it");
+            const unsigned char* covered = at(image, .05f, .17f, -1);
             if (covered[0] < 110 || covered[0] > 210 || std::abs(int(covered[0]) - int(covered[1])) > 8)
                 throw std::runtime_error("Overlay geometry nearer than the picture did not cover it");
-            if (off[0] > 60 && off[1] > 60)
+            if (const auto* beside = at(image, .15f, -.1f, -1); beside[0] > 60 || beside[1] > 60)
                 throw std::runtime_error("Picture drawn off its quad");
-            std::cout << "PASS phone screen picture: its own texture with mips on a quad, its layers by depth, "
-                         "under nearer geometry.\n";
+            if (off(at(draw(fine, 1, 1), -.05f, .05f, -1), topLeft) > 2)
+                throw std::runtime_error("A picture with the last one's serial was taken for another");
+            // Its corners rounded by a fifth of its width: what is behind it shows there, not at its sides, and the
+            // pixels along the round are some of both.
+            if (off(at(image, -qx + .004f, -qy + .004f, -1), lowLeft) > 2)
+                throw std::runtime_error("A square picture's corner is not drawn");
+            const auto rounded = draw(quarters, 1, 1, .2f);
+            const unsigned char* ground = at(rounded, .15f, -.1f, -1);
+            const uint32_t behind = uint32_t(ground[2]) << 16 | uint32_t(ground[1]) << 8 | ground[0];
+            if (off(at(rounded, -qx + .004f, -qy + .004f, -1), behind) > 2 ||
+                off(at(rounded, qx - .004f, -qy + .004f, -1), behind) > 2)
+                throw std::runtime_error("The corner of a rounded picture covers what is behind it");
+            if (off(at(rounded, -qx + .004f, -.1f, -1), lowLeft) > 2 ||
+                off(at(rounded, qx - .004f, -.1f, -1), lowRight) > 2 ||
+                off(at(rounded, -.05f, -qy + .004f, -1), lowLeft) > 2 || off(at(rounded, -.05f, .05f, -1), topLeft) > 2)
+                throw std::runtime_error("A rounded picture is cut at more than its corners");
+            unsigned both = 0;
+            for (int step = 0; step < 90; ++step) {
+                // Across the round, there: a point of neither the one colour nor the other.
+                const float turn = static_cast<float>(step) * 3.14159265f / 180;
+                for (int out = -8; out <= 8; ++out) {
+                    const float r = .04f + .0003f * static_cast<float>(out);
+                    const auto* c = at(rounded, -qx + .04f - r * std::cos(turn), -qy + .04f - r * std::sin(turn), -1);
+                    if (c[2] > ground[2] + 20 && c[2] < 220) {
+                        ++both;
+                        break;
+                    }
+                }
+            }
+            if (both < 45)
+                throw std::runtime_error("The round of a picture's corner is jagged (" + std::to_string(both) +
+                                         " of 90 degrees of it smooth)");
+            const auto afar = draw(fine, 2, 8);
+            int darkest = 255, brightest = 0;
+            for (int i = -8; i <= 8; ++i)
+                for (int j = -8; j <= 8; ++j) {
+                    const auto* c = at(afar, qx * .09f * static_cast<float>(i), qy * .09f * static_cast<float>(j), -8);
+                    darkest = std::min(darkest, int(c[1]));
+                    brightest = std::max(brightest, int(c[1]));
+                }
+            // Half the light of white is 188 as a display has it.
+            if (darkest < 176 || brightest > 200)
+                throw std::runtime_error("The picture's fine detail flickers from afar (" + std::to_string(darkest) +
+                                         " to " + std::to_string(brightest) + ")");
+            std::cout << "PASS phone screen picture: its colours and quarters on a quad, under nearer geometry, by its "
+                         "serial, its corners round (" << both << " of 90 degrees smooth), and its finest detail even "
+                         "from afar (" << darkest << " to " << brightest << ").\n";
         }
         {
             // The phone far out in the city, where the game has it: its body
@@ -807,16 +1440,13 @@ int main(int argc, char** argv) {
             require(renderer.device()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d,
                                                                D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr,
                                                                IID_PPV_ARGS(&eye)));
-            const Vec3 city{1158.37f, 9.21f, -360.53f}, ahead{.02f, -.03f, -.35f}, green{.02f, .7f, .05f};
+            const Vec3 city{1158.37f, 9.21f, -360.53f}, ahead{.02f, -.03f, -.35f};
             constexpr float tangent = .3f, turn = .44f;
+            const float half = std::atan(tangent);
             const Quat look = Quat::yaw(.65f) * Quat::around({1, 0, 0}, -.35f);
             const Vec3 across = look.rotate({std::cos(turn), 0, -std::sin(turn)}), upward = look.rotate({0, 1, 0}),
                        facing = look.rotate({std::sin(turn), 0, std::cos(turn)});
-            const float hw = phoneScreenHalfWidth, hh = phoneScreenHalfHeight;
-            std::vector<Vertex> screen;
-            for (const Vec3 corner : {Vec3{-hw, -hh, .001f}, Vec3{hw, -hh, .001f}, Vec3{hw, hh, .001f},
-                                      Vec3{-hw, -hh, .001f}, Vec3{hw, hh, .001f}, Vec3{-hw, hh, .001f}})
-                screen.push_back({corner, green});
+            const std::vector<uint32_t> screen(64 * 128, 0xff3fdb27); // alpha, blue, green, red
             // How many points of the screen's inner nine tenths show anything but
             // its green, the phone and the eye drawn about `origin`.
             const auto glassShown = [&](Vec3 origin, unsigned& points) {
@@ -826,9 +1456,8 @@ int main(int argc, char** argv) {
                 phone.frame = {city - origin + look.rotate(ahead), across, upward, facing};
                 std::vector<Vertex> body;
                 appendPhone(body, phone, city - origin);
-                const D3D12Renderer::Picture shown{screen, hw, hh, phoneScreenCorners(phone), green};
-                const auto vp = multiply(projection(-tangent, tangent, -tangent, tangent),
-                                         viewMatrix({city - origin, look}));
+                const D3D12Renderer::Picture shown{screen, 64, 128, 3, phoneScreenCorners(phone), phoneScreenRounding};
+                const auto vp = multiply(projection(-half, half, -half, half), viewMatrix({city - origin, look}));
                 const D3D12Renderer::ViewTarget seen{eye.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, width, height,
                                                      vp};
                 overlay.renderViews(std::span(&seen, 1), body, false, true, {}, nullptr, &shown);
@@ -874,6 +1503,8 @@ int main(int argc, char** argv) {
             for (int eye = 0; eye < 2; ++eye)
                 saveBmp(folder / (eye ? "right-eye.bmp" : "left-eye.bmp"), pixels[eye], width, height);
         }
+        costume(renderer, argc >= 2 ? argv[1] : nullptr);
+        phoneInScene(renderer, argc >= 2 ? argv[1] : nullptr);
         std::cout << "PASS real D3D12 stereo render: " << changed << " pixels differ; near-object disparity "
                   << disparity << " px at 64 mm IPD.\n";
         std::cout

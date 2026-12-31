@@ -44,19 +44,12 @@ bool asked(const char* shown, std::string_view words, prompt_buttons::Demand& ou
     for (const auto& e : entries) {
         if (e.vr != said && e.trigger != said)
             continue;
-        const auto d = prompt_buttons::forText(e.english);
-        out.buttons |= d.buttons;
-        out.leftTrigger |= d.leftTrigger;
-        out.rightTrigger |= d.rightTrigger;
-        out.hold |= d.hold;
-        out.leftX = out.leftX ? out.leftX : d.leftX;
-        out.leftY = out.leftY ? out.leftY : d.leftY;
-        out.rightX = out.rightX ? out.rightX : d.rightX;
-        out.rightY = out.rightY ? out.rightY : d.rightY;
-        out.leftStickMotion |= d.leftStickMotion;
-        out.rightStickMotion |= d.rightStickMotion;
-        out.keyboard |= d.keyboard;
+        auto d = prompt_buttons::forText(e.english);
+        // `always` is said of the webs' own button alone; with the game's RT it is the swing.
+        d.web = e.always && d.rightTrigger;
+        out |= d;
     }
+    out.worded = out.any();
     return true;
 }
 

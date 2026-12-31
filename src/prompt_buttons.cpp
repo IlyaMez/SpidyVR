@@ -520,7 +520,7 @@ uint32_t prompt_buttons::pack(Demand d) {
     return d.buttons | (d.leftTrigger ? 1u << 16 : 0) | (d.rightTrigger ? 1u << 17 : 0) |
            (d.hold ? 1u << 18 : 0) | (way(d.leftX) << 19) | (way(d.leftY) << 21) | (way(d.rightX) << 23) |
            (way(d.rightY) << 25) | (d.leftStickMotion ? 1u << 27 : 0) | (d.rightStickMotion ? 1u << 28 : 0) |
-           (d.keyboard ? 1u << 29 : 0);
+           (d.keyboard ? 1u << 29 : 0) | (d.worded ? 1u << 30 : 0) | (d.web ? 1u << 31 : 0);
 }
 
 Demand prompt_buttons::unpack(uint32_t word) {
@@ -540,6 +540,8 @@ Demand prompt_buttons::unpack(uint32_t word) {
     d.leftStickMotion = (word >> 27) & 1;
     d.rightStickMotion = (word >> 28) & 1;
     d.keyboard = (word >> 29) & 1;
+    d.worded = (word >> 30) & 1;
+    d.web = (word >> 31) & 1;
     return d;
 }
 

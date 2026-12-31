@@ -19,9 +19,13 @@ Input trackedSwingInput(const XrFrame& frame, const Rig& rig, bool triggerWebs =
 native_rays::Command controllerAimRays(const Input&, uint64_t serial);
 // Keeps both aiming rays and the roof probe. During hand contact, body-to-eye
 // and forward head probes run every frame; side/up probes share one slot.
+// crawls: the game crawls the player on a floor, so the roof probe takes any
+// fixed surface, not only what his body meets. The roof of the auction house's
+// attic (filter 0x43b, 1.27 m over its floor) lets his body through - the game
+// keeps him down there by its crawl - and the head stood out through it.
 void appendTrackingRays(native_rays::Command&, const std::array<HeadClearance::Ray, 5>& head,
                         const std::array<native_rays::Ray, 2>& hands, native_rays::Ray roof,
-                        unsigned phase);
+                        unsigned phase, bool crawls = false);
 struct GameMotionFrame {
     bool active{}, releaseWebs = true;
     bool controlledFlipControls{}; // A-toggled left-stick mode, separate from basic right-stick flips
@@ -210,20 +214,40 @@ constexpr float crawlRoom = 1.2f, crawlSettleSeconds = .4f;
 // miss. Elsewhere the ray's own roof (headClearance under it) is the only
 // limit, as it is on foot.
 constexpr float ductRoof = 1.5f;
+// A duct's crawl unseen for less than crawlGapSeconds is still that crawl: a
+// hitch makes one of the swing's samples too old to use, and the head shot up
+// through the attic's roof on it. And where a brace or a strut crosses the
+// way the head goes under it at once, but comes up again only duckSeconds
+// after the last of them, at duckRise metres a second: up and down at every
+// strut, half a metre in a tenth of a second, is a jolt.
+constexpr float crawlGapSeconds = .3f, duckSeconds = 1.f, duckRise = .3f;
 class FloorCrawlRoof {
   public:
     // crawling: the game's crawl on a floor this frame. seconds: since the
     // last. roof: how far the head's ray found the surface over the feet (0
-    // for none). Returns the height the head may reach in the crawl, 0 for
-    // no cap.
+    // for none). Returns how much room the head has over the feet in the
+    // crawl (headClearance of it kept free), 0 for no cap.
     float update(bool crawling, float seconds, float roof) {
+        const float step = std::isfinite(seconds) ? std::clamp(seconds, 0.f, .1f) : 0.f;
         if (!crawling) {
-            *this = {};
-            return 0;
+            if (cap_ <= 0 || (gap_ += step) > crawlGapSeconds)
+                *this = {};
+            return cap_;
         }
-        held_ += std::isfinite(seconds) ? std::clamp(seconds, 0.f, .1f) : 0.f;
-        duct_ = duct_ || (std::isfinite(roof) && roof > 0 && roof <= ductRoof);
-        return held_ >= crawlSettleSeconds && duct_ ? crawlRoom : 0.f;
+        gap_ = 0;
+        held_ += step;
+        const bool roofed = std::isfinite(roof) && roof > 0;
+        duct_ = duct_ || (roofed && roof <= ductRoof);
+        if (held_ < crawlSettleSeconds || !duct_)
+            return 0;
+        const float room = roofed ? std::min(roof, crawlRoom) : crawlRoom;
+        if (cap_ <= 0 || room <= cap_) {
+            cap_ = room;
+            clear_ = 0;
+        } else if ((clear_ += step) > duckSeconds) {
+            cap_ = std::min(room, cap_ + duckRise * step);
+        }
+        return cap_;
     }
     // The crawl has had a duct's roof over it.
     bool duct() const {
@@ -231,7 +255,7 @@ class FloorCrawlRoof {
     }
 
   private:
-    float held_{};
+    float held_{}, gap_{}, clear_{}, cap_{};
     bool duct_{};
 };
 // On the game's crawl the stick goes along the game camera's own look laid

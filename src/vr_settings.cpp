@@ -1159,6 +1159,8 @@ constexpr TabOnly tabOnly[] = {
     {"combat_lesson", &Values::combatLesson, nullptr},
     {"swing_legs", &Values::swingLegs, nullptr},
     {"pump_sprint", &Values::pumpSprint, nullptr},
+    {"menu_costume", &Values::menuCostume, nullptr},
+    {"phone_in_game", &Values::phoneInGame, nullptr},
 };
 } // namespace
 std::string tabOnlyText(const Values& v) {

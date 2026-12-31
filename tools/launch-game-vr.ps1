@@ -89,8 +89,8 @@ Write-Host 'doors, prompts; web strike in a fight). Look at the thing and press 
 Write-Host 'hold Y and you step up to what you look at until the game takes it.'
 Write-Host "Where the game shows LB + RB (a door or a grate to pull off), click the right thumbstick."
 Write-Host 'Keep the game window in front on the desktop: the game pauses while another window is.'
-Write-Host 'Settings > SPIDY VR > VIEW in the pause menu switches between immersive VR and a flat game screen.'
-Write-Host "VR settings are in the game's own Settings: pause, Settings, then SPIDY VR (Up from GAME reaches it)."
+Write-Host 'SWITCH TO GAME SCREEN in the pause menu shows the game as it is on a screen in the headset, SWITCH TO VR goes back.'
+Write-Host "VR settings are in the game's own Settings: pause, Settings, then VR SETUP to VR DISPLAY (Up from GAME reaches them)."
 Write-Host 'There change the web button, aim markers, webs in open air, swing speed, weight, your body calibration,'
 Write-Host 'snap turn, smooth turn, vibration, screen size, the HUD, standing on walls, and the experimental flips and'
 Write-Host 'flip speed during play.'
@@ -143,7 +143,7 @@ else {
 }
 if($NoAimMarkers) {
     $captureArgs+=@('--no-aim-markers')
-    Write-Host "Aim markers hidden at the start: AIM MARKERS in Settings > SPIDY VR shows where each hand's web would land."
+    Write-Host "Aim markers hidden at the start: AIM MARKERS in Settings > VR WEBS shows where each hand's web would land."
 }
 else { Write-Host "Aim markers show where each hand's web would land (add -NoAimMarkers to start hidden)." }
 if($Flips) {
@@ -156,11 +156,11 @@ if($EyeHeight) {
 }
 elseif($NoCalibrationPrompt) {
     $captureArgs+=@('--no-calibration-prompt')
-    Write-Host "Your size comes from the headset's height (Settings > SPIDY VR > CALIBRATE BODY asks for a T-pose)."
+    Write-Host "Your size comes from the headset's height (Settings > VR SETUP > CALIBRATE BODY asks for a T-pose)."
 }
 else {
     Write-Host 'At the first gameplay stand in a T-pose and hold both triggers: Spider-Man takes your height and'
-    Write-Host 'arm length (B skips it; Settings > SPIDY VR > CALIBRATE BODY does it again).'
+    Write-Host 'arm length (B skips it; Settings > VR SETUP > CALIBRATE BODY does it again).'
 }
 if($NoEyeOcclusion) {
     $captureArgs+=@('--no-eye-occlusion')

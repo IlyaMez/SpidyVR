@@ -24,9 +24,20 @@ bool live(uintptr_t base, const Player& player);
 // The hero's HeroHealth (vtable 38a6df0: a SegmentedHealth, a Health), a
 // component of his actor `record`: his hit points are a float at +0x88 (110
 // on a save of October 9, 105 after a probe's blow of 5: reports/
-// body-probe.json). 0 for none, or for more than one.
+// body-probe.json), the most he can have one at +0x80 (1f172a0 sets it, 1f166d0
+// divides the one by the other). 0 for none, or for more than one.
 uint64_t heroHealth(uintptr_t base, uint64_t record);
-inline constexpr uintptr_t hitPointsAt = 0x88;
+inline constexpr uintptr_t hitPointsAt = 0x88, mostHitPointsAt = 0x80;
+// The hero of the actor `record` waits for the player: he stands, or clings
+// to a perch, a wall or a beam, in a state play leaves him in while nothing is
+// asked of him. The game keeps a hero's states as components of his actor,
+// there only while he is in them, and scenes have their own ones (a
+// cinematic's, a finisher's, a dialogue's, a drone's).
+bool waits(uintptr_t base, uint64_t record);
+// The hero of the actor `record` looks something over (HeroStateObserve): a
+// thing on a wall or a desk the player was offered to investigate, and what
+// lies there in his hands.
+bool examines(uintptr_t base, uint64_t record);
 
 // Keeps finding the player on its own thread: a registry scan takes a few
 // milliseconds, too long for the headset's frame loop.

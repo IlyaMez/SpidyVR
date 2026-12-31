@@ -1,6 +1,7 @@
 #pragma once
 #include "math.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -72,6 +73,19 @@ inline std::optional<Pointed> pick(const Aim& aim, const Offer* offers, unsigned
             best = Pointed{o.handle, o.position, o.usable, angle};
     }
     return best;
+}
+// What each hand points at; and where neither points at one, what the player
+// looks at, as the pick of the hand with the interact (the left, or the one
+// that is tracked), so its ring and its tick are there too. The game says "Y:
+// Enter Vent" for a moment as the wall takes the player, and one who then
+// looked at the vent and pressed Y, his hands down, got nothing, and nothing
+// said why (December 30).
+inline std::array<std::optional<Pointed>, 2> picks(const Aim& left, const Aim& right, const Aim& look,
+                                                   const Offer* offers, unsigned count) {
+    std::array<std::optional<Pointed>, 2> out{pick(left, offers, count), pick(right, offers, count)};
+    if (!out[0] && !out[1])
+        out[left.tracked || !right.tracked ? 0 : 1] = pick(look, offers, count);
+    return out;
 }
 // Of both hands' picks, the one the interact uses: a usable one before one
 // out of reach, then the one nearer its hand's aim.

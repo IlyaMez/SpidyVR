@@ -211,6 +211,12 @@ void promptHidden(unsigned kind);
 // What the game is asking for now; {} for nothing (no prompt, one whose
 // button could not be read, or a session that is not reading).
 prompt_buttons::Demand demand();
+// Of that, what the lines in VR wording ask for (vr_texts;
+// prompt_buttons::Demand::worded).
+prompt_buttons::Demand wordedDemand();
+// How dark the game's own fade has its window now, 0 to 1 black (ScreenFade,
+// from its movie's FadeOut and FadeIn).
+float screenFade();
 struct Live {
     // The game's calls into Flash, and those of the prompt and QTE interface
     // among them: the ones that raised a prompt and the ones that took one

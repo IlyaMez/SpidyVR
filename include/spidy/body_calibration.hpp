@@ -167,6 +167,49 @@ class Calibration {
     Measurements result_{};
 };
 
+// Where Spider-Man stands, for when the instructions come up by themselves
+// and when they go again: they have the grips, the triggers, A and B, so they
+// wait until VR has shown him standing still for a moment, out of a fight and
+// off any web, and leave the controllers to the game once it has taken him on
+// (a checkpoint again, a push off an edge, a fight). Until December 30 they
+// came 1.5 s into play wherever he was: in a new game that is the first
+// swing, falling to the street, and they took the grips and hid the line
+// that asks for a web.
+class Standstill {
+  public:
+    static constexpr uint64_t stillMs = 1500;
+    // As far as standing still reaches, and the place it was, metres.
+    static constexpr float still = .15f, place = 1.f;
+    // Once per headset frame. `play`: VR shows play. `busy`: on a web, or in a
+    // fight just now. `feet`: Spider-Man's.
+    void update(bool play, bool busy, Vec3 feet, uint64_t nowMs) {
+        if (!seen_ || !play || busy || !(length(feet - stoodAt_) <= still)) {
+            seen_ = true;
+            stoodAt_ = feet;
+            sinceMs_ = nowMs;
+        }
+        busy_ = busy;
+        feet_ = feet;
+        nowMs_ = nowMs;
+    }
+    bool ready() const {
+        return seen_ && nowMs_ - sinceMs_ >= stillMs;
+    }
+    // The instructions come up here.
+    void begin() {
+        beganAt_ = feet_;
+    }
+    // He has left where they came up.
+    bool left() const {
+        return busy_ || !(length(feet_ - beganAt_) <= place);
+    }
+
+  private:
+    Vec3 stoodAt_{}, beganAt_{}, feet_{};
+    uint64_t sinceMs_{}, nowMs_{};
+    bool seen_{}, busy_{};
+};
+
 // The panel's place for a head at the start, tracking space: ahead of it,
 // a little below the eyes, facing it (+z toward the player, +x to their right).
 Pose panelPose(Pose head);

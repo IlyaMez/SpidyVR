@@ -253,10 +253,12 @@ class LandingWatch {
 // Hit points lost, from the hero's health each frame.
 class HealthWatch {
   public:
-    // hitPoints: the hero's now, or NaN where they cannot be read. The share
-    // of the most seen lost since the last reading (0: none).
-    float update(float hitPoints);
-    // The health now, 0..1 of the most seen (1 while unknown).
+    // hitPoints: the hero's now, or NaN where they cannot be read; most: what
+    // he can have, as the game has it, or 0 where that is not known (then the
+    // most seen counts, which is too little for a game loaded with him hurt).
+    // The share of the most lost since the last reading (0: none).
+    float update(float hitPoints, float most = 0);
+    // The health now, 0..1 of the most (1 while unknown).
     float fraction() const;
     // A new player (a respawn, another hero): what he had is no measure.
     void reset() {

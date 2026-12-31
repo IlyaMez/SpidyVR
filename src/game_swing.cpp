@@ -375,8 +375,9 @@ void previewAims(const Command& c, const Input& in, const Body& player, const Wo
             aim = {static_cast<uint32_t>(AimKind::blocked), 0,
                    h.aim.position + normalized(h.aim.orientation.rotate({0, 0, -1})) * physics.maxRange, {}};
     }
-    // What the eyes look at (EYE AIM): the game's camera is turned onto it for
-    // a zip, from where that camera stands (game_xr).
+    // What the eyes look at (EYE AIM), or the head while the game aims: the
+    // game's camera is turned onto it for a zip or its shot, from where that
+    // camera stands (game_xr).
     Aim gaze{};
     if (length(in.gaze) > .5f) {
         if (const auto hit = world.raycast(in.gazeOrigin, in.gaze, gazeRange))

@@ -47,6 +47,11 @@ struct Demand {
     // icons). The game prompts for the device it last saw, so a VR player
     // whose keyboard spoke last reads a letter with nothing to press.
     bool leftStickMotion{}, rightStickMotion{}, keyboard{};
+    // The line stands in VR wording (vr_texts), which names VR play's controls
+    // and not the pad's; and the trigger it asks for is what a web is shot with
+    // there ("Squeeze a grip to shoot a web": the game's RT). game_pad::
+    // WordedPress answers such a line where VR play's own controls do not.
+    bool worded{}, web{};
     bool operator==(const Demand&) const = default;
     bool any() const {
         return buttons || leftTrigger || rightTrigger || leftX || leftY || rightX || rightY ||
@@ -65,6 +70,8 @@ struct Demand {
         leftStickMotion |= o.leftStickMotion;
         rightStickMotion |= o.rightStickMotion;
         keyboard |= o.keyboard;
+        worded |= o.worded;
+        web |= o.web;
         return *this;
     }
 };
@@ -161,8 +168,9 @@ size_t rewrite(std::string_view text, char* out, size_t capacity, bool interactS
 // lock and a session report can carry it: bits 0-15 the buttons, 16 the left
 // trigger, 17 the right, 18 the hold, then two bits a stick axis (0 no way,
 // 1 back or left, 2 forward or right) through bit 26, then 27 and 28 a
-// stick to be moved any way and 29 a key or a mouse button. An empty demand
-// packs to 0. Round trips through unpack.
+// stick to be moved any way, 29 a key or a mouse button, 30 a line in VR
+// wording and 31 the web's own button. An empty demand packs to 0. Round trips
+// through unpack.
 uint32_t pack(Demand);
 Demand unpack(uint32_t);
 // What the game names now, kept from its UI's calls by when each came
@@ -256,38 +264,39 @@ class LiveDemands {
         for (auto& m : markers_)
             m = {};
     }
-    // Everything live at `now`, together; what has run out is dropped.
-    Demand demand(uint64_t now) {
+    // Everything live at `now`, together; what has run out is dropped. With
+    // `worded`, only what the lines in VR wording ask for (Demand::worded).
+    Demand demand(uint64_t now, bool worded = false) {
         Demand out;
+        const auto add = [&](uint32_t word) {
+            const Demand d = unpack(word);
+            if (d.worded || !worded)
+                out |= d;
+        };
         if (live_ && now - fresh_ > liveMs)
             live_ = 0;
-        if (live_)
-            out |= unpack(live_);
+        add(live_);
         if (other_ && now - otherAt_ > otherMs)
             other_ = 0;
-        if (other_)
-            out |= unpack(other_);
+        add(other_);
         if (stand_ && now - standAt_ > standMs)
             stand_ = 0;
-        if (stand_)
-            out |= unpack(stand_);
+        add(stand_);
         for (unsigned c = 0; c < channels; ++c) {
             if (texts_[c] && now - at_[c] > channelMs)
                 texts_[c] = 0;
-            if (texts_[c])
-                out |= unpack(texts_[c]);
+            add(texts_[c]);
         }
         for (unsigned k = 0; k < kinds; ++k) {
             if (prompts_[k] && now - promptAt_[k] > standMs)
                 prompts_[k] = 0;
-            if (prompts_[k])
-                out |= unpack(prompts_[k]);
+            add(prompts_[k]);
         }
         for (auto& m : markers_) {
             if (m.on && now - m.at > standMs)
                 m.on = false;
-            if (m.on && m.word)
-                out |= unpack(m.word);
+            if (m.on)
+                add(m.word);
         }
         return out;
     }

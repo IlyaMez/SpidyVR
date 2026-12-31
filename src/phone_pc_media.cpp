@@ -1,5 +1,6 @@
 #include "spidy/phone_pc_media.hpp"
 #include "spidy/phone.hpp"
+#include "spidy/song_name.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -11,6 +12,7 @@
 #include <winrt/Windows.Media.Control.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <deque>
 #include <mutex>
@@ -172,9 +174,17 @@ struct PcMedia::Player {
                 const auto properties = current.TryGetMediaPropertiesAsync().get();
                 const auto artist =
                     properties.Artist().empty() ? properties.AlbumArtist() : properties.Artist();
-                strncpy_s(now.song, phoneMediaSong(utf8(artist), utf8(properties.Title())).c_str(),
-                          _TRUNCATE);
-                strncpy_s(now.source, phoneMediaSource(app).c_str(), _TRUNCATE);
+                fill(now.title, utf8(properties.Title()));
+                fill(now.artist, utf8(artist));
+                fill(now.source, phoneMediaSource(app));
+                // Where the song was when the app last said so, and the time since then.
+                const auto timeline = current.GetTimelineProperties();
+                const auto inSeconds = [](auto span) { return std::chrono::duration<float>(span).count(); };
+                now.length = std::max(0.f, inSeconds(timeline.EndTime() - timeline.StartTime()));
+                const float since = inSeconds(winrt::clock::now() - timeline.LastUpdatedTime());
+                now.position = std::clamp(inSeconds(timeline.Position() - timeline.StartTime()) +
+                                              (now.playing && since > 0 && since < 3600 ? since : 0.f),
+                                          0.f, now.length);
             } else {
                 app.clear();
             }

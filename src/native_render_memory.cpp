@@ -280,15 +280,21 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyScenePool(void* percent) {
     ReleaseSRWLockExclusive(&lifecycle);
     return result;
 }
-// Ends the reporting. The game keeps the ring it has.
+// Ends the reporting, and puts the scene setup's own code back (its work is
+// done as the game starts). The game keeps the ring and the pool it has.
 extern "C" __declspec(dllexport) DWORD WINAPI SpidyRenderMemoryStop(void*) {
     AcquireSRWLockExclusive(&lifecycle);
     DWORD result{};
     enabled = false;
+    const auto unhook = [&](void* hook) {
+        if (const auto s = MH_DisableHook(hook); s != MH_OK && s != MH_ERROR_DISABLED)
+            result = 7400 + s;
+    };
     if (hooked)
         for (auto hook : {createHook, rolloverHook})
-            if (const auto s = MH_DisableHook(hook); s != MH_OK && s != MH_ERROR_DISABLED)
-                result = 7400 + s;
+            unhook(hook);
+    if (sceneSetupHook)
+        unhook(sceneSetupHook);
     ReleaseSRWLockExclusive(&lifecycle);
     return result;
 }

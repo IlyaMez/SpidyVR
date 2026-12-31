@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include "christmas.hpp"
 #include "imgui_internal.h"
 #include <algorithm>
 #include <cfloat>
@@ -41,6 +42,11 @@ constexpr Rgb kGround{13, 11, 28}, kSurface{23, 20, 44}, kSurfaceHigh{33, 29, 61
     kLogText{205, 201, 222}, kViolet{59, 31, 179}, kAccent{104, 82, 232}, kAccentHover{124, 104, 240}, kRed{227, 38, 47},
     kRedLift{255, 72, 80}, kRedDrop{120, 16, 26}, kYellow{255, 225, 77}, kCyan{18, 214, 255},
     kMagenta{255, 46, 147}, kWhite{255, 255, 255};
+// Dressed up for Christmas (App::dress): green dots for violet ones, and a misprint in green and red.
+bool festive = false;
+constexpr Rgb rgb(const int (&c)[3]) { return {c[0], c[1], c[2]}; }
+Rgb dots() { return festive ? rgb(christmas::kDots) : kDots; }
+Rgb dotsStrong() { return festive ? rgb(christmas::kDotsStrong) : kDotsStrong; }
 
 // A colour faded with the current style alpha, so disabled custom widgets fade too.
 ImU32 col(Rgb c, float alpha = 1) {
@@ -101,7 +107,8 @@ void spacedText(ImDrawList* draw, ImFont* font, float size, ImVec2 at, ImU32 col
     }
 }
 
-// Lettering printed twice out of register under itself: a cyan ghost to the left, a magenta one to the right.
+// Lettering printed twice out of register under itself: a cyan ghost to the left, a magenta one to the right (at
+// Christmas a green and a red one).
 void misprint(ImDrawList* draw, ImFont* font, float size, ImVec2 at, ImU32 color, const char* text,
               float spacing = 0) {
     const float offset = std::max(1.f, std::round(size * 0.035f));
@@ -111,8 +118,8 @@ void misprint(ImDrawList* draw, ImFont* font, float size, ImVec2 at, ImU32 color
         else
             draw->AddText(font, size, p, c, text);
     };
-    print(ImVec2(at.x - offset, at.y), col(kCyan));
-    print(ImVec2(at.x + offset, at.y), col(kMagenta));
+    print(ImVec2(at.x - offset, at.y), col(festive ? rgb(christmas::kGreen) : kCyan));
+    print(ImVec2(at.x + offset, at.y), col(festive ? rgb(christmas::kRed) : kMagenta));
     print(at, color);
 }
 
@@ -474,8 +481,9 @@ bool App::beginCard(const char* id, ImVec2 size, int childFlags) {
         const ImVec2 min = ImGui::GetWindowPos(), max = add(min, ImGui::GetWindowSize());
         const float reach = S(170);
         draw->PushClipRect(min, max);
-        halftone(draw, ImVec2(max.x - reach, min.y + S(1)), ImVec2(max.x - S(1), min.y + reach), S(8), col(kDots),
+        halftone(draw, ImVec2(max.x - reach, min.y + S(1)), ImVec2(max.x - S(1), min.y + reach), S(8), col(dots()),
                  [&](ImVec2 p) { return 0.85f - std::hypot(max.x - p.x, p.y - min.y) / reach; });
+        snowBehind(draw, min, max, 0.32f);
         draw->PopClipRect();
     }
     firstOption_ = true;
@@ -588,6 +596,8 @@ bool App::sticker(const char* id, const char* icon, const char* label, const cha
                             enabled ? paint.drop : col(kLine), rounding);
     draw->AddRectFilled(min, max, !enabled ? col(kSurfaceHigh) : hovered ? paint.hover : paint.fill, rounding);
     draw->AddRect(min, max, enabled ? paint.keyline : col(kLine), rounding, 0, S(1.5f));
+    if (festive)
+        christmas::snowOn(draw, min, size.x, scale_, ImHashStr(id));
     const ImU32 text = enabled ? paint.lettering : col(kFaint);
     const std::string words = upper(label);
     const float labelSize = line ? size.y * 0.46f : size.y * 0.5f, lineSize = size.y * 0.24f;
@@ -738,12 +748,31 @@ void App::badge(ImDrawList* draw, ImVec2 c, float r) {
             draw->AddBezierQuadratic(p0, ImVec2(c.x + std::cos(mid) * r * sag, c.y + std::sin(mid) * r * sag), p1, line,
                                      thickness, 8);
         }
+    if (festive)
+        christmas::hat(draw, c, r);
 }
 
 // --- Layout ----------------------------------------------------------------------
 
+void App::dress() {
+    today_ = today();
+    festive = settings_.christmas && spidy::season::christmas(today_);
+    // Windows' setting may change while the launcher is open; it is read once a second.
+    if (festive && ImGui::GetFrameCount() % 60 == 0)
+        animations_ = animationsOn();
+}
+
+void App::snowBehind(ImDrawList* draw, ImVec2 min, ImVec2 max, float strength, bool words) {
+    if (!festive)
+        return;
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    christmas::snow(draw, viewport->Pos, add(viewport->Pos, viewport->Size), min, max, scale_,
+                    animations_ ? ImGui::GetTime() : 0, strength, words);
+}
+
 void App::frame(float scale) {
     scale_ = scale;
+    dress();
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->Pos);
     ImGui::SetNextWindowSize(viewport->Size);
@@ -776,11 +805,25 @@ void App::header() {
     // Faint dots rising into the top right corner, as on the cards.
     const ImVec2 corner(at.x + width, at.y);
     const float reach = S(300);
-    halftone(draw, ImVec2(corner.x - reach * 1.8f, at.y), ImVec2(corner.x, at.y + height), S(9), col(kDotsStrong),
+    halftone(draw, ImVec2(corner.x - reach * 1.8f, at.y), ImVec2(corner.x, at.y + height), S(9), col(dotsStrong()),
              [&](ImVec2 p) { return 0.9f - std::hypot((corner.x - p.x) / 1.8f, p.y - corner.y) / reach; });
+    // The whole window's: the cards draw their own part of it over their ground.
+    snowBehind(draw, at, add(at, ImGui::GetWindowSize()), 0.85f, false);
     // Spidy's disc and its name in the misprint.
     const ImVec2 center(at.x + S(24 + 27), at.y + height * 0.5f);
     badge(draw, center, S(27));
+    if (spidy::season::christmas(today_)) {
+        // At Christmas a click on the disc takes the look off, and puts it on again.
+        ImGui::SetCursorScreenPos(ImVec2(center.x - S(27), center.y - S(27)));
+        if (ImGui::InvisibleButton("##christmas", ImVec2(S(54), S(54)))) {
+            settings_.christmas = !settings_.christmas;
+            save();
+        }
+        handCursor();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+            tip(settings_.christmas ? "Spidy is dressed up for Christmas until January 6. Click to take it off."
+                                    : "Click to dress Spidy up for Christmas again.");
+    }
     const float x = center.x + S(27 + 18);
     const float nameSize = S(46);
     const float nameWidth = wordmark(draw, ImVec2(x, at.y + S(9)), nameSize);
@@ -791,12 +834,21 @@ void App::header() {
         const ImVec2 pad(S(9), S(4));
         const float numberWidth = spacedWidth(fonts_.label, size, number.c_str(), spacing) + pad.x * 2;
         const float freeWidth = spacedWidth(fonts_.label, size, "FREE", spacing) + pad.x * 2;
+        // At Christmas, the Christmas issue.
+        const char* issue = "CHRISTMAS ISSUE";
+        const float issueWidth = festive ? spacedWidth(fonts_.label, size, issue, spacing) + pad.x * 2 : 0;
         const ImVec2 min(x + nameWidth + S(18), at.y + S(25));
-        const ImVec2 max(min.x + numberWidth + freeWidth, min.y + size + pad.y * 2);
+        const ImVec2 max(min.x + numberWidth + freeWidth + issueWidth, min.y + size + pad.y * 2);
         const int start = draw->VtxBuffer.Size;
         draw->AddRectFilled(min, ImVec2(min.x + numberWidth, max.y), col(kPaper));
-        draw->AddRectFilled(ImVec2(min.x + numberWidth, min.y), max, col(kYellow));
+        draw->AddRectFilled(ImVec2(min.x + numberWidth, min.y), ImVec2(max.x - issueWidth, max.y), col(kYellow));
         draw->AddLine(ImVec2(min.x + numberWidth, min.y), ImVec2(min.x + numberWidth, max.y), col(kInk), S(1.5f));
+        if (festive) {
+            draw->AddRectFilled(ImVec2(max.x - issueWidth, min.y), max, col(rgb(christmas::kPine)));
+            draw->AddLine(ImVec2(max.x - issueWidth, min.y), ImVec2(max.x - issueWidth, max.y), col(kInk), S(1.5f));
+            spacedText(draw, fonts_.label, size, ImVec2(max.x - issueWidth + pad.x, min.y + pad.y - S(1)), col(kPaper),
+                       issue, spacing);
+        }
         draw->AddRect(min, max, col(kInk), 0, 0, S(2));
         spacedText(draw, fonts_.label, size, ImVec2(min.x + pad.x, min.y + pad.y - S(1)), col(kInk), number.c_str(),
                    spacing);
@@ -844,6 +896,8 @@ void App::tabs() {
     const ImVec2 window = ImGui::GetWindowPos();
     const float width = ImGui::GetWindowWidth(), y = window.y + S(kHeaderHeight), height = S(kTabsHeight);
     draw->AddLine(ImVec2(window.x, y + height - 1), ImVec2(window.x + width, y + height - 1), col(kLine), 1);
+    if (festive)
+        christmas::lights(draw, window.x, window.x + width, y + height, scale_, animations_ ? ImGui::GetTime() : 0);
     float x = window.x + S(12);
     const std::pair<Tab, const char*> items[] = {
         {Tab::play, "Play"}, {Tab::options, "Options"}, {Tab::controls, "Controls"}, {Tab::about, "About"}};
@@ -857,9 +911,12 @@ void App::tabs() {
         handCursor();
         const bool active = tab_ == tab, hovered = ImGui::IsItemHovered();
         // The tab you are on is underlined with a red swipe.
-        if (active)
-            slanted(draw, ImVec2(x + S(16), y + height - S(10)), ImVec2(x + itemWidth - S(20), y + height - S(6)),
-                    col(kRed));
+        if (const ImVec2 from(x + S(16), y + height - S(10)), to(x + itemWidth - S(20), y + height - S(6)); active) {
+            if (festive)
+                christmas::candyCane(draw, from, to, scale_);
+            else
+                slanted(draw, from, to, col(kRed));
+        }
         spacedText(draw, fonts_.label, size, ImVec2(x + S(18), y + (height - size) * 0.5f - S(3)),
                    col(active || hovered ? kPaper : kPaperDim), text.c_str(), spacing);
         x += itemWidth;
@@ -1014,6 +1071,8 @@ void App::startPanel(ImVec2 size) {
     } else {
         headline = "Ready";
         narration = "Connect your headset. Then press START VR.";
+        if (festive)
+            aside = spidy::season::greeting(today_);
     }
 
     // A card as the others are, a little lighter.
@@ -1213,9 +1272,10 @@ void App::startPanel(ImVec2 size) {
     const ImVec2 corner(max.x, lineY - S(10));
     const float reach = std::clamp(corner.y - stepsBottom, S(60), S(400));
     halftone(draw, ImVec2(max.x - reach * 1.8f, corner.y - reach), ImVec2(max.x - S(2), corner.y), S(10),
-             col(kDotsStrong), [&](ImVec2 p) {
+             col(dotsStrong()), [&](ImVec2 p) {
                  return 0.95f - std::hypot((corner.x - p.x) / 1.8f, corner.y - p.y) / reach;
              });
+    snowBehind(draw, min, max, 0.5f);
     draw->ChannelsMerge();
     ImGui::EndChild();
 }
@@ -1331,7 +1391,7 @@ float App::updateBanner(float width) {
     const float height = std::max(S(58), textSize.y + S(30));
     const ImVec2 end(at.x + width, at.y + height);
     draw->AddRectFilled(at, end, col(kSurface));
-    halftone(draw, ImVec2(end.x - S(320), at.y + S(2)), ImVec2(end.x - S(2), end.y - S(2)), S(8), col(kDots),
+    halftone(draw, ImVec2(end.x - S(320), at.y + S(2)), ImVec2(end.x - S(2), end.y - S(2)), S(8), col(dots()),
              [&](ImVec2 p) { return 0.9f - std::hypot(end.x - p.x, end.y - p.y) / S(320); });
     draw->AddRect(at, end, col(kLine));
     // The release as a new issue, stamped: red to take, yellow when it failed, cyan once it is in.
@@ -2435,7 +2495,7 @@ void App::useProfile(const Profile& profile, const std::string& name, bool built
     text::applyProfile(profile, settings);
     if (!(settings.tab == tabOnly_)) {
         if (!saveTabOnly(settings.tab)) {
-            profileStatus("Spidy could not save the SPIDY VR tab's own settings of " + name + ".", true);
+            profileStatus("Spidy could not save the VR settings of " + name + " that only the game offers.", true);
             return;
         }
         tabOnly_ = settings.tab;
@@ -2774,7 +2834,7 @@ void App::profileModals() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(24), S(22)));
     if (ImGui::BeginPopupModal("Save as a profile", nullptr, flags)) {
         heading("Save as a profile",
-                "These options under a name: the SPIDY VR tab's settings, its own ones too, and wall "
+                "These options under a name, with the VR settings that only the game offers and wall "
                 "running. Your graphics options and body calibration stay out of it.");
         const auto [file, enter] = nameField();
         const float width = (ImGui::GetContentRegionAvail().x - S(12)) * 0.5f;
@@ -2952,11 +3012,11 @@ void App::controls(ImVec2 origin, ImVec2 size) {
           {"Both hands at your chest, both triggers", "The game's suit power: its L3 + R3, when its meter is "
                                                       "full"},
           {"Menu button", "Pause; there SWITCH TO GAME SCREEN plays the game as it is, on a 3D screen, and VR "
-                          "settings are in Settings > SPIDY VR"},
+                          "settings are in Settings, from VR SETUP to VR DISPLAY"},
           {"Both sticks held in", "Pause too: under SteamVR a Quest's menu button opens SteamVR's dashboard"},
-          {"Grip behind your hip, bring it up", "Your phone. MENU opens the game menu (map, suits, skills), CAMERA "
-                                                "the game's camera, MUSIC your songs. The stick picks, A opens, B "
-                                                "puts it away"},
+          {"Grip behind your hip, bring it up", "Your phone, in that hand. MENU opens the game menu (map, suits, "
+                                                "skills), CAMERA the game's camera, MUSIC your songs. Tap it with "
+                                                "your other hand, or the stick picks, A opens and B puts it away"},
           {"Hold X", "The gadget wheel: move the hand toward a gadget and let go to equip it (the web shooter "
                      "alone until the game gives you one). While the game asks for its X, X is that X"},
           {"A button the game shows", "Press the one of that name: A, B, X and Y as they are, X its LB + RB, "
@@ -3052,7 +3112,7 @@ void App::controls(ImVec2 origin, ImVec2 size) {
         ImGui::TextUnformatted("Aim markers, blue for the left hand and orange for the right: a ring where a web would "
                                "hold, a faint dashed ring where it would hold in open air, a red cross where it would "
                                "miss, and a turning ring of three arcs around a prop or thug it would catch. The marker "
-                               "tightens as you squeeze the grip. AIM MARKERS in Settings > SPIDY VR, or in "
+                               "tightens as you squeeze the grip. AIM MARKERS in Settings > VR WEBS, or in "
                                "the launcher's options, hides them.");
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
@@ -3076,7 +3136,9 @@ void App::about(ImVec2 origin, ImVec2 size) {
     if (beginCard("##about", ImVec2(leftWidth, 0), ImGuiChildFlags_AutoResizeY)) {
         auto* draw = ImGui::GetWindowDrawList();
         const ImVec2 at = ImGui::GetCursorScreenPos();
-        badge(draw, ImVec2(at.x + S(34), at.y + S(36)), S(34));
+        // At Christmas a smaller disc leaves its hat room.
+        const float radius = festive ? S(28) : S(34);
+        badge(draw, ImVec2(at.x + S(68) - radius - S(festive ? 2.f : 0.f), at.y + S(70) - radius), radius);
         wordmark(draw, ImVec2(at.x + S(86), at.y - S(2)), S(52));
         const float kicker = S(13.5f);
         spacedText(draw, fonts_.kicker, kicker, ImVec2(at.x + S(88), at.y + S(52)), col(kPaperDim), "CREATED BY",
@@ -3165,7 +3227,7 @@ void App::supportCards(float width) {
         {"##kofiCard", kYellow, kWarmDots, "Spidy is free. The AI tokens are not.", {"Buy me", "a coffee"},
          Caption::narrator, "Your tip pays for updates.", "And the next full VR conversion.",
          "ko-fi.com/ilyamezerowsky", kKofiUrl, true},
-        {"##discordCard", kAccentHover, kDotsStrong, "Where the players are", {"Join the", "Discord"},
+        {"##discordCard", kAccentHover, dotsStrong(), "Where the players are", {"Join the", "Discord"},
          Caption::narrator, "Release news, help and clips.", "Come say hi.", "discord.gg/x27ZXDpdNt", kDiscordUrl,
          false},
     };

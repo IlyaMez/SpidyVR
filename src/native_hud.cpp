@@ -41,8 +41,9 @@ void* streamHook{};
 void* renderHook{};
 void* projectXYHook{};
 void* projectHook{};
-bool hooked{};
+bool hooked{}, renderHooked{}, menusOnly{}; // all made; the render command's made; it alone is on (startMenus)
 std::atomic<bool> enabled{};
+std::atomic<void (*)(bool)> underMenus{}; // startMenus
 SRWLOCK lifecycle = SRWLOCK_INIT, dataLock = SRWLOCK_INIT;
 // Main thread: the follower seen last, the stream Spidy resized and the
 // game's own base size for it.
@@ -222,10 +223,12 @@ void stream(void* self) {
 void render(void* payload, uint32_t count) {
     const auto texture = vrTexture.load();
     Item* moved{};
+    const bool frameList = !(count && payload && pointer(reinterpret_cast<uintptr_t>(payload) + 8));
+    if (const auto under = underMenus.load(); under && frameList)
+        under(payload != nullptr);
     // The HUD off: the second movie stays in the game's view, which the
     // headset shows only on the game screen.
-    if (texture && enabled && (hudSize.load() || screenEyes.load()) && eyesRecent() &&
-        !(count && payload && pointer(reinterpret_cast<uintptr_t>(payload) + 8))) {
+    if (texture && enabled && (hudSize.load() || screenEyes.load()) && eyesRecent() && frameList) {
         // The list this frame draws, as the command picks it.
         const uint32_t frame = *reinterpret_cast<const uint32_t*>(base + 0x7a30b00);
         int list = -1;
@@ -300,6 +303,19 @@ bool marker(int index, const float* world, float* out, float margin, float margi
     out[1] = py;
     return onPanel(px, py, front, margin, marginY);
 }
+constexpr uintptr_t renderCommand = 0x1d2b6c0;
+constexpr unsigned char renderBytes[] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x4c, 0x24, 0x08, 0x55,
+                                         0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57};
+// The render command's hook, made once, for start() and startMenus() alike (lifecycle lock).
+MH_STATUS makeRenderHook() {
+    if (renderHooked)
+        return MH_OK;
+    renderHook = reinterpret_cast<void*>(base + renderCommand);
+    const auto s =
+        MH_CreateHook(renderHook, reinterpret_cast<void*>(render), reinterpret_cast<void**>(&originalRender));
+    renderHooked = s == MH_OK;
+    return s;
+}
 } // namespace
 
 native_hud::Data& native_hud::beginEdit() {
@@ -320,14 +336,12 @@ uint32_t native_hud::start(uintptr_t imageBase) {
         base = imageBase;
         const unsigned char streamBytes[] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18,
                                              0x48, 0x89, 0x7c, 0x24, 0x20, 0x55, 0x41, 0x54, 0x41, 0x56};
-        const unsigned char renderBytes[] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x4c, 0x24, 0x08, 0x55,
-                                             0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57};
         const unsigned char projectXYBytes[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74,
                                                 0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x40, 0x48};
         const unsigned char projectBytes[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83,
                                               0xec, 0x40, 0x48, 0x8b, 0xfa, 0x0f, 0x29, 0x74};
         if (!base || !entry(0x2104400, streamBytes, sizeof(streamBytes)) ||
-            !entry(0x1d2b6c0, renderBytes, sizeof(renderBytes)) ||
+            !(renderHooked || entry(renderCommand, renderBytes, sizeof(renderBytes))) ||
             !entry(0x1f10ad0, projectXYBytes, sizeof(projectXYBytes)) ||
             !entry(0x1f10b60, projectBytes, sizeof(projectBytes)) ||
             pointer(base + 0x4f87960 + 0x18) != base + 0x2104400) {
@@ -341,13 +355,11 @@ uint32_t native_hud::start(uintptr_t imageBase) {
                 break;
             }
             streamHook = reinterpret_cast<void*>(base + 0x2104400);
-            renderHook = reinterpret_cast<void*>(base + 0x1d2b6c0);
             projectXYHook = reinterpret_cast<void*>(base + 0x1f10ad0);
             projectHook = reinterpret_cast<void*>(base + 0x1f10b60);
             s = MH_CreateHook(streamHook, reinterpret_cast<void*>(stream), reinterpret_cast<void**>(&originalStream));
             if (s == MH_OK)
-                s = MH_CreateHook(renderHook, reinterpret_cast<void*>(render),
-                                  reinterpret_cast<void**>(&originalRender));
+                s = makeRenderHook();
             if (s == MH_OK)
                 s = MH_CreateHook(projectXYHook, reinterpret_cast<void*>(markerXY),
                                   reinterpret_cast<void**>(&originalProjectXY));
@@ -355,7 +367,7 @@ uint32_t native_hud::start(uintptr_t imageBase) {
                 s = MH_CreateHook(projectHook, reinterpret_cast<void*>(marker),
                                   reinterpret_cast<void**>(&originalProject));
             if (s != MH_OK) {
-                for (auto hook : {streamHook, renderHook, projectXYHook, projectHook})
+                for (auto hook : {streamHook, projectXYHook, projectHook})
                     MH_RemoveHook(hook);
                 result = 9700 + s;
                 break;
@@ -376,10 +388,40 @@ uint32_t native_hud::start(uintptr_t imageBase) {
                 MH_QueueDisableHook(hook);
             MH_ApplyQueued();
         }
+        menusOnly = false;
     } while (false);
     publish([&](Data& d) { d.layerStatus = result; });
     ReleaseSRWLockExclusive(&lifecycle);
     return result;
+}
+uint32_t native_hud::startMenus(uintptr_t imageBase, void (*under)(bool)) {
+    AcquireSRWLockExclusive(&lifecycle);
+    uint32_t result{};
+    if (!enabled && !menusOnly) {
+        base = imageBase;
+        MH_STATUS s = MH_OK;
+        if (!base || !(renderHooked || entry(renderCommand, renderBytes, sizeof(renderBytes))))
+            result = 9502;
+        else if (s = MH_Initialize(); s != MH_OK && s != MH_ERROR_ALREADY_INITIALIZED)
+            result = 9600 + s;
+        else if (s = makeRenderHook(); s != MH_OK)
+            result = 9700 + s;
+        else if (s = MH_EnableHook(renderHook); s != MH_OK && s != MH_ERROR_ENABLED)
+            result = 9800 + s;
+        menusOnly = !result;
+    }
+    if (!result)
+        underMenus = under;
+    ReleaseSRWLockExclusive(&lifecycle);
+    return result;
+}
+void native_hud::stopMenus() {
+    AcquireSRWLockExclusive(&lifecycle);
+    underMenus = nullptr;
+    if (menusOnly && !enabled)
+        MH_DisableHook(renderHook);
+    menusOnly = false;
+    ReleaseSRWLockExclusive(&lifecycle);
 }
 void native_hud::eyesShown(bool screen) {
     screenEyes = screen;

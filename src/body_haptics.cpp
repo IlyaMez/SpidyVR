@@ -697,10 +697,10 @@ float LandingWatch::update(float seconds, bool airborne, float downSpeed) {
     return landed;
 }
 
-float HealthWatch::update(float hitPoints) {
+float HealthWatch::update(float hitPoints, float most) {
     if (!std::isfinite(hitPoints) || hitPoints < 0 || hitPoints > 1e6f)
         return 0;
-    most_ = std::max(most_, hitPoints);
+    most_ = most > 0 && most >= hitPoints && most <= 1e6f ? most : std::max(most_, hitPoints);
     float lost = 0;
     if (last_ >= 0 && most_ > 0 && last_ - hitPoints > .005f * most_)
         lost = (last_ - hitPoints) / most_;

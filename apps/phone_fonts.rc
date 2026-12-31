@@ -1,0 +1,8 @@
+#include <winres.h>
+
+// The letters on the phone's screen (phone_screen.hpp, phone_painting.cpp): Spidy's print, as in the launcher (SIL Open
+// Font License, docs/licenses).
+201 RCDATA "launcher/fonts/Barlow-Medium.ttf"
+202 RCDATA "launcher/fonts/Barlow-SemiBold.ttf"
+203 RCDATA "launcher/fonts/BarlowCondensed-Bold.ttf"
+204 RCDATA "launcher/fonts/BarlowCondensed-BlackItalic.ttf"

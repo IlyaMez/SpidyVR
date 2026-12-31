@@ -85,6 +85,8 @@ bool actorHeadingSet{};
 // calibration.
 body_calibration::Proportions heroProportions{};
 bool heroProportionsSet{};
+// His hands in that rig, for what one of them holds (solveLock).
+native_body::HandJoint heroHands[2]{};
 // The tracking space's yaw at the last command the body followed.
 float trackingYaw{};
 bool trackingYawSet{};
@@ -95,18 +97,34 @@ std::atomic<bool> captureWanted{};
 float jobRows[9]{};
 bool jobRowsSet{};
 std::atomic<uint32_t> heroJobsThisFrame{};
-// When the body last changed the hero's joints (GetTickCount64), and whether
-// it changed the latest hero job's: the eyes may show the hero only while it
-// does. A job it left alone (a rig it cannot use) shows the game's pose and
-// head, whatever an earlier job of the frame did.
-std::atomic<uint64_t> lastDrawn{};
-std::atomic<bool> latestSolved{};
+// Whether the body changed the hero's joints at his latest jobs: the eyes may
+// show the hero only while it does. A job it left alone (a rig it cannot use)
+// shows the game's pose and head, whatever an earlier job of the frame did.
+native_body::Posed posed;
+// The hero's joints as the game wrote them at his latest job, before the body
+// turned them, and whether what is at `out` now is the body's (solveLock).
+struct GamePose {
+    std::vector<float> joints;
+    uintptr_t out{}, instance{};
+    uint64_t jobMs{};
+    bool turned{};
+} gamePose;
 
 bool read(uintptr_t p, void* out, size_t n) {
     __try {
         if (p < 0x10000)
             return false;
         std::memcpy(out, reinterpret_cast<void*>(p), n);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool write(uintptr_t p, const void* in, size_t n) {
+    __try {
+        if (p < 0x10000)
+            return false;
+        std::memcpy(reinterpret_cast<void*>(p), in, n);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -352,7 +370,8 @@ void solveHero(float* out, uintptr_t job, uintptr_t instance) {
     QueryPerformanceCounter(&now);
     AcquireSRWLockExclusive(&solveLock);
     const auto started = now;
-    if (instance != lastInstance) {
+    const bool sameHero = instance == lastInstance;
+    if (!sameHero) {
         state = {};
         actorHeadingSet = trackingYawSet = false;
         lastInstance = instance;
@@ -363,14 +382,26 @@ void solveHero(float* out, uintptr_t job, uintptr_t instance) {
         lastRig = rig;
     }
     const Cache& cache = rigEntry(rig);
-    if (!cache.problem && cache.ik.ready)
+    const bool usable = !cache.problem && cache.ik.ready;
+    if (usable)
         game_fp::setHeadAxes(cache.ik.headForward, cache.ik.headUp, cache.ik.eyesFromHead);
+    for (int i = 0; i < 2; ++i) {
+        const auto& arm = cache.ik.arms[i];
+        heroHands[i] = usable ? native_body::HandJoint{arm.hand, cache.ik.handFingers[i], cache.ik.handPalm[i],
+                                                       cache.ik.handThumb[i],
+                                                       arm.fingers.empty() || arm.fingers[0].empty()
+                                                           ? -1
+                                                           : arm.fingers[0].back()}
+                              : native_body::HandJoint{};
+    }
     Command wanted{};
     AcquireSRWLockShared(&commandLock);
     wanted = command;
     const bool live = GetTickCount64() < commandDeadline;
     ReleaseSRWLockShared(&commandLock);
     const bool on = live && (wanted.flags & native_body::bodyOn);
+    if (live && !on && (wanted.flags & native_body::letGo))
+        state.weight = 0;
     uint32_t problem = cache.problem;
     const bool turned = read(instance, transform, sizeof(transform)) && instanceTurn(transform, toWorld);
     if (!problem && !turned)
@@ -381,6 +412,10 @@ void solveHero(float* out, uintptr_t job, uintptr_t instance) {
     const uint32_t joints = cache.joints;
     if (capture && joints <= native_body::maxJoints)
         std::memcpy(SpidyBodyPoses.game, out, joints * 64ull);
+    gamePose.out = reinterpret_cast<uintptr_t>(out);
+    gamePose.instance = instance;
+    gamePose.jobMs = GetTickCount64();
+    gamePose.turned = false;
     if (turned) {
         // The actor turned under the body since the last job: the body keeps
         // facing the same way in the world.
@@ -470,7 +505,8 @@ void solveHero(float* out, uintptr_t job, uintptr_t instance) {
             for (int i = 0; i < 2; ++i) {
                 const auto& h = wanted.hands[i];
                 t.hands[i] = {h.tracked != 0, toModel.rotate(h.grip), toModel * h.orientation, h.fist,
-                              wanted.shoot[i]};
+                              wanted.shoot[i], wanted.version >= 18 ? wanted.hold[i] : 0.f,
+                              wanted.version >= 18 ? wanted.point[i] : 0.f};
             }
             lastTargets = t;
         }
@@ -489,8 +525,12 @@ void solveHero(float* out, uintptr_t job, uintptr_t instance) {
         const float dt = lastSolve.QuadPart ? static_cast<float>(now.QuadPart - lastSolve.QuadPart) / frequency.QuadPart
                                             : 0.f;
         lastSolve = now;
+        gamePose.joints.assign(out, out + joints * 16ull);
         body::Pose pose(out, static_cast<int>(joints));
         result = body::solve(pose, cache.ik, lastTargets, config, state, on, dt, scale, armScale);
+        gamePose.turned = result.solved;
+        for (auto& hand : heroHands)
+            hand.back = result.heldBack;
         // MODEL FOREARM: each arm as this solve left it, in world axes.
         native_body::Forearms arms;
         for (int i = 0; i < 2; ++i) {
@@ -539,12 +579,10 @@ void solveHero(float* out, uintptr_t job, uintptr_t instance) {
                 jobRows[r * 3 + c] = transform[r * 4 + c];
         jobRowsSet = true;
     }
-    if (result.solved && on)
-        lastDrawn = GetTickCount64();
+    posed.job(result.solved && on, sameHero, GetTickCount64());
     outwardWeight = lastTargets.crawl && lastTargets.crawlTurnAway && state.crawlTurn.ready()
                         ? state.crawlTurn.outwardWeight(state.crawlTurn.angle())
                         : 0.f;
-    latestSolved = result.solved && on;
     const uint32_t switches = rigSwitches;
     LARGE_INTEGER finished{};
     QueryPerformanceCounter(&finished);
@@ -726,10 +764,12 @@ uint32_t native_body::start(uintptr_t gameBase) {
         state = {};
         outwardWeight = 0;
         lastInstance = lastRig = 0;
+        heroHands[0] = heroHands[1] = {};
+        gamePose = {};
         rigSwitches = 0;
         lastSolve = {};
         ReleaseSRWLockExclusive(&solveLock);
-        latestSolved = false;
+        posed.reset();
         publish([](Status& d) {
             const auto sequence = d.sequence;
             d = {};
@@ -772,9 +812,28 @@ void native_body::submit(const Command& next) {
     commandDeadline = GetTickCount64() + std::min<uint32_t>(next.leaseMs, 500);
     ReleaseSRWLockExclusive(&commandLock);
 }
+namespace {
+// The game's own pose back over the hero's joints, if they are still his (solveLock).
+void giveBack() {
+    gamePose.turned = false;
+    state.weight = 0;
+    if (pointer(gamePose.instance + 0xd8) == gamePose.out &&
+        write(gamePose.out, gamePose.joints.data(), gamePose.joints.size() * sizeof(float)))
+        posed.job(false, true, GetTickCount64());
+}
+} // namespace
 void native_body::renderFrame() {
     if (!enabled.load(std::memory_order_relaxed))
         return;
+    AcquireSRWLockShared(&commandLock);
+    const auto flags = command.flags;
+    ReleaseSRWLockShared(&commandLock);
+    if ((flags & letGo) && !(flags & bodyOn)) {
+        AcquireSRWLockExclusive(&solveLock);
+        if (givesBack(gamePose.turned, flags, gamePose.jobMs, GetTickCount64()))
+            giveBack();
+        ReleaseSRWLockExclusive(&solveLock);
+    }
     // How far the hero turned between its pose job and this render.
     const auto hero = record.load();
     const auto instance = hero ? pointer(hero) : 0;
@@ -804,7 +863,10 @@ bool native_body::drawn() {
     // The hero's joints are rewritten every frame; a pose that stopped
     // coming through the body (another writer, a paused job, a rig it cannot
     // use) shows the head.
-    return enabled.load(std::memory_order_relaxed) && latestSolved.load() && GetTickCount64() - lastDrawn.load() < 150;
+    return enabled.load(std::memory_order_relaxed) && posed.drawn(GetTickCount64());
+}
+bool native_body::shown() {
+    return enabled.load(std::memory_order_relaxed) && posed.shown(GetTickCount64());
 }
 native_body::Forearms native_body::forearms() {
     AcquireSRWLockShared(&forearmLock);
@@ -829,6 +891,18 @@ bool native_body::proportions(body_calibration::Proportions& out) {
     ReleaseSRWLockShared(&solveLock);
     return set;
 }
+bool native_body::handJoint(int hand, HandJoint& out) {
+    if (!enabled.load(std::memory_order_relaxed) || hand < 0 || hand > 1)
+        return false;
+    AcquireSRWLockShared(&solveLock);
+    const auto known = heroHands[hand];
+    ReleaseSRWLockShared(&solveLock);
+    // A suit with no thumb to go by has no side for the phone's edge.
+    if (known.joint < 0 || length(known.fingers) < .5f || length(known.palm) < .5f || length(known.thumb) < .5f)
+        return false;
+    out = known;
+    return true;
+}
 uint32_t native_body::stop() {
     AcquireSRWLockExclusive(&lifecycle);
     // Blend back to the game's pose for a moment, then let go of it.
@@ -839,6 +913,11 @@ uint32_t native_body::stop() {
     while (enabled && status().weight > 0 && GetTickCount64() < limit)
         Sleep(10);
     enabled = false;
+    // The world stood still all that while: no job blended him back.
+    AcquireSRWLockExclusive(&solveLock);
+    if (gamePose.turned && GetTickCount64() - gamePose.jobMs >= stillMs)
+        giveBack();
+    ReleaseSRWLockExclusive(&solveLock);
     uint32_t result{};
     if (hooked)
         if (const auto s = MH_DisableHook(writerHook); s != MH_OK && s != MH_ERROR_DISABLED)

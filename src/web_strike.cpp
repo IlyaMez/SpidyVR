@@ -26,7 +26,8 @@ WebStrike::WebStrike(WebStrikeConfig c) : config_(c) {
     if (bad(c.minSpeed) || c.minSpeed == 0 || !std::isfinite(c.outward) || !std::isfinite(c.aim) || c.aim > 1 ||
         !std::isfinite(c.heldAim) || c.heldAim > c.aim || bad(c.neck) || bad(c.minDistance) || bad(c.maxDistance) ||
         c.maxDistance <= c.minDistance || bad(c.chest) || bad(c.freeSeconds) || bad(c.rearmSpeed) ||
-        c.rearmSpeed >= c.minSpeed || !(c.weakSpeed > c.rearmSpeed && c.weakSpeed <= c.minSpeed) || bad(c.standOff) || bad(c.middle) || bad(c.speed) || c.speed == 0 ||
+        c.rearmSpeed >= c.minSpeed || !(c.weakSpeed > c.rearmSpeed && c.weakSpeed <= c.minSpeed) ||
+        bad(c.weakReach) || bad(c.verdict) || bad(c.standOff) || bad(c.middle) || bad(c.speed) || c.speed == 0 ||
         bad(c.minSeconds) || bad(c.arrive) || c.arrive == 0 || bad(c.grace) || bad(c.reach) || bad(c.hang) ||
         bad(c.maxHang) || bad(c.minStrength) || c.minStrength > 1 || bad(c.pause) || bad(c.sustain) ||
         bad(c.pressSeconds) || bad(c.stall) || c.stall == 0 || bad(c.liftOff) || bad(c.maxWait) ||
@@ -138,8 +139,19 @@ std::optional<WebStrike::Opening> WebStrike::open(float seconds, const std::arra
         auto& passed = passed_[static_cast<size_t>(i)];
         auto& came = came_[static_cast<size_t>(i)];
         auto& answered = answered_[static_cast<size_t>(i)];
+        auto& thrownAt = thrownAt_[static_cast<size_t>(i)];
+        auto& waiting = waiting_[static_cast<size_t>(i)];
+        const auto count = [&] {
+            if (waiting != Refusal::none) {
+                ++refused_[static_cast<size_t>(waiting)];
+                lastRefused_ = waiting;
+            }
+            waiting = Refusal::none;
+        };
+        if ((waitedFor_[static_cast<size_t>(i)] += dt) >= config_.verdict)
+            count();
         if (!f.tracked || !finite(f.position) || !finite(f.velocity)) {
-            freeFor = thrownFor = 0;
+            freeFor = thrownFor = thrownAt = 0;
             armed = true;
             passed = answered = false;
             came = Refusal::none;
@@ -149,18 +161,23 @@ std::optional<WebStrike::Opening> WebStrike::open(float seconds, const std::arra
         // The web button going down, with the hysteresis a held grip has.
         const bool down = std::isfinite(f.web) && (pressed ? f.web > .3f : f.web > .6f);
         sincePress = down && !pressed ? 0.f : sincePress + dt;
+        if (down && !pressed)
+            waiting = Refusal::none; // the arm went out to shoot a web
         pressed = down;
         const float speed = length(f.velocity);
         if (speed < config_.rearmSpeed) {
             armed = true;
             passed = false;
             // The swing is over: what kept it from a strike.
-            if (came != Refusal::none && !answered) {
-                ++refused_[static_cast<size_t>(came)];
-                lastRefused_ = came;
+            if (came != Refusal::none && !answered &&
+                (came == Refusal::webHand || sincePress >= config_.pressSeconds)) {
+                count();
+                waiting = came;
+                waitedFor_[static_cast<size_t>(i)] = 0;
             }
             came = Refusal::none;
             answered = false;
+            thrownAt = 0;
         }
         const Vec3 way = speed > 0 ? f.velocity / speed : Vec3{};
         // Thrown out from the player; or, with an enemy marked, swung the way
@@ -181,9 +198,10 @@ std::optional<WebStrike::Opening> WebStrike::open(float seconds, const std::arra
                 for (const auto& t : targets)
                     if (t.id == (held ? f.holds : wish.target)) {
                         const float pointing = dot(way, normalized(t.middle() - f.position));
-                        if (outward && pointing >= config_.markedAim)
-                            reached(Refusal::weak);
-                        else if (!outward && speed >= config_.minSpeed && pointing >= config_.calledToward)
+                        if (outward && pointing >= config_.markedAim) {
+                            if ((thrownAt += speed * dt) >= config_.weakReach)
+                                reached(Refusal::weak);
+                        } else if (!outward && speed >= config_.minSpeed && pointing >= config_.calledToward)
                             reached(Refusal::across);
                     }
             continue;

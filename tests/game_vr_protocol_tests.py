@@ -13,9 +13,10 @@ from unittest.mock import MagicMock, Mock, patch
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'tools'))
 from probe_stereo_gpu import snapshot as gpu_snapshot, save_eye_images
 from run_game_vr import (snapshot as xr_snapshot, accepted as accepted_xr, timing_snapshot, frame_rates,
-                         appearance_snapshot, stream_snapshot, pace_snapshot, blur_snapshot, reproject_snapshot,
-                         eye_snapshot, save_eye_snapshot, hud_capture_snapshot, save_hud_capture,
-                         rgb_rows, crop_origin,
+                         appearance_snapshot, stream_snapshot, pace_snapshot, blur_snapshot, sight_snapshot, reproject_snapshot,
+                         eye_snapshot, save_eye_snapshot, hud_capture_snapshot, save_hud_capture, costume_snapshot,
+                         phone_snapshot,
+                         rgb_rows, crop_origin, remove_pictures,
                          game_memory, keep_game_log, body_snapshot,
                          punch_snapshot, strike_snapshot, focus_snapshot, sound_snapshot, dodge_snapshot,
                          shooter_snapshot,
@@ -355,6 +356,56 @@ class ProtocolTests(unittest.TestCase):
         self.assertIsNone(reproject_snapshot(Reader(*([bytes(odd)] * 8)), 0))
         self.assertIsNone(reproject_snapshot(Reader(bytes(raw[:40])), 0))
 
+    def test_menu_costume_says_whether_he_wore_it_and_why_not(self):
+        raw = bytearray(96)
+        struct.pack_into('<4IQ', raw, 0, 0x54534f43, 1, 96, 1, 6)
+        struct.pack_into('<Q2I2Q2I', raw, 24, 0x1234, 2, 1, 900, 880, 0, 0)
+        struct.pack_into('<4I3fI', raw, 64, 1920, 1080, 28, 1, 1331.2, 228.2, 1.744, 806)
+        costume = costume_snapshot(Reader(raw, struct.pack('<Q', 6)), 0)
+        self.assertEqual((costume['status'], costume['found'], costume['hat'], costume['frames'], costume['drawn']),
+                         ('on', 2, True, 900, 880))
+        self.assertEqual((costume['last'], costume['width'], costume['format'], costume['at'], costume['micros']),
+                         ('dressed', 1920, 28, [1331.2, 228.2], 806))
+        struct.pack_into('<2I', raw, 56, 5, 3)
+        costume = costume_snapshot(Reader(raw, struct.pack('<Q', 6)), 0)
+        self.assertEqual((costume['last'], costume['detail']), ('no_picture', 3))
+        # Torn the whole time: nothing; too short: nothing; another layout: an error.
+        self.assertIsNone(costume_snapshot(Reader(*([raw, struct.pack('<Q', 8)] * 8)), 0))
+        self.assertIsNone(costume_snapshot(Reader(raw[:40]), 0))
+        struct.pack_into('<I', raw, 4, 9)
+        with self.assertRaises(RuntimeError):
+            costume_snapshot(Reader(raw), 0)
+
+    def test_phone_says_how_many_eyes_had_it_and_why_one_went_without(self):
+        raw = bytearray(184)
+        struct.pack_into('<4IQ', raw, 0, 0x4e4f4850, 1, 184, 1, 6)
+        struct.pack_into('<4Q3Ii2f', raw, 24, 900, 880, 860, 12, 0, 0, 0, 1, 1.0, .75)
+        struct.pack_into('<7I', raw, 80, 2064, 2208, 11, 27, 41, 34, 19)
+        struct.pack_into('<4fi4I', raw, 108, 1131.25, 1402.5, .4126, .0021, -3, 9, 61, 14000, 700)
+        struct.pack_into('<Q2I3fIf', raw, 144, 870, 0x102, 28, .0125, -.04, -.0053, 412, .0136)
+        phone = phone_snapshot(Reader(raw, struct.pack('<Q', 6)), 0)
+        self.assertEqual((phone['status'], phone['steps'], phone['bodies'], phone['screens'], phone['pictures'],
+                          phone['gave_up'], phone['last'], phone['hand']),
+                         ('on', 900, 880, 860, 12, 0, 'in_hand', 'right'))
+        self.assertEqual((phone['share'], phone['lit'], phone['width'], phone['height'], phone['formats']),
+                         (1, .75, 2064, 2208, [11, 27, 41, 34, 19]))
+        self.assertEqual((phone['at'], phone['metres'], phone['apart'], phone['bias']),
+                         ([1131.2, 1402.5], .413, .0021, -3))
+        self.assertEqual((phone['step_micros'], phone['body_micros'], phone['paint_micros'], phone['picture_micros']),
+                         (9, 61, 14000, 700))
+        self.assertEqual((phone['behind'], phone['panel'], phone['panel_format']), (870, 0x102, 28))
+        self.assertEqual((phone['tip'], phone['fingers'], phone['stopped']), ([.0125, -.04, -.0053], 412, .0136))
+        # Put away, and the last eye had images of another kind.
+        struct.pack_into('<3Ii', raw, 56, 4, 0x25, 1, -1)
+        phone = phone_snapshot(Reader(raw, struct.pack('<Q', 6)), 0)
+        self.assertEqual((phone['last'], phone['detail'], phone['gave_up'], phone['hand']), ('no_images', 0x25, 1, None))
+        # Torn the whole time: nothing; too short: nothing; another layout: an error.
+        self.assertIsNone(phone_snapshot(Reader(*([raw, struct.pack('<Q', 8)] * 8)), 0))
+        self.assertIsNone(phone_snapshot(Reader(raw[:40]), 0))
+        struct.pack_into('<I', raw, 4, 9)
+        with self.assertRaises(RuntimeError):
+            phone_snapshot(Reader(raw), 0)
+
     def test_hud_capture_decodes_the_probe_and_saves_its_snapshot_and_drops_replaced_ones(self):
         raw = bytearray(184)
         struct.pack_into('<4IQ', raw, 0, 0x53484350, 2, 184, 2, 6)
@@ -452,21 +503,46 @@ class ProtocolTests(unittest.TestCase):
         self.assertIsNone(pace_snapshot(Reader(bytes(raw[:40])), 0))
 
     def test_speed_blur_decodes_who_was_asked_it(self):
-        raw = bytearray(48)
-        struct.pack_into('<6I3Q', raw, 0, 0x424c5552, 1, 48, 1, 0, 0, 180, 360, 0)
+        raw = bytearray(1088)
+        struct.pack_into('<6I5Q', raw, 0, 0x424c5552, 2, 1088, 1, 0, 0, 180, 360, 0, 0, 0)
+        none = dict(on=False, eyes_keep=False, left_out=0, kept=0, seen={})
         self.assertEqual(blur_snapshot(Reader(raw), 0), dict(on=True, eyes_keep=False, game_views=180,
-                                                             eyes_left_out=360, eyes_kept=0))
+                                                             eyes_left_out=360, eyes_kept=0, screen_effects=none))
         # Kept for a comparison: the eyes had it.
         struct.pack_into('<I', raw, 16, 1)
         struct.pack_into('<3Q', raw, 24, 200, 360, 400)
         result = blur_snapshot(Reader(raw), 0)
         self.assertTrue(result['eyes_keep'])
         self.assertEqual((result['game_views'], result['eyes_kept']), (200, 400))
+        # The effects on the screen the eyes went without, by name (or by its asset's id where it could not be read).
+        struct.pack_into('<2I', raw, 12, 3, 0)
+        struct.pack_into('<2Q', raw, 48, 90, 7)
+        struct.pack_into('<2Q48s', raw, 64, 0xb8e26ef7197e87f7, 80, b'hero_timeslow_vignette_generic')
+        struct.pack_into('<2Q48s', raw, 128, 0xb9450d7979990742, 10, b'')
+        self.assertEqual(blur_snapshot(Reader(raw), 0)['screen_effects'],
+                         dict(on=True, eyes_keep=False, left_out=90, kept=7,
+                              seen={'hero_timeslow_vignette_generic': 80, 'b9450d7979990742': 10}))
         bad = bytearray(raw)
         struct.pack_into('<I', bad, 8, 40)
         with self.assertRaisesRegex(RuntimeError, 'protocol mismatch'):
             blur_snapshot(Reader(bytes(bad)), 0)
         self.assertIsNone(blur_snapshot(Reader(bytes(raw[:40])), 0))
+
+    def test_sight_decodes_what_the_game_asked_the_left_eye(self):
+        raw = bytearray(80)
+        struct.pack_into('<6I7Q', raw, 0, 0x54484753, 1, 80, 3, 3, 0, 900, 700, 850, 640, 610, 24, 1200)
+        self.assertEqual(sight_snapshot(Reader(raw), 0), dict(questions=True, looks=True, asked=900, in_view=700,
+                                                              lookups=850, answers=640, seen=610, photo_boxes=24,
+                                                              look_lines=1200))
+        # Hooks that are not in place, and a part switched off for a comparison.
+        struct.pack_into('<2I', raw, 12, 1, 3)
+        self.assertEqual([sight_snapshot(Reader(raw), 0)[k] for k in ('questions', 'looks')], [True, False])
+        struct.pack_into('<2I', raw, 12, 3, 2)
+        self.assertEqual([sight_snapshot(Reader(raw), 0)[k] for k in ('questions', 'looks')], [False, True])
+        struct.pack_into('<I', raw, 4, 2)
+        with self.assertRaisesRegex(RuntimeError, 'protocol mismatch'):
+            sight_snapshot(Reader(raw), 0)
+        self.assertIsNone(sight_snapshot(Reader(bytes(raw[:48])), 0))
 
     def test_appearance_decodes_each_eye_and_rejects_torn_reads(self):
         raw = bytearray(360)
@@ -1157,6 +1233,22 @@ class ProtocolTests(unittest.TestCase):
             shot['pixels'] = 0
             self.assertIsNone(save_eye_snapshot(Reader(), 0, shot, folder, '0003'))
             write.assert_not_called()
+
+    def test_a_picture_another_program_holds_does_not_end_the_session(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = pathlib.Path(name)
+            for picture in ('0001-view.png', '0001-left-hand.png'):
+                (folder/picture).write_bytes(b'x')
+            unlink = pathlib.Path.unlink
+
+            def locked(path, **options):
+                if path.name == '0001-view.png':
+                    raise PermissionError(13, 'used by another process', str(path))
+                unlink(path, **options)
+            with patch.object(pathlib.Path, 'unlink', locked):
+                remove_pictures(folder, dict(view='0001-view.png', view_scale=6, left_hand='0001-left-hand.png',
+                                             left_hand_origin=[4, 8], right_hand='0001-right-hand.png'))
+            self.assertEqual([path.name for path in folder.iterdir()], ['0001-view.png'])
 
     def test_game_log_is_kept_beside_the_report_with_its_memory_lines(self):
         line = ('13:33:01:870 (00009916) > [Render] Working set: 3170MB Page file: 10144MB Video Budget: 31418MB '
@@ -1903,6 +1995,10 @@ class ProtocolTests(unittest.TestCase):
         struct.pack_into('<2I', raw, 592, 5, 0x3999999)
         result = xr_snapshot(Reader(raw, struct.pack('<Q', 4)), 0)
         self.assertEqual((result['gate'], result['camera_mover']), (['no_player', 'no_camera_commit'], '0x3999999'))
+        # The player's camera between two of a scene's, while he lays back what he looked at.
+        struct.pack_into('<2I', raw, 592, 128, 0x3871fd8)
+        result = xr_snapshot(Reader(raw, struct.pack('<Q', 4)), 0)
+        self.assertEqual((result['gate'], result['camera_mover']), (['examining'], 'follow'))
 
     def test_xr_reads_seated_play_and_the_height(self):
         """Version 41 (seated.hpp): SEATED and whether a seated eye height was measured, HEIGHT, that eye height
@@ -1944,14 +2040,15 @@ class ProtocolTests(unittest.TestCase):
 
     def test_xr_reads_the_phones_draws_and_why_a_press_drew_none(self):
         """Version 42 (phone.hpp's PocketDraw::Stats): presses at the hip, draws begun, phones out, draws too slow
-        or let go of, misses by why, and the latest miss with the hand from the neck, its lost time and the look."""
+        or let go of, misses by why, and the latest miss with the hand from the neck, its lost time and the look;
+        and what the other hand's finger pressed on its screen."""
         raw = bytearray(1312)
         struct.pack_into('<4IQ', raw, 0, 0x53585244, 43, 1312, 3, 4)
         self.assertEqual(xr_snapshot(Reader(raw, struct.pack('<Q', 4)), 0)['pocket'],
-                         dict(presses=0, begun=0, draws=0, too_slow=0, let_go=0, missed={}, last_miss=None))
-        struct.pack_into('<5I6II3iIi', raw, 1216, 9, 3, 2, 1, 0, 1, 0, 0, 0, 0, 5, 6, 120, -650, 25, 140, 612)
+                         dict(presses=0, begun=0, draws=0, too_slow=0, let_go=0, touches=0, missed={}, last_miss=None))
+        struct.pack_into('<5I6II3iIiI', raw, 1216, 9, 3, 2, 1, 0, 1, 0, 0, 0, 0, 5, 6, 120, -650, 25, 140, 612, 7)
         self.assertEqual(xr_snapshot(Reader(raw, struct.pack('<Q', 4)), 0)['pocket'],
-                         dict(presses=9, begun=3, draws=2, too_slow=1, let_go=0, missed=dict(lost=1, ahead=5),
+                         dict(presses=9, begun=3, draws=2, too_slow=1, let_go=0, touches=7, missed=dict(lost=1, ahead=5),
                               last_miss=dict(why='ahead', hand_m=[.12, -.65, .025], lost_s=.14, look_deg=61.2)))
 
     def test_xr_counts_interacts_dodges_and_aim_markers(self):
@@ -2147,6 +2244,14 @@ class ProtocolTests(unittest.TestCase):
         # WEB BUTTON: TRIGGER: the triggers shoot the webs, the grips answer for the named ones.
         self.assertIn('in VR: the right grip', prompts_line(1 << 17, trigger_webs=True))
         self.assertIn('in VR: the right trigger', prompts_line(1 << 17))
+        # A line in VR wording (bit 30) about a web (31): the game's RT is its web swing, a web of either hand's.
+        # The first swing: "Squeeze a grip to shoot a web and keep holding it to swing."
+        swing = 1 << 17 | 1 << 18 | 3 << 30
+        self.assertEqual(demand_name(swing), 'RT (hold)')
+        self.assertIn("is asking for RT (hold) - in VR: a web, either hand's grip, held.", prompts_line(swing))
+        self.assertIn("in VR: a web, either hand's trigger, held.", prompts_line(swing, trigger_webs=True))
+        self.assertIn("in VR: A + a web, either hand's grip.", prompts_line(0x1000 | 1 << 17 | 3 << 30))
+        self.assertIsNone(prompts_line(1 << 30))
 
     def test_view_switches_say_why_play_left_the_headset_and_what_was_asked(self):
         """The Gadget Page's shot: the view goes to the game's screen, the game asks for Back, the player presses the
@@ -2176,6 +2281,25 @@ class ProtocolTests(unittest.TestCase):
             asked=['Back'], pressed=['menu'], sent=['Start', 'Back'])])
         self.assertAlmostEqual(report['seconds']['screen'], 15.05, places=1)
         self.assertAlmostEqual(report['seconds']['vr'], 1.0, places=1)
+        # A new game's first swing (December 30): the game stops for its RT, a trigger, and the grips the line
+        # names were bumpers there. The pad's triggers are in what it was sent, bits 16 and 17.
+        swing = ViewSwitches()
+        stop = dict(shown='game_screen', gate=['no_camera_commit'], demand=1 << 17 | 1 << 18 | 3 << 30)
+        swing.take(sample(0))
+        said = [swing.take(sample(1+i/20, **stop, vr=['grip'], pad='0x100')) for i in range(300)]
+        lines = [line for line in said if line]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("asked for RT (hold) for 10 s without getting it (pressed: grip). In VR: a web, either hand's "
+                      'grip, held.', lines[0])
+        self.assertIsNone(swing.take(sample(16, **stop, vr=['grip'], pad='0x20000')))
+        self.assertEqual(swing.report()['stays'][0]['sent'], ['LB', 'RT'])
+        # The same line standing while the player reads the map for a while is no stuck player.
+        reading = ViewSwitches()
+        reading.take(sample(0))
+        for i in range(400):
+            self.assertIsNone(reading.take(sample(1+i/20, **dict(stop, gate=['no_camera_commit', 'menu']),
+                                                  vr=['b'], pad='0x100')))
+        self.assertEqual(reading.report()['stays'][0]['why'], ['no_camera_commit', 'menu'])
         # A session's first view is no leaving of play, and an open stay has no end yet.
         first = ViewSwitches()
         first.take(sample(0, shown='game_screen', gate=['no_player']))
