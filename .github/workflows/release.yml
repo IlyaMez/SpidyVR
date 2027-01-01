@@ -172,17 +172,26 @@ jobs:
             Sort-Object { [version]$_.tagName.Substring(1) } | Select-Object -Last 1 -ExpandProperty tagName
           $range = if ($previous) { "$previous..$env:TAG" } else { $env:TAG }
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
-          $changes = git log --no-merges --invert-grep --grep='^Release Spidy ' --format='- %s' $range
+          $summary = "docs/releases/$env:VERSION.md"
           @(
+            if (Test-Path -LiteralPath $summary) {
+              (Get-Content -LiteralPath $summary -Raw -Encoding utf8).Trim()
+              ''
+            }
             'Extract the zip anywhere you can write and start **Spidy Launcher.exe**. Its README.txt covers setup, controls and fixes.'
             ''
             "Needs Marvel's Spider-Man Remastered on Steam (the launcher checks the game build) and a PC VR headset with an OpenXR runtime."
             ''
             ('SHA-256 of Spidy-{0}-win64.zip: `{1}`' -f $env:VERSION, $hash)
-            ''
-            $(if ($previous) { "## Changes since $previous" } else { '## Changes' })
-            ''
-            $changes
+            if (Test-Path -LiteralPath $summary) {
+              ''
+              "[Changes and credits](https://github.com/$env:GH_REPO/blob/$env:TAG/docs/CHANGELOG.md) | [Get help on Discord](https://discord.gg/x27ZXDpdNt)"
+            } else {
+              ''
+              $(if ($previous) { "## Changes since $previous" } else { '## Changes' })
+              ''
+              git log --no-merges --invert-grep --grep='^Release Spidy ' --format='- %s' $range
+            }
           ) | Set-Content release-notes.md -Encoding utf8
           gh release view $env:TAG --json tagName *> $null
           if ($LASTEXITCODE) {

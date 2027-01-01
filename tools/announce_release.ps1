@@ -1,8 +1,8 @@
 # Announces a published Spidy release in #spidy-updates on Discord, through the channel's webhook
 # "Spidy Releases". .github/workflows/release.yml runs it once a release is created; the webhook's address
 # is the repository secret DISCORD_SPIDY_RELEASES_WEBHOOK, passed in the environment as DISCORD_WEBHOOK.
-# The post pings the opt-in role "Spidy releases" and nobody else, and lists the commits the release notes
-# list. Without a webhook address it says so and does nothing.
+# The post pings only the opt-in role "Spidy releases". It uses the same player summary as the release
+# when available, otherwise the commit list. Without a webhook address it says so and does nothing.
 #   .\tools\announce_release.ps1 -Version 0.3.2 -NotesFile release-notes.md -DryRun   print the post, send nothing
 param(
     [Parameter(Mandatory)][string]$Version,
@@ -49,6 +49,19 @@ if ($changes.Count) {
     if ($shown -lt $changes.Count) { $body += "...and $($changes.Count - $shown) more on the release page." }
 }
 $content = ($head + $body + '' + $foot) -join "`n"
+$summary = Join-Path $PSScriptRoot "../docs/releases/$Version.md"
+if (Test-Path -LiteralPath $summary) {
+    $content = @(
+        "# Spidy $Version is out"
+        "<@&$RoleId>"
+        ''
+        ((Get-Content -LiteralPath $summary -Raw -Encoding UTF8).Trim() -replace "`r`n", "`n")
+        ''
+        "Press **Update now** in the launcher or [download Spidy](<$release>)."
+        "Questions and bugs in <#$HelpChannel>."
+    ) -join "`n"
+    if ($content.Length -gt $limit) { throw 'The release summary is too long for Discord.' }
+}
 
 $payload = @{
     content          = $content
