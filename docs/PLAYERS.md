@@ -134,9 +134,9 @@ folder (ReShade, for one) are named in the session log with a warning, and
 VR starts.
 
 While you swing in VR, the game window on the desktop shows your left eye
-as the headset shows it, with Spidy's own marks on it (the combat marks, the
-aim markers, the focus meter), 30 pictures a second: every picture sent to
-the monitor costs the graphics card time the headset could have. "Monitor
+as the headset shows it, with the HUD and Spidy's own marks on it (the combat
+marks, the aim markers, the focus meter), 30 pictures a second: every picture
+sent to the monitor costs the graphics card time the headset could have. "Monitor
 frame rate" in the launcher's options chooses Every frame, 60, 30, 15 or 5 a
 second; 60 makes a smoother recording of the window. On menus, cutscenes
 and the flat screen the window shows the game as usual. For a wider view
@@ -207,25 +207,40 @@ Swinging
                           it, and swing on; let go to land
 
 Grabbing
-  Grip aimed at a prop or thug ... catch it with your web
-  Trigger / sharp pull ........... reel it in / yank it to your hand
-  Release the grip ............... throw it (swing harder to throw faster)
-  A thug you pull flies off his feet, flailing, and lands hard when thrown.
-  Slammed into a wall or the ground he gets hurt, and thrown into another
-  thug, or hit by a prop you throw, that thug goes down too.
-  "Thug" here means any enemy, flying ones included.
+  Grip aimed at a prop ..... catch it with your web
+  or an enemy
+  Trigger / sharp pull ..... reel it in / yank it to your hand
+  Release the grip ......... throw it: it leaves the way your arm went, and the
+                             faster the arm, the faster it flies. Thrown near
+                             enough to an enemy's line it goes to that enemy,
+                             the one with the darts first
+  Sharp pull at an armed ... standing on the ground, the weapon comes out of
+  enemy                      the enemy's hands and into yours, to throw or to
+                             drop, as the game's own web does. Pull again and
+                             the enemy comes. In the air it is the enemy at
+                             once. WEAPON PULL in Settings > VR WEBS turns it
+                             off
+  An enemy you pull flies off its feet, flailing, and lands hard when thrown.
+  Slammed into a wall or the ground it gets hurt, and thrown into another
+  enemy, or hit by a prop you throw, that enemy goes down too. An enemy is any
+  foe here, flying ones included.
+  A web takes what it can get to: not an enemy or a thing behind a wall, a
+  parapet or a counter that hides all of it.
+  Your hands do not aim at civilians or police. Pointed at one within 30 m,
+  with nothing in between, a hand shows no mark there and its web button and
+  its web ball do nothing; point elsewhere and press again.
 
 Web shooter
   Trigger of a hand ...... shoot a web ball where that hand points: the
-  without a web            game's own, from your wrist. Aimed close to a
-                           thug, it goes to him; otherwise it splats on the
+  without a web            game's own, from your wrist. Aimed close to an
+                           enemy, it goes there; otherwise it splats on the
                            first thing in its way. One ball per pull; the
                            other hand can shoot while one hand swings.
-                           Three quick hits web a thug up.
+                           Three quick hits web an enemy up.
                            It is the game's Web Shooter's shot, as its RB
                            fires it, while that gadget is the one equipped
                            and has a charge: it seals a research station's
-                           leaks and vents and webs up turrets and thugs as
+                           leaks and vents and webs up turrets and enemies as
                            the game made them. Out of charges, the ball
                            still flies but does nothing to those until the
                            charges come back.
@@ -236,8 +251,9 @@ now; the left hand's are blue, the right hand's orange)
   Faint dashed ring .... nothing in reach: it holds in open air (with "Webs
                          hold in open air" off it would miss: no marker)
   Red cross ............ it would miss (a car, or a wall in your way)
-  Ring of three arcs ... it catches that prop or thug (the ring turns, and
-                         closes in as it locks on)
+  Three claws .......... it catches that prop or enemy (they turn, and close
+                         in as it locks on), as large on a bottle as on a
+                         person
   AIM MARKERS .......... hides or shows the markers: Settings > VR WEBS, or
                          "Aim markers" in the launcher's options (the next
                          session starts as you left it). X no longer
@@ -246,7 +262,7 @@ now; the left hand's are blue, the right hand's orange)
 Your body and fists
   Look down ............ you are Spider-Man: his body under you, his arms
                          and hands where your controllers are
-  Punch a thug ......... a fist moving fast into him hits: see Fighting,
+  Punch an enemy ....... a fist moving fast into one hits: see Fighting,
                          below
   Shoot a web .......... the hand makes Spider-Man's web-shooting hand: the
                          two middle fingers on the trigger in the palm, the
@@ -262,144 +278,153 @@ Your body and fists
                          when the trigger is your web button). A hand moving
                          fast is a fist too (AIR FISTS off: only with an
                          enemy marked or within reach), and with an enemy
-                         near even while it shoots
+                         near even while it shoots. Clenched as you throw it
+                         at an enemy, it shoots no web: it is a fist
   T-pose, both triggers  calibrates your body (when the panel asks): his
                          height and arms become yours. B skips it
 
 Fighting (web strikes: punching across the room, as in Batman: Arkham Shadow)
-  Punch a thug ......... a fist that meets him fast lands a blow, as hard as
+  Punch an enemy ....... a fist that meets one fast lands a blow, as hard as
                          it moved. Every blow kicks in your hand, sounds as
-                         the game's own blows do (its hit on him, as hard as
-                         yours was; BLOW SOUNDS in Settings > VR HAPTICS picks
-                         Spidy's own tones or none instead), bursts where it
-                         landed (a comic's star: yellow for a jab, red for a
-                         harder blow) and stops time for a moment
-  Punch at a thug ...... web strike: you fly to him and the blow lands as
-  out of reach           you arrive. He can be 10 m away, anywhere you can
-                         see him: across the street, below you, in the air.
-                         From the ground, a jump, a fall or a swing (your
-                         webs let go). Throw the fist at him; it need not
-                         be a hard punch
-  Punch along your ..... the same: you go to him, and the web lets go. A
-  web at the thug        sharp pull still yanks him to you instead
+                         the game's own blows do (its hit on that enemy, as
+                         hard as yours was; BLOW SOUNDS in Settings > VR
+                         HAPTICS picks Spidy's own tones or none instead),
+                         bursts where it landed (a comic's star: yellow for a
+                         jab, red for a harder blow) and stops time for a
+                         moment, your glove on the enemy
+  Four darts on an ..... your next punch goes to that enemy and to nobody
+  enemy                  else. They mark the one you look at, up to 10 m
+                         away, and move with your look; one at arm's length
+                         comes before those behind. Land a blow and they close
+                         on the enemy and turn red: they stay there wherever
+                         you look, until it is down. A web that holds an
+                         enemy does that too. While one is marked no punch
+                         flies you to another: a fist that falls short of it
+                         is just a miss
+  Changing your mind ... look squarely at another enemy for a third of a
+                         second, with the red one well off to the side: the
+                         mark goes there. It also goes to an enemy who steps
+                         up to you while the red one is farther off. Four
+                         seconds without a blow and it follows your look again
+  Punch at an enemy .... web strike: you fly there, stop a step away, and the
+  out of reach           blow lands as you arrive. It works up to 10 m, at any
+                         enemy you can see: across the street, below you, in
+                         the air. From the ground, a jump, a fall or a swing
+                         (your webs let go). Throw the fist at the enemy with
+                         the darts, roughly; it need not be a hard punch. A
+                         hook or an uppercut does it as well, up to 3 m off.
+                         Nobody marked? It goes to the enemy the fist is
+                         thrown at, within 5 m
+  Punch along your ..... the same: you go there, and the web lets go. A sharp
+  web at the enemy       pull still yanks the enemy to you instead
   it holds
-  Swing, zip or fall ... a dive: come at the thug the ring marks fast (9 m/s
-  into a thug            or more) off the ground - a swing, a zip, a jump, a
-                         fall - and a third of a second from him you go the
-                         rest of the way feet first, time slowing, and kick
-                         him: a heavy blow as hard as you were fast, that
-                         sends him flying the way you came. Your webs let go,
-                         and in the air you hang beside him for the next
-                         blow. Only at the ringed one, and only on course for
-                         him: a swing past a crowd kicks nobody
-  A hard punch ......... sends him flying, the harder the farther
-  Uppercut ............. lifts him into the air. Strike up after him: you
-                         hang beside him for a moment after every blow you
-                         land in the air, long enough for the next
-  Punch down at a ...... slams him into the ground
-  thug in the air
-  Punch down onto a .... knocks him down, stunned
-  thug on his feet
+  Swing, zip or fall ... a dive: come at the marked enemy fast (9 m/s or
+  into an enemy          more) off the ground - a swing, a zip, a jump, a
+                         fall - and a third of a second away you go the rest
+                         of the way feet first, time slowing, and kick: a
+                         heavy blow as hard as you were fast, that sends the
+                         enemy flying the way you came. Your webs let go, and
+                         in the air you hang there for the next blow. Only at
+                         the marked one, and only on course for it: a swing
+                         past a crowd kicks nobody
+  A hard punch ......... sends the enemy flying, the harder the farther
+  Uppercut ............. lifts the enemy into the air. Strike up after it: you
+                         hang there for a moment after every blow you land in
+                         the air, long enough for the next
+  Punch down at an ..... slams it into the ground
+  enemy in the air
+  Punch down onto an ... knocks it down, stunned
+  enemy on its feet
   Blows in a row ....... count up (X2, X3 ... lettered over each blow): each
                          hits a little harder than the one before, the fifth
-                         is a finisher that sends him flying far, once you
-                         throw it as called (below). Three and a half
+                         is a finisher that sends the enemy flying far, once
+                         you throw it as called (below). Three and a half
                          seconds without a blow and the count starts over
-  A ring over a thug ... your next punch goes to him and to nobody else.
-                         A thin ring is on the enemy you look at, up to
-                         10 m away, and moves with your look. Hit him and
-                         the ring locks on: it gets four ticks and stays on
-                         him wherever you look, until he is down. A web
-                         that holds a thug locks him too. While one is
-                         marked no punch flies you to another: a fist that
-                         falls short of him is just a miss. No ring, no web
-                         strike: look at him first
-  Changing your mind ... look squarely at another enemy for a third of a
-                         second, with the locked one well off to the side:
-                         the ring goes to him. Four seconds without a blow
-                         at the locked one and the ring follows your look
-                         again
-  KO! .................. a thug your blow knocked out: lettered where he
+  KO! .................. an enemy your blow knocked out: lettered where it
                          stood, with a thump in both hands and time easing
-                         for an instant. He is done, the ring is free: look
-                         at the next one
-  An arrow into the .... a called blow, as Arkham Shadow's. From your second
-  ring                   blow on, the arrow shows how your next fist must
-                         travel, as you see him. It comes in from the side
-                         your fist comes from and points where it goes:
-                         from your right to your left (a right hook), from
-                         your left (a left hook), from below (an uppercut)
-                         or from above (a blow down). Do it within arm's
-                         reach and the fist that lands that way is the
-                         called blow. Do it at the marked thug from across
-                         the room and you fly to him and it lands as a
-                         called blow all the same: swing it, do not jab. It
-                         hits half again as hard and throws him that way: a
-                         hook sends him flying, up lifts him, down floors
-                         him or slams him out of the air. Then the arrow
-                         shows a new way. A plain punch or a straight web
-                         strike is an ordinary blow and the arrow stays as
-                         it is. The arrow is white over a blue ring, and
-                         the ring runs down as your combo's time does. A
-                         called blow's burst is printed out of register, a
-                         blue edge and a pink one
-  The yellow arrow ..... into a jagged red ring: it calls the finisher.
-                         After four blows the next one is the finisher only
-                         if a fist lands, or opens a web strike, going the
-                         way the yellow arrow shows; until then your blows
-                         are plain ones and the count stays at four
+                         for an instant. The blow that does it sends the enemy
+                         flying, however light it was. That one is done, the
+                         mark is free: look at the next one
+  An arrow with a ...... a called blow, as Arkham Shadow's. From your second
+  fist on it             blow on, a sign on the marked enemy shows your next
+                         one: an arrow through the chest, a fist that goes
+                         along it, and its name. HOOK goes from your right to
+                         your left or from your left to your right, UPPERCUT
+                         up, SMASH down. Swing your fist the same way. Within
+                         arm's reach the fist that lands like that is the
+                         called blow; across the room you fly there and it
+                         lands as one all the same: swing it, do not jab. It
+                         hits half again as hard and throws the enemy that
+                         way: a hook sends it flying, an uppercut lifts it, a
+                         smash floors it or slams it out of the air. Then the
+                         sign shows a new way. A plain punch or a straight web
+                         strike is an ordinary blow and the sign stays as it
+                         is: a call you miss costs nothing. With your combo's
+                         time nearly over the arrow blinks. A called blow's
+                         burst is printed out of register, a blue edge and a
+                         pink one
+  The yellow arrow ..... on red, and larger: it calls the finisher. After four
+                         blows the next one is the finisher only if a fist
+                         lands, or opens a web strike, going the way the
+                         yellow arrow shows; until then your blows are plain
+                         ones and the count stays at four
   How the marks look ... as a comic prints them, like Spidy's videos: flat
                          colour with a black outline, popping in rather than
                          fading. They are drawn the same in both eyes, so a
                          coloured edge is print and not your lenses
   Spider-Sense ......... an enemy about to hit you: the comic's jagged
-                         lines over his head, when the game itself warns
-                         you (its Spider-Sense sound), inside a white ring
-                         that closes on him as the blow comes. Its last
-                         notch is a yellow burst: now. The controller on
-                         his side tingles. Its colour says what to do:
-  Blue lines ........... counter: throw a fist at him. His attack breaks
-                         at once, and he is your target whoever the ring
-                         was on: within reach the fist lands, out of it you
-                         fly to him as a web strike does (10 m at most).
-                         The blow sends him flying, time slows for a
+                         lines over its head, when the game itself warns you
+                         (its Spider-Sense sound), and a word that says what
+                         to do, in a ring that closes as the blow comes. Its
+                         last notch is a yellow burst: now. The controller on
+                         that side tingles. While the marked enemy winds up
+                         the sign of a called blow waits
+  PUNCH! (blue) ........ counter: throw a fist at that enemy. Its attack
+                         breaks at once, and it is your target whoever was
+                         marked: within reach the fist lands, out of it you
+                         fly there as a web strike does (10 m at most). The
+                         blow sends the enemy flying, time slows for a
                          moment, and it counts in your combo. A punch that
-                         lands on him while his lines show counts too
-  Red lines ............ dodge: B. The game says nothing breaks this attack
-                         (a heavy's charge, a blow from too far to counter)
-  Out of the way ....... while red or blue lines show, step or lean quickly
+                         lands on it while the word shows counts too
+  DODGE! (red) ......... B. The game says nothing breaks this attack (a
+                         heavy's charge, a blow from too far to counter)
+  Out of the way ....... while PUNCH! or DODGE! shows, step or lean quickly
                          to a side (17 cm), step back (20 cm) or duck (15
                          cm): that is the game's dodge, the way you moved (a
                          duck: the way the game picks), its perfect dodge and
-                         its slowed time too. A lean toward him is none (a
-                         counter leans in). Not while a web carries you
+                         its slowed time too. A lean toward the enemy is none
+                         (a counter leans in). Not while a web carries you
   On a web ............. swinging, zipping or pulled along a web, faster than
-                         a jog (3 m/s), red and blue lines' blows are
+                         a jog (3 m/s), the blows under PUNCH! and DODGE! are
                          dodged for you just before they land: the game's
                          own dodge on the move, its Focus and its sound, a
                          whoosh across the vest. Its perfect dodge does not
                          slow time there: the swing goes on
-  Yellow lines ......... under a white chevron: jump over it, A
-  Out of view .......... an enemy behind you or to the side: his mark shows
-                         small near the middle of your view on his side,
-                         with an arrowhead pointing to him, and his lines
-                         at the edge of your sight on that side. A fist
-                         thrown his way counters him unseen, as in Arkham
-                         Shadow
-  Yank a thug from ..... he flies to you, wherever you go meanwhile and
+  JUMP! (yellow) ....... jump over it, A
+  Out of view .......... an enemy behind you or to the side: its warning shows
+                         near the middle of your view on that side, with an
+                         arrowhead pointing to the enemy, and lines at the
+                         edge of your sight there. A fist thrown that way
+                         counters it unseen, as in Arkham Shadow
+  Yank an enemy from ... it flies to you, wherever you go meanwhile and
   the air                whether or not you still hold the grip, and floats
-                         an arm's length in front of you. As he arrives
-                         time slows and you hang in the air (not while a
-                         web carries you): hit him. Each blow in the air
-                         holds you up a little longer. After a second and a
-                         half without a blow he falls
+                         an arm's length in front of you. As it arrives time
+                         slows and you hang in the air (not while a web
+                         carries you): hit it. Each blow in the air holds you
+                         up a little longer. After a second and a half without
+                         a blow it falls
   A hand whose web holds a prop, or carries you through the air, neither
   punches nor strikes. A hand whose web only hangs from a wall while you
   stand does both: clench your fists as you like.
 
 Moving
-  Left stick ........... walk and run (with REALISTIC FLIPS and FLIPS on,
-                         in the air it steers rotation, below)
+  Left stick ........... walk and run. You start, stop and turn when the stick
+                         does, at the game's own speeds: a light push is a
+                         slow walk, all the way a run. A kerb does not
+                         jolt your view (QUICK WALK in Settings > VR MOVEMENT;
+                         off, the game's own walk, with its start, its slide
+                         and its turn round). With REALISTIC FLIPS and FLIPS
+                         on, in the air it steers rotation, below
   Right stick .......... flick left or right to turn (30 degrees; VR SETUP
                          in Settings sets how far, or turns it off). With
                          SMOOTH TURN on, hold it to turn steadily instead:
@@ -422,7 +447,7 @@ Moving
                          web strike in a fight). Look at the thing and
                          press Y, within about a metre of it: you turn to
                          it and the game takes it. While you swing too: a
-                         web strike at a thug, or onto a car in a chase,
+                         web strike at an enemy, or onto a car in a chase,
                          takes you from your webs once the game begins it
   Hold Y ............... you step up to what you look at until the game
                          takes it (2 seconds at most; let go to stop). At a
@@ -558,11 +583,17 @@ Moving
   With WEB BUTTON set to TRIGGER the grips stand in for the triggers here.
   "Hold LT and tap RB to fire webs and seal the leaks": hold the left
   trigger and pull the right one. "Press X for Vent Takedown": press X.
-  While the game asks for its X, a punch you throw is that X (an uppercut
-  for the Air Launch it holds), and with X and A asked for in the air, a
-  fist thrown down is both: the Ground Strike. A button you were already
+  Out of a fight, while the game asks for its X, a punch you throw is that X
+  (a takedown on an enemy who has not seen you). It has to be a punch, thrown
+  out from your chest: putting your guard up or letting your arms fall is
+  none. In a fight your punches are your own, whatever line is on screen: for
+  the game's move press X. With X and A asked for in the air, both fists
+  thrown down are the two: the Ground Strike. A button you were already
   holding as the prompt came up goes on doing what it did, and the grips
   stay your webs, so you can still swing.
+  A line that tells you to push a stick or to hold X ("Push the right stick
+  straight up and hold it", "Hold X to bring up the Gadget Select") leaves
+  your triggers alone: they go on shooting web balls, and X opens the wheel.
   Now and then the game stops and waits for its button (a new game's first
   swing), and the headset shows it on a screen. The control the line names
   works there as well: "Squeeze a grip to shoot a web" takes a grip.
@@ -640,7 +671,8 @@ Walls (every wall is Spidy's own; the game's crawl only takes you for a
 vent or a door you ask for, and inside vents and ducts)
   Walk onto one ........ walk at a wall from the ground and you go up onto it.
                          What the game lets you walk through - a broken glass
-                         pane - is no wall: you walk on through it
+                         pane - is no wall: you walk on through it. A lamp
+                         post or another thin thing is walked round
   Swing or fly into one  you stay on it, an arm's length off. At speed you run
                          along it with the speed you had, and nothing pulls
                          you down it; without the left stick or a web you
@@ -686,9 +718,9 @@ Slow motion (as in Blade & Sorcery)
   A menu, the game screen or the flat screen ends slow motion
   By itself ............ time also slows for a moment, with no press and
                          no focus spent: at a finisher, an uppercut that
-                         lifts a thug and a slam; at a called blow; when a
-                         thug you yanked from the air arrives in front of
-                         you; and at a perfect dodge (a dodge the game
+                         lifts an enemy and a slam; at a called blow; when
+                         an enemy you yanked from the air arrives in front
+                         of you; and at a perfect dodge (a dodge the game
                          itself slows time for). A flurry of blows slows
                          time once, not for every blow
 
@@ -839,12 +871,14 @@ VR settings
                    turning, seated play, height, cutscenes, combat lesson and
                    body calibration (11 controls): the first-time setup's
                    choices.
-  VR WEBS ........ anchors, aiming, web tie and web lines (15 controls).
+  VR WEBS ........ anchors, aiming, weapon pull, web tie and web lines (16
+                   controls).
   VR SWINGING .... swing feel, slingshots, hand gestures and swing legs (13 controls).
   VR MOVEMENT .... running, jumps, landings, walls and combat (20 controls).
   VR FLIPS ....... flip controls, momentum, dodge tumble and reprojection (12 controls).
   VR HAPTICS .... controller/body haptics, blow sounds and music (10 controls).
-  VR DISPLAY ..... screen, HUD, style, near clip, recording and run logs (9 controls).
+  VR DISPLAY ..... screen, HUD, style, combat visuals, near clip, recording and
+                   run logs (10 controls).
 
   The launcher's Options sidebar uses the same seven categories. Profiles
   has save, share, import and the full reset; Diagnostics has run logs and
@@ -967,7 +1001,7 @@ VR settings
                    recenter. Stand up with SEATED on and you tower: switch
                    it off first.
   COMBAT VISUALS ... in DISPLAY, on by default. Off hides Spidy's punch
-                   arrows, target circle, impact/combo effects, the shield
+                   arrows, the mark on your target, impact/combo effects, the shield
                    of a blow an enemy's guard stopped, KO text and
                    automatic combat slow-motion screen effects. Spider-Sense
                    attack warnings and offscreen direction markers remain
@@ -1004,21 +1038,33 @@ VR settings
                    a sword, a slayer, a shield; BLOW SOUNDS mutes them).
                    A guard is open while the enemy is webbed, stunned,
                    held, down or flying, when a gadget or a thrown prop
-                   hurts him, and for a moment after you dodge over him;
-                   a swing kick goes through a baton's guard, and an enemy
-                   who has not noticed you does not guard. Punching never
-                   breaks a guard, but a few blocked punches in a row make
-                   the enemy swing back and stagger you. Off: nobody
-                   guards, as before. Finer rules are in guard.txt in the
-                   Spidy folder, written the first time the game starts.
+                   hurts it, and for a moment after you dodge over it;
+                   a swing kick goes through a baton's guard, an enemy who
+                   has lost the baton has no guard until it holds another,
+                   and one who has not noticed you does not guard.
+                   Punching never breaks a guard, but a few blocked punches
+                   in a row make the enemy swing back and stagger you. Off:
+                   nobody guards, as before. Finer rules are in guard.txt in
+                   the Spidy folder, written the first time the game starts.
+  QUICK WALK ..... in VR MOVEMENT, on by default: on foot you start, stop and
+                   turn the moment the left stick does, at the game's own
+                   speeds. A light push is a slow walk, and a kerb or a step
+                   does not jolt your view. Off: the game's own walk, as in
+                   0.8.8 and before, where the first third of the stick does
+                   nothing.
+  WEAPON PULL .... in VR WEBS before WEB TIE, on by default: on the ground,
+                   a sharp pull at an armed enemy takes the weapon and the
+                   next one takes the enemy. Off: a pull always takes the
+                   enemy and webs pass weapons on the floor by, as in 0.8.8
+                   and before.
   WEB TIE ........ in VR WEBS, off by default.
                    Web an enemy up, put one web on a wall (a ceiling, a
-                   beam, a crane, a lamp post) and the other on him, bring
-                   your hands together and click the right stick: he is
-                   pulled onto it and stuck there until the fight is over.
-                   Both controllers tick when it is ready. While it is on,
-                   a webbed enemy comes to you only when you yank him; off,
-                   as before.
+                   beam, a crane, a lamp post) and the other on the enemy,
+                   bring your hands together and click the right stick: the
+                   enemy is pulled onto it and stuck there until the fight
+                   is over. Both controllers tick when it is ready. While it
+                   is on, a webbed enemy comes to you only when you yank;
+                   off, as before.
   WEB LINES ...... in VR WEBS after WEB TIE, off by default. Put one
                    web on a wall (a post, a crane, another line) and the
                    other on another, bring your hands together and click
@@ -1073,12 +1119,12 @@ VR settings
                    but those arms, the HUD and things close by judder
                    instead, since only the turn is made up, not the
                    ground the swing covers.
-  STEADY HUD       shows the HUD in the headset as a layer of its own,
-                   which the headset places every frame, instead of
-                   drawn by the game into its picture: it holds still
-                   when the headset shows a picture twice. It lies
-                   over everything, your hands too. Needs the HUD on.
-                   Off by default, to compare.
+  STEADY HUD       (on by default) shows the HUD in the headset as a
+                   layer of its own, which the headset places every
+                   frame, instead of drawn by the game into its picture:
+                   its text is sharper, and it holds still when the
+                   headset shows a picture twice. It lies over
+                   everything, your hands too. Needs the HUD on.
   NATIVE RUN       (off until you switch it on) on the ground, the left
                    stick pushed past 70% holds the game's RT, its
                    parkour run: you sprint, vault cars and rails and run
@@ -1088,7 +1134,7 @@ VR settings
                    they were.
   PUMP TO SPRINT   (experimental, off until you switch it on) walk forward
                    with the left stick and swing your arms like a runner,
-                   one against the other: after about a second you sprint,
+                   one against the other: after a second or so you sprint,
                    as with NATIVE RUN, until your arms stop. Only on the
                    ground with both hands free, never in a fight. The stick
                    and NATIVE RUN work as before with it on.
@@ -1161,8 +1207,10 @@ VR settings
                    (let go of a swing near the street) and you run on at
                    that speed, steering with the stick without losing it;
                    it eases to a sprint in a few seconds and the game's
-                   run takes over. A wall ahead is the usual wall run.
-                   Off: the game takes every landing, as before.
+                   run takes over. Let go of the stick and you run on for
+                   some metres before you stand. A wall ahead is the usual
+                   wall run. Off: the game takes every landing, as before,
+                   and with QUICK WALK you stand within 3 m.
   RUN FROM STANDING (off until you switch it on; needs SPIDY RUN) hold the
                    stick all the way for a moment on the ground and SPIDY
                    RUN starts from a stand, building past a sprint while you
@@ -1228,7 +1276,7 @@ VR settings
   shot and as they swing, and stick to the building behind; a swing keeps
   you about 5 m over the street (let go to come down). Buildings still hold
   them and bend them round their corners.
-  Catching props and thugs, the web shooter, your own body and punching are
+  Catching props and enemies, the web shooter, your own body and punching are
   always on.
   The title screen's Settings have SPIDY VR SETUP, the VR SETUP rows, as a
   page before GAME. The other VR categories are in the pause menu's Settings
@@ -1497,6 +1545,13 @@ IF SOMETHING IS WRONG
   depth: HIGH.
 - The HUD is too small, too large or in the way: HUD in Settings > VR DISPLAY
   (or "HUD" in the launcher's options): SMALL, MEDIUM, LARGE, or OFF.
+- The HUD lies over your hands: that is STEADY HUD, with which the headset
+  shows the HUD itself and its text stays sharp. Switch it off in Settings > VR
+  DISPLAY and the game draws it into the picture as before, softer.
+- The HUD, the game's texts or a cutscene look stretched or blurred: the game's
+  window on your desktop has lost its 16:9 shape (Windows snaps a window to
+  half a screen when it is dragged to an edge). Spidy puts it back by itself,
+  three times a session at most; after that, give it its shape back yourself.
 - You would like Spidy's marks, gadget wheel and meters to look like the
   game's own HUD rather than a comic: UI STYLE in Settings > VR DISPLAY, TECH.
 - The game asks for a button and nothing you press does it: press the
@@ -1517,14 +1572,18 @@ IF SOMETHING IS WRONG
   the game shows the icons of the device it last saw. Press something on
   the controllers so it sees the pad again, then Y. If it keeps happening,
   send the session's report: its "prompts" section counts those texts.
-- You fly at a thug you did not mean to strike: a web strike opens with a
-  fist thrown out fast (2.6 m/s or more) toward an enemy within 10 m, about
-  35 degrees to either side. Reaching for a web slowly, or pulling a hand
-  back, opens none.
-- A punch at a thug far off does nothing: he must be an enemy on his feet or
-  in the air (not one already knocked out), within 10 m and in sight, and the
-  fist thrown at him, out from your body. A hook, or a hand whose web holds a
-  prop or swings you, opens no strike.
+- You fly at an enemy you did not mean to strike: a web strike goes to the
+  enemy with the darts, and a fist thrown out fast (2.6 m/s or more) opens it.
+  Look at the one you mean before you punch. Reaching for a web slowly, or
+  pulling a hand back, opens none.
+- A punch at an enemy far off does nothing: it must be in a fight with you and
+  on its feet or in the air (not one already knocked out), within 10 m and in
+  sight, and the fist thrown at it, out from your body. Beyond 3 m a hook does
+  it only where the sign calls one. A hand whose web holds a prop or swings you
+  opens no strike. The session's report counts why under "strikes".
+- A web or a web ball does nothing where you point: that is a civilian or a
+  police officer. Your hands do not aim at them; point past them and press
+  again.
 - The blows are too loud or the bursts too bold: tell us; this build has
   no switch for them yet.
 - B no longer interacts, or Y no longer opens the game menu: the buttons
@@ -1559,10 +1618,10 @@ IF SOMETHING IS WRONG
   its hero faces; Spidy turns both to where you look. From further away
   hold Y: you step up to the thing and it opens. B there dodges, away from
   it.
-- A punch flew you to an empty spot, or hit nothing you could see: thugs of
+- A punch flew you to an empty spot, or hit nothing you could see: enemies of
   a fight's later waves wait unseen where they will appear, and until
-  October 12 fists, webs and punches across the room took them for enemies.
-  A thug who is knocked out is nobody's target either.
+  October 12 fists, webs and punches across the room took them for targets.
+  An enemy who is knocked out is nobody's target either.
 - The game says "Tap RB repeatedly to web up the turret" (Fisk's office):
   shoot web balls at the turret, three in a row. Then, for "Hold LB + RB to
   yank and throw turrets": from within about 15 m, look at the webbed turret
@@ -1573,8 +1632,11 @@ IF SOMETHING IS WRONG
   > VR SETUP in the pause menu, or Options > Combat in the launcher). A panel
   under your view asks for each in your next fight and says what went wrong
   with a try that did nothing. To fly to an enemy, punch at the one with the
-  ring. To bring an enemy to you, web them and pull back sharply. Hold the
-  right stick's click for a second to skip it; it goes off by itself when done.
+  four darts. To bring an enemy to you, web them and pull back sharply (on the
+  ground an armed one loses the weapon first). Hold the right stick's click for
+  a second to skip it; it goes off by itself when done.
+- A yank takes the enemy's weapon and you wanted the enemy: pull again, or
+  switch WEAPON PULL off in Settings > VR WEBS.
 - The view turning onto a wall makes you uneasy: set VIEW ON WALLS to STAY
   UPRIGHT (Settings > VR SETUP in the pause menu, or Options > Comfort in the
   launcher). The horizon then stays level on every wall, with the wall beside

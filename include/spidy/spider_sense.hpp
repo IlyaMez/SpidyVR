@@ -26,11 +26,13 @@
 // is warned of here, by the game's own data and timing, with no list of
 // enemies.
 //
-// What it looks like (web_visual.hpp): the comic's Spider-Sense, its jagged
-// lines, printed over his head in the colour of what to do, inside a ring that
-// closes on the moment the blow lands; out of view, the same mark at the edge
-// of the player's sight on his side, with an arrowhead toward him, and the
-// lines at the rim of the view. The controller on his side tingles.
+// What it looks like (web_visual.hpp, sense_badge.hpp): the comic's
+// Spider-Sense, its jagged lines, printed over his head in the colour of what
+// to do and with the word for it, inside a ring that closes on the moment the
+// blow lands; out of view, the same mark at the edge of the player's sight on
+// his side, with an arrowhead toward him, and the lines at the rim of the
+// view. The controller on his side tingles. While he winds up the sign of the
+// flow's called blow is off him (game_xr.cpp): one thing to do at a time.
 //
 // What answers it:
 // - Counter (blue): a fist thrown at him while the warning stands breaks his

@@ -4,6 +4,7 @@
 #include "spidy/hud_capture.hpp"
 #include "spidy/monitor_rate.hpp"
 #include "spidy/presentation_gate.hpp"
+#include "spidy/window_mirror.hpp"
 #include <MinHook.h>
 #include <algorithm>
 #include <array>
@@ -11,7 +12,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
-#include <d3dcompiler.h>
 #include <dxgi1_4.h>
 #include <mutex>
 #include <stdexcept>
@@ -134,14 +134,12 @@ ComPtr<ID3D12Resource> shownEye;
 uint64_t shownMs{};
 bool shownFailed{};
 std::atomic<bool> shownWanted{true};
-std::atomic<uint32_t> shownMirrors{};
-struct MirrorPipeline {
-    ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12PipelineState> state;
-    ComPtr<ID3D12DescriptorHeap> source, target;
-    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-    bool failed{};
-} mirrorPipeline;
+// Where that eye saw the HUD's layer (not valid: it showed none), and the
+// presents that drew the eye as shown, and the HUD on it.
+steady_hud::OnEye shownHud;
+std::atomic<uint32_t> shownMirrors{}, hudMirrors{};
+WindowMirror windowMirror;
+static_assert(WindowMirror::slots == std::tuple_size_v<decltype(mirrorCommands)>);
 std::atomic<uint32_t> screenSkipped{}, backBufferFormat{};
 // The steadier-HUD probe (hud_capture.hpp; recording lock, the copies also
 // under the submission lock). The panel's texture, a replaced one kept a few
@@ -156,13 +154,18 @@ struct HudProbe {
     uint64_t barriers{}, executed{}, otherQueue{}, odd{}, mismatched{}, presents{}, copies{}, snapshots{};
     uint64_t executedMs{}; // when a barrier on the followed texture last executed (or it was registered)
     uint32_t skip{}, refused{}, registered{};
-    uint32_t emptyScans{}; // snapshots in a row with no alpha at all; hud_capture::blankScans of them: blank
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
-    uint32_t shotWidth{}, shotHeight{}, shotBytes{};
-    bool shotSwap{}, pending{}, taken{};
-    uint64_t pendingFence{}, lastMs{};
+    // The look on its way from the GPU: rows of the panel, every `apart`-th.
+    struct Shot {
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
+        uint32_t width{}, rows{}, apart{};
+        bool swap{}, picture{};
+    } shot;
+    bool pending{};
+    uint64_t pendingFence{}, lastMs{}, pictureMs{}, looks{};
+    uint32_t emptyLooks{}; // looks in a row that found nothing on the panel; hud_capture::blankLooks of them: blank
+    float covered{};       // the newest look's (hud_capture::covered)
     std::vector<uint8_t> pixels;
-    uint32_t rowPitch{}, swap{};
+    uint32_t rowPitch{}, rows{}, apart{}, swap{};
     // STEADY HUD: the panel as the newest eye pair's frame left it
     // (COPY_SOURCE between uses), when it was copied, the copies into the
     // layer's image and the headset frames that showed the layer.
@@ -172,6 +175,7 @@ struct HudProbe {
 } hud;
 std::atomic<ID3D12Resource*> hudWatched{};
 std::atomic<bool> hudWanted{}, hudLayerWanted{};
+std::atomic<uint64_t> hudDraws{}, hudDrawnMs{}; // hudDrawn: how many frames, and when the last was
 std::array<CopyCommands, 3> hudCommands, hudLayerCommands;
 // The images drawOver and drawInto drew on lately (recording lock): the state the game's executed barriers left each
 // in, a depth buffer's two planes (its depth and its stencil) each their own. Only their addresses: a buffer of the
@@ -291,6 +295,11 @@ void publishHud() { // recording held by caller
     d.layerFrames = hud.layerFrames;
     d.stageSkip = hud.stageSkip;
     d.registered = hud.registered;
+    d.drawn = hudDraws;
+    d.looks = hud.looks;
+    d.covered = hud.covered;
+    d.rows = hud.rows;
+    d.apart = hud.apart;
     InterlockedIncrement64(&d.sequence);
 }
 void publishScreen(uint32_t status, const void* rows, uint32_t rowBytes) {
@@ -534,27 +543,28 @@ hud_capture::Skip stageHud(ID3D12GraphicsCommandList* list) { // submission and 
         return hud_capture::skipNoResource;
     if (!hud.known)
         return hud_capture::skipUnknownState;
-    // The game draws the panel every frame, each time through barriers on its texture. None for this long: it
-    // draws into another texture now (registerHud follows it), and this one would show an empty panel.
-    if (GetTickCount64() - hud.executedMs > hud_capture::staleMs)
+    // The game draws the panel every frame. No sign of it on this texture for this long: it draws into another
+    // one now (registerHud follows it), and this one would show an empty panel.
+    if (hud_capture::stale(GetTickCount64(), hud.executedMs, hudDrawnMs))
         return hud_capture::skipStale;
     // The followed texture is empty although the HUD is wanted (the game's panel drew somewhere else, or
     // nowhere, after a death, a checkpoint or a scene): its copy would show the layer nothing, and the eyes
     // would leave the panel out. Not copied, the eyes draw it, as with STEADY HUD off.
-    if (hud.emptyScans >= hud_capture::blankScans)
+    if (hud.emptyLooks >= hud_capture::blankLooks)
         return hud_capture::skipBlank;
     const auto desc = hud.resource->GetDesc();
     if (!rgba8CopyTarget(desc))
         return hud_capture::skipFormat;
     if (hud.staged) {
         const auto own = hud.staged->GetDesc();
-        if (own.Width != desc.Width || own.Height != desc.Height || own.Format != desc.Format) {
+        if (own.Width != desc.Width || own.Height != desc.Height) {
             hud.retired.push_back({hud.staged, GetTickCount64() + 3000});
             hud.staged.Reset();
         }
     }
     if (!hud.staged) {
         auto copy = desc;
+        copy.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS; // the window's mirror reads it as it is stored
         copy.Flags = D3D12_RESOURCE_FLAG_NONE;
         copy.Alignment = 0;
         D3D12_HEAP_PROPERTIES heap{};
@@ -889,99 +899,14 @@ ScreenSkip copyScreen(IDXGISwapChain* swapchain) {
     screenMs = now;
     return screenCopied;
 }
-// The pipeline that draws a part of one texture over a whole target of
-// `format`: a screen-covering triangle and one linear sample (submission lock).
-bool prepareMirror(DXGI_FORMAT format) {
-    auto& m = mirrorPipeline;
-    if (m.failed)
-        return false;
-    if (m.state && m.format == format)
-        return true;
-    m.failed = true; // cleared at the end: a failure is not tried again every frame
-    if (!m.root) {
-        D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
-        D3D12_ROOT_PARAMETER parameters[2]{};
-        parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        parameters[0].DescriptorTable = {1, &range};
-        parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        parameters[1].Constants.Num32BitValues = 8;
-        parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        D3D12_STATIC_SAMPLER_DESC sampler{};
-        sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-        sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-        sampler.MaxLOD = D3D12_FLOAT32_MAX;
-        sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        D3D12_ROOT_SIGNATURE_DESC rs{2, parameters, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-        ComPtr<ID3DBlob> signature, error;
-        D3D12_DESCRIPTOR_HEAP_DESC views{};
-        views.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        views.NumDescriptors = 1;
-        views.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-        D3D12_DESCRIPTOR_HEAP_DESC targetsHeap{};
-        targetsHeap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-        targetsHeap.NumDescriptors = 1;
-        if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &signature, &error)) ||
-            FAILED(device->CreateRootSignature(0, signature->GetBufferPointer(), signature->GetBufferSize(),
-                                               IID_PPV_ARGS(&m.root))) ||
-            FAILED(device->CreateDescriptorHeap(&views, IID_PPV_ARGS(&m.source))) ||
-            FAILED(device->CreateDescriptorHeap(&targetsHeap, IID_PPV_ARGS(&m.target)))) {
-            m.root.Reset();
-            return false;
-        }
-    }
-    // Both images hold display-encoded values and neither view is sRGB, so
-    // what is sampled is what is stored.
-    const char* shader = R"(
-Texture2D source : register(t0);
-SamplerState scaled : register(s0);
-cbuffer Part : register(b0) { float2 targetPixel; float2 offset; float2 scale; float2 unused; };
-float4 vs(uint id : SV_VertexID) : SV_POSITION {
-    const float2 corner = float2((id << 1) & 2, id & 2);
-    return float4(corner * float2(2, -2) + float2(-1, 1), 0, 1);
-}
-float4 ps(float4 position : SV_POSITION) : SV_TARGET {
-    return float4(source.SampleLevel(scaled, offset + position.xy * targetPixel * scale, 0).rgb, 1);
-}
-)";
-    ComPtr<ID3DBlob> vs, ps, error;
-    if (FAILED(D3DCompile(shader, std::strlen(shader), "spidy_mirror", nullptr, nullptr, "vs", "vs_5_0",
-                          D3DCOMPILE_ENABLE_STRICTNESS, 0, &vs, &error)) ||
-        FAILED(D3DCompile(shader, std::strlen(shader), "spidy_mirror", nullptr, nullptr, "ps", "ps_5_0",
-                          D3DCOMPILE_ENABLE_STRICTNESS, 0, &ps, &error)))
-        return false;
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
-    d.pRootSignature = m.root.Get();
-    d.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
-    d.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
-    d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    d.NumRenderTargets = 1;
-    d.RTVFormats[0] = format;
-    d.SampleDesc.Count = 1;
-    d.SampleMask = UINT_MAX;
-    d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-    d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    d.RasterizerState.DepthClipEnable = TRUE;
-    auto& blend = d.BlendState.RenderTarget[0];
-    blend.SrcBlend = blend.SrcBlendAlpha = D3D12_BLEND_ONE;
-    blend.DestBlend = blend.DestBlendAlpha = D3D12_BLEND_ZERO;
-    blend.BlendOp = blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
-    blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-    m.state.Reset();
-    if (FAILED(device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&m.state))))
-        return false;
-    m.format = format;
-    m.failed = false;
-    return true;
-}
 // Present thread: the newest left eye over the back buffer about to be shown,
 // on the game's queue. While the game does not render its own view (the stereo
 // module's views option 32), nothing else draws there, and the window would
 // show whichever old frames its buffers still hold. The eye fills the window's
 // width or height and is cut to its shape about the middle; it is not
 // stretched. A float (HDR) back buffer is left alone. The eye is the one the
-// headset showed, Spidy's drawings on it, while a copy of that is fresh
-// (keepShownEye), and the game's own image of it otherwise.
+// headset showed, Spidy's drawings and the HUD's layer on it, while a copy of
+// that is fresh (keepShownEye), and the game's own image of it otherwise.
 void mirrorEye(IDXGISwapChain* swapchain) {
     ComPtr<IDXGISwapChain3> chain;
     ComPtr<ID3D12Resource> buffer;
@@ -1003,66 +928,44 @@ void mirrorEye(IDXGISwapChain* swapchain) {
     std::lock_guard recordLock(recording);
     const auto now = GetTickCount64();
     if (!enabled || fault || now >= deadline || !staged || !stagedEyes[0] || !capturedStamp.serial ||
-        now - capturedMs > imageHoldMs || !width || !height || !prepareMirror(view))
+        now - capturedMs > imageHoldMs || !width || !height || !windowMirror.prepare(device.Get(), view))
         return;
     auto* slot = readyCommands(mirrorCommands);
     if (!slot)
         return; // earlier draws still in flight: this present keeps what the buffer holds
     const bool shown = shownEye && shownEyeFresh(shownMs, now, mirrorRate.load());
     auto* eye = shown ? shownEye.Get() : stagedEyes[0].Get();
-    D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
-    sv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    sv.Texture2D.MipLevels = 1;
-    device->CreateShaderResourceView(eye, &sv, mirrorPipeline.source->GetCPUDescriptorHandleForHeapStart());
-    D3D12_RENDER_TARGET_VIEW_DESC rv{};
-    rv.Format = view;
-    rv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-    const auto rtv = mirrorPipeline.target->GetCPUDescriptorHandleForHeapStart();
-    device->CreateRenderTargetView(buffer.Get(), &rv, rtv);
-    D3D12_RESOURCE_BARRIER b[2]{};
-    b[0].Type = b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    // The HUD as the headset's layer is not in that eye (STEADY HUD): the window gets it where the eye saw it.
+    auto* panel = shown && shownHud.valid ? hud.staged.Get() : nullptr;
+    D3D12_RESOURCE_BARRIER b[3]{};
+    b[0].Type = b[1].Type = b[2].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     b[0].Transition = {buffer.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_PRESENT,
                        D3D12_RESOURCE_STATE_RENDER_TARGET};
     b[1].Transition = {eye, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_SOURCE,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+    b[2].Transition = {panel, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
     auto* list = slot->list.Get();
-    originalBarrier(list, 2, b);
-    // The part of the eye with the window's shape, about its middle.
-    const float window = static_cast<float>(desc.Width) / static_cast<float>(desc.Height);
-    const float image = static_cast<float>(width) / static_cast<float>(height);
-    const float across = window < image ? window / image : 1, down = window < image ? 1 : image / window;
-    const float part[8] = {1.f / static_cast<float>(desc.Width), 1.f / static_cast<float>(desc.Height),
-                           (1 - across) / 2, (1 - down) / 2, across, down, 0, 0};
-    list->SetPipelineState(mirrorPipeline.state.Get());
-    list->SetGraphicsRootSignature(mirrorPipeline.root.Get());
-    ID3D12DescriptorHeap* heaps[] = {mirrorPipeline.source.Get()};
-    list->SetDescriptorHeaps(1, heaps);
-    list->SetGraphicsRootDescriptorTable(0, mirrorPipeline.source->GetGPUDescriptorHandleForHeapStart());
-    list->SetGraphicsRoot32BitConstants(1, 8, part, 0);
-    list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-    const D3D12_VIEWPORT viewport{0, 0, static_cast<float>(desc.Width), static_cast<float>(desc.Height), 0, 1};
-    const D3D12_RECT rect{0, 0, static_cast<LONG>(desc.Width), static_cast<LONG>(desc.Height)};
-    list->RSSetViewports(1, &viewport);
-    list->RSSetScissorRects(1, &rect);
-    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    list->DrawInstanced(3, 1, 0, 0);
+    const UINT turned = panel ? 3 : 2;
+    originalBarrier(list, turned, b);
+    windowMirror.record(list, static_cast<unsigned>(slot - mirrorCommands.data()),
+                        {eye, panel, shownHud, buffer.Get()});
     for (auto& barrier : b)
         std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
-    originalBarrier(list, 2, b);
+    originalBarrier(list, turned, b);
     if (submitCommands(*slot)) {
         ++mirrorCalls;
         shownMirrors += shown;
+        hudMirrors += panel != nullptr;
     }
     shownWanted = true;
 }
 // The HUD probe at a Present on the game's queue: the frame's work, the
 // panel's drawing with it, is queued before; the next frame's after. Reads
-// a finished snapshot into memory, and when one is due copies the panel in
+// a finished look at the panel, and when one is due copies some of its rows in
 // the state the executed barriers left it, then puts that state back.
 // Its failures skip; they never fault the eye views.
-hud_capture::Skip copyHud() { // submission and recording held by caller
+hud_capture::Skip copyHud(bool picture) { // submission and recording held by caller
     using namespace hud_capture;
     if (!hud.resource)
         return skipNoResource;
@@ -1070,16 +973,23 @@ hud_capture::Skip copyHud() { // submission and recording held by caller
         return skipUnknownState;
     const auto desc = hud.resource->GetDesc();
     bool swap{};
-    const auto bytes = readableBytes(desc.Format, swap);
-    if (!bytes || desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 ||
-        desc.DepthOrArraySize != 1)
+    if (!readableBytes(desc.Format, swap) || desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
+        desc.SampleDesc.Count != 1 || desc.DepthOrArraySize != 1)
         return skipFormat;
     if (hud.pending)
         return skipBusy;
-    if (!hud.readback || hud.shotWidth != desc.Width || hud.shotHeight != desc.Height) {
+    const uint32_t apart = rowsApart(desc.Height, picture ? pictureRows : lookRows);
+    const uint32_t rows = rowsTaken(desc.Height, apart);
+    auto part = desc;
+    part.Height = rows;
+    part.MipLevels = 1;
+    part.Alignment = 0;
+    part.Flags = D3D12_RESOURCE_FLAG_NONE;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
+    UINT64 size{};
+    device->GetCopyableFootprints(&part, 0, 1, 0, &layout, nullptr, nullptr, &size);
+    if (!hud.readback || hud.readback->GetDesc().Width < size) {
         hud.readback.Reset();
-        UINT64 size{};
-        device->GetCopyableFootprints(&desc, 0, 1, 0, &hud.layout, nullptr, nullptr, &size);
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_READBACK;
         D3D12_RESOURCE_DESC buffer{};
@@ -1094,8 +1004,6 @@ hud_capture::Skip copyHud() { // submission and recording held by caller
                                                    D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
                                                    IID_PPV_ARGS(&hud.readback))))
             return skipFailed;
-        hud.shotWidth = static_cast<uint32_t>(desc.Width);
-        hud.shotHeight = desc.Height;
     }
     auto* slot = readyCommands(hudCommands);
     if (!slot)
@@ -1112,8 +1020,11 @@ hud_capture::Skip copyHud() { // submission and recording held by caller
     src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     dst.pResource = hud.readback.Get();
     dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    dst.PlacedFootprint = hud.layout;
-    slot->list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    dst.PlacedFootprint = layout;
+    for (uint32_t row = 0; row < rows; ++row) {
+        const D3D12_BOX box{0, row * apart, 0, static_cast<UINT>(desc.Width), row * apart + 1, 1};
+        slot->list->CopyTextureRegion(&dst, 0, row, 0, &src, &box);
+    }
     std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
     if (turn)
         originalBarrier(slot->list.Get(), 1, &b);
@@ -1126,8 +1037,7 @@ hud_capture::Skip copyHud() { // submission and recording held by caller
         return skipFailed;
     hud.pending = true;
     hud.pendingFence = slot->fence;
-    hud.shotBytes = bytes;
-    hud.shotSwap = swap;
+    hud.shot = {layout, static_cast<uint32_t>(desc.Width), rows, apart, swap, picture};
     ++hud.copies;
     return skipNone;
 }
@@ -1135,32 +1045,32 @@ void readHud() { // submission and recording held by caller
     if (!hud.pending || fence->GetCompletedValue() < hud.pendingFence)
         return;
     hud.pending = false;
-    const auto rowBytes = hud.shotWidth * hud.shotBytes;
+    const auto& shot = hud.shot;
+    const uint32_t rowBytes = shot.width * 4, pitch = shot.layout.Footprint.RowPitch;
     void* data{};
-    D3D12_RANGE range{
-        0, static_cast<SIZE_T>(hud.layout.Offset +
-                               static_cast<UINT64>(hud.layout.Footprint.RowPitch) * (hud.shotHeight - 1) +
-                               rowBytes)};
+    D3D12_RANGE range{0, static_cast<SIZE_T>(shot.layout.Offset + static_cast<UINT64>(pitch) * (shot.rows - 1) +
+                                             rowBytes)};
     if (FAILED(hud.readback->Map(0, &range, &data))) {
         hud.skip = hud_capture::skipFailed;
         return;
     }
-    hud.pixels.resize(static_cast<size_t>(rowBytes) * hud.shotHeight);
-    for (uint32_t y = 0; y < hud.shotHeight; ++y)
-        std::memcpy(hud.pixels.data() + static_cast<size_t>(y) * rowBytes,
-                    static_cast<uint8_t*>(data) + hud.layout.Offset +
-                        static_cast<size_t>(y) * hud.layout.Footprint.RowPitch,
-                    rowBytes);
+    const auto* rows = static_cast<const uint8_t*>(data) + shot.layout.Offset;
+    hud.covered = hud_capture::covered(rows, shot.width, shot.rows, pitch);
+    hud.emptyLooks = hud.covered > 0 ? 0 : hud.emptyLooks + 1;
+    ++hud.looks;
+    if (shot.picture) {
+        hud.pixels.resize(static_cast<size_t>(rowBytes) * shot.rows);
+        for (uint32_t y = 0; y < shot.rows; ++y)
+            std::memcpy(hud.pixels.data() + static_cast<size_t>(y) * rowBytes, rows + static_cast<size_t>(y) * pitch,
+                        rowBytes);
+        hud.rowPitch = rowBytes;
+        hud.rows = shot.rows;
+        hud.apart = shot.apart;
+        hud.swap = shot.swap;
+        ++hud.snapshots;
+    }
     D3D12_RANGE written{0, 0};
     hud.readback->Unmap(0, &written);
-    hud.rowPitch = rowBytes;
-    hud.swap = hud.shotSwap;
-    ++hud.snapshots;
-    // (An 8-bit colour format is all the probe reads back: alpha is the 4th byte, RGBA or BGRA.)
-    if (hud.shotBytes == 4)
-        hud.emptyScans = hud_capture::anyAlpha(hud.pixels.data(), hud.shotWidth, hud.shotHeight, rowBytes)
-                             ? 0
-                             : hud.emptyScans + 1;
 }
 void captureHud(IDXGISwapChain* swapchain) {
     ComPtr<IDXGISwapChain3> chain;
@@ -1180,11 +1090,13 @@ void captureHud(IDXGISwapChain* swapchain) {
     ++hud.presents;
     readHud();
     const auto now = GetTickCount64();
-    if (hud_capture::snapshotDue(now, hud.lastMs, hud.taken)) {
-        hud.skip = copyHud();
+    if (hud_capture::due(now, hud.lastMs, hud_capture::lookMs, hud.copies != 0)) {
+        const bool picture = hud_capture::due(now, hud.pictureMs, hud_capture::pictureMs, hud.copies != 0);
+        hud.skip = copyHud(picture);
         if (hud.skip == hud_capture::skipNone) {
             hud.lastMs = now;
-            hud.taken = true;
+            if (picture)
+                hud.pictureMs = now;
         }
     }
     std::erase_if(hud.retired, [&](const Retired& old) { return now >= old.releaseMs; });
@@ -1340,6 +1252,9 @@ uint32_t mirrored() {
 uint32_t mirroredShown() {
     return shownMirrors.load();
 }
+uint32_t mirroredHud() {
+    return hudMirrors.load();
+}
 bool videoMemory(uint64_t& budget, uint64_t& usage) {
     // The adapter behind the game's device, found once (the main thread asks).
     static ComPtr<IDXGIAdapter3> adapter;
@@ -1464,12 +1379,12 @@ void registerEye(unsigned eye, ID3D12Resource* resource) {
     resources[eye] = resource;
     watched[eye] = resource;
 }
-void registerHud(ID3D12Resource* resource, uint32_t path) {
+bool registerHud(ID3D12Resource* resource, uint32_t path) {
     if (!enabled || !resource)
-        return;
+        return false;
     std::lock_guard lock(recording);
     if (hud.resource.Get() == resource)
-        return;
+        return true;
     ComPtr<ID3D12Device> owner;
     ComPtr<IUnknown> a, b;
     bool fits = SUCCEEDED(resource->GetDevice(IID_PPV_ARGS(&owner))) && SUCCEEDED(owner.As(&a)) &&
@@ -1483,20 +1398,21 @@ void registerHud(ID3D12Resource* resource, uint32_t path) {
     if (!fits) {
         ++hud.refused;
         publishHud();
-        return;
+        return false;
     }
     // A copy may still read the old one; the game may have let it go already.
     if (hud.resource)
         hud.retired.push_back({hud.resource, GetTickCount64() + 3000});
     hud.resource = resource;
     ++hud.registered;
-    hud.emptyScans = 0; // the new texture is looked at anew
+    hud.emptyLooks = 0; // the new texture is looked at anew
     hud.executedMs = GetTickCount64();
     hud.path = path;
     hud.mips = desc.MipLevels;
     hud.known = false;
     hudWatched = resource;
     publishHud();
+    return true;
 }
 void refuseHud() {
     if (!enabled)
@@ -1504,6 +1420,10 @@ void refuseHud() {
     std::lock_guard lock(recording);
     ++hud.refused;
     publishHud();
+}
+void hudDrawn() {
+    ++hudDraws;
+    hudDrawnMs = GetTickCount64();
 }
 void wantHud(bool wanted) {
     hudWanted = wanted;
@@ -1532,6 +1452,14 @@ bool latestHud(uint32_t& hudWidth, uint32_t& hudHeight, uint64_t& copies, uint64
     copiedMs = hud.stagedMs;
     return true;
 }
+bool hudLayerReady() {
+    std::lock_guard submitLock(submission);
+    if (!enabled || fault)
+        return false;
+    const auto completed = fence->GetCompletedValue();
+    return std::any_of(hudLayerCommands.begin(), hudLayerCommands.end(),
+                       [&](const auto& slot) { return slot.fence <= completed; });
+}
 bool fillHudLayer(ID3D12Resource* target) {
     if (!target)
         return false;
@@ -1548,7 +1476,7 @@ bool fillHudLayer(ID3D12Resource* target) {
         return false;
     auto* slot = readyCommands(hudLayerCommands);
     if (!slot)
-        return false; // earlier copies still in flight: the layer keeps its last image
+        return false; // earlier copies still in flight (hudLayerReady asks before an image is taken)
     copyEyeTexture(slot->list.Get(), hud.staged.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, target,
                    originalBarrier);
     if (!submitCommands(*slot))
@@ -1737,7 +1665,7 @@ bool copyLatest(ID3D12Resource* left, ID3D12Resource* right, uint64_t& serial, u
     publish();
     return true;
 }
-void keepShownEye(ID3D12Resource* left) {
+void keepShownEye(ID3D12Resource* left, const steady_hud::OnEye& hudOnIt) {
     if (!left || !mirrorWanted || screenWanted || !shownWanted)
         return;
     std::lock_guard submitLock(submission);
@@ -1767,6 +1695,7 @@ void keepShownEye(ID3D12Resource* left) {
     if (!submitCommands(*slot))
         return;
     shownMs = GetTickCount64();
+    shownHud = hudOnIt;
     shownWanted = false;
 }
 bool waitCopy(uint64_t serial, uint32_t timeoutMs) {
@@ -1949,8 +1878,9 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyGpuStop(void*) {
 }
 // Diagnostic: how many times the game presented since the GPU bridge started
 // (Present and Present1 each count); with 1 how many presents got the left
-// eye on the game's window, and with 3 how many of them got it as the headset
-// showed it; with 2 how many presents were held back from the window.
+// eye on the game's window, with 3 how many of them got it as the headset
+// showed it, and with 4 how many of those the HUD's layer on it (STEADY HUD);
+// with 2 how many presents were held back from the window.
 extern "C" __declspec(dllexport) DWORD WINAPI SpidyPresentCount(void* which) {
     switch (reinterpret_cast<uintptr_t>(which)) {
     case 0:
@@ -1959,6 +1889,8 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyPresentCount(void* which) {
         return native_gpu::heldPresents();
     case 3:
         return native_gpu::mirroredShown();
+    case 4:
+        return native_gpu::mirroredHud();
     default:
         return native_gpu::mirrored();
     }

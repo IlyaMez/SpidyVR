@@ -1,5 +1,7 @@
 #include "spidy/tech_marks.hpp"
+#include "spidy/blow_sign.hpp"
 #include "spidy/overlay_text.hpp"
+#include "spidy/sense_badge.hpp"
 #include "spidy/soft_shapes.hpp"
 #include <algorithm>
 #include <cmath>
@@ -221,6 +223,23 @@ class Hud {
         softTriangle(out_, {world(a), world(b), world(c)}, view_, tint(color), shade(alpha), growth(),
                      edge());
     }
+    // A band through `count` points, `halves` to either side at each and as
+    // opaque as `alphas` there; its ends are cut square.
+    void band(const Flat* points, const float* halves, const float* alphas, int count, Vec3 color) {
+        const Vec3 c = tint(color);
+        std::array<Vertex, 4> last{}, next{};
+        for (int i = 0; i < count; ++i) {
+            const Vec3 way = world(points[std::min(i + 1, count - 1)]) - world(points[std::max(i - 1, 0)]);
+            const Vec3 at = world(points[i]), side = normalized(cross(way, view_));
+            const float h = halves[i] * scale_ + growth(), s = edge(), o = shade(alphas[i]);
+            const float across[4] = {-h - s, -h, h, h + s};
+            for (size_t k = 0; k < 4; ++k)
+                next[k] = {at + side * across[k], c, k % 3 ? o : 0.f};
+            for (size_t k = 0; i && k < 3; ++k)
+                soft::quad(out_, last[k], next[k], next[k + 1], last[k + 1]);
+            last = next;
+        }
+    }
     // A plate of colour: hard edged, under what is drawn on it, no halo.
     void fill(Flat a, Flat b, Flat c, Flat d, Vec3 color, float alpha) {
         if (pass_ != Pass::shape)
@@ -348,39 +367,26 @@ void appendAimMarker(std::vector<Vertex>& out, const AimMarker& marker, Vec3 vie
         });
         break;
     case AimMark::target: {
-        // Three arcs round the target, turning, each with a claw in at it
-        // and its ends ticked; inside them a ring of dashes turning the
-        // other way. While the ring locks on it closes in from wider; the
-        // right hand's is a little wider and turned between the left's.
+        // Three bold claws closed on the target, turning. While they lock on
+        // they close in from wider; the right hand's are a little wider and
+        // turned between the left's.
         const float lock = std::isfinite(marker.lock) ? std::clamp(marker.lock, 0.f, 1.f) : 1.f;
         const float closing = smooth(lock);
-        const float size = std::max(std::isfinite(marker.radius) ? marker.radius * 1.15f : 0.f, 13 * px);
-        const float r = size * (marker.hand ? 1.15f : 1.f) * (1 - .25f * squeeze) * (1 + .8f * (1 - closing));
+        const float r = AimMarker::targetPixels * px * (marker.hand ? 1.45f : 1.f) * (1 - .25f * squeeze) *
+                        (1 + 1.2f * (1 - closing));
         const float spin = (std::isfinite(marker.spin) ? marker.spin : 0.f) + (marker.hand ? pi / 3 : 0.f);
-        const float half = 1.1f * px, claw = std::clamp(r * .18f, 4 * px, 9 * px);
-        constexpr float span = 72 * degree;
-        const float inner = r * .64f;
-        const int dashes = std::clamp(static_cast<int>(2 * pi * inner / (7 * px)), 6, 24);
-        hud.lit(.25f, [&] {
+        const float half = 1.9f * px, claw = r * .4f;
+        constexpr float span = 66 * degree;
+        hud.lit(.3f, [&] {
             for (int i = 0; i < 3; ++i) {
                 const float middle = pi / 2 + spin + 2 * pi * static_cast<float>(i) / 3;
                 hud.arc({}, r, half, color, 1, middle - span / 2, middle + span / 2);
-                for (const float end : {middle - span / 2, middle + span / 2})
-                    hud.bar(polar(end, r - 3.6f * px), polar(end, r - half), .7f * px, color);
                 const Flat way = polar(middle), across{-way.y, way.x};
                 const Flat base = way * (r - half);
                 hud.triangle(base + across * (claw * .5f), way * (r - half - claw),
                              base - across * (claw * .5f), color);
             }
-            hud.diamond({}, 2 * px, light);
-        });
-        // The inner ring is faint: no halo or glow of its own.
-        hud.plain([&] {
-            for (int i = 0; i < dashes; ++i) {
-                const float from = -1.6f * spin + 2 * pi * static_cast<float>(i) / static_cast<float>(dashes);
-                hud.arc({}, inner, .55f * px, color, .55f, from,
-                        from + 2 * pi / static_cast<float>(dashes) * .45f);
-            }
+            hud.diamond({}, 2.6f * px, light);
         });
         break;
     }
@@ -547,9 +553,7 @@ void appendImpact(std::vector<Vertex>& out, const ImpactView& impact, Vec3 viewe
     const float px = pixelAngle * distance, age = impact.age;
     const float strength = unit(impact.strength);
     const bool finisher = impact.kind == BlowKind::Finisher, heavy = impact.kind != BlowKind::Hit;
-    // How far it reaches, as the printed burst: a jab's the size of the fist,
-    // a finisher's of his chest.
-    const float reach = finisher ? .26f : heavy ? .16f : .07f + .08f * strength;
+    const float reach = impactReach(impact.kind, strength);
     const Vec3 color = finisher ? red : heavy ? amber : impact.called ? cyan : line;
     Hud hud(out, impact.point, f.right, f.up, f.view, px);
     // The first instant: a bright diamond where the fist met him.
@@ -631,6 +635,23 @@ void appendImpact(std::vector<Vertex>& out, const ImpactView& impact, Vec3 viewe
     });
 }
 
+namespace {
+// The fist of a called blow's sign, knuckles toward `way`, `size` from its
+// middle to them: the printed one's shape, in light.
+void appendFist(Hud& hud, Flat at, Flat way, float size, Vec3 color, float alpha) {
+    const Flat side{-way.y, way.x};
+    const auto on = [&](float x, float y) { return at + way * (x * size) + side * (y * size); };
+    hud.lit(.5f, [&] {
+        hud.rule(on(-1.3f, 0), on(-.85f, 0), size * .42f, color, alpha);
+        hud.rule(on(-.75f, 0), on(.34f, 0), size * .72f, color, alpha);
+        for (int i = 0; i < 4; ++i) {
+            const float y = -.54f + .36f * static_cast<float>(i);
+            hud.stroke(on(.3f, y), on(.72f, y), size * .16f, color, alpha);
+        }
+    });
+}
+} // namespace
+
 void appendCue(std::vector<Vertex>& out, const CueView& cue, Vec3 viewer, float pixelAngle) {
     const float distance = length(viewer - cue.point);
     if (!finite(cue.point) || !finite(viewer) || !std::isfinite(pixelAngle) || pixelAngle <= 0 ||
@@ -639,93 +660,78 @@ void appendCue(std::vector<Vertex>& out, const CueView& cue, Vec3 viewer, float 
         return;
     const Facing f = facing(cue.point, viewer);
     const bool called = cue.way != CueWay::None, finisher = called && cue.finisher;
-    // The ring's radius, as the printed mark's: an arm's length away a hand
-    // wide; farther off it keeps most of its size on screen.
-    const float size = (finisher ? .13f : .1f) * std::clamp(distance / .9f, 1.f, 5.f);
+    const float size = blow_sign::sizeOf(distance, called, finisher);
     const float age = cue.age, px = pixelAngle * distance;
     Hud hud(out, cue.point, f.right, f.up, f.view, px);
     // It snaps on from a little wider, flickering.
     const float in = easeOut(age / .12f);
-    hud.place(1.25f - .25f * in);
+    hud.place(1.5f - .5f * in);
     hud.opacity(smooth(age / .06f) * flicker(age));
     if (!called) {
-        // Nothing called: four arcs on the diagonals, a scope's. A lock's
-        // are bolder and cyan, with a pointer in at each side and a ring of
-        // dashes turning round them.
-        const Vec3 color = cue.locked ? mix(line, cyan, .6f) : line;
-        const float half = size * (cue.locked ? .016f : .011f);
-        hud.lit(cue.locked ? .22f : 0, [&] {
+        // Nothing called: this one, and no more. Four darts in at his heart,
+        // as the printed mark's: open for a look, filled and cyan for a lock,
+        // which has closed on a diamond.
+        const Vec3 color = cue.locked ? cyan : line;
+        const float near = cue.locked ? .4f : .55f, half = std::max(size * .055f, 1.1f * px);
+        hud.lit(cue.locked ? .4f : .15f, [&] {
             for (int i = 0; i < 4; ++i) {
-                const float middle = pi / 4 + pi / 2 * static_cast<float>(i);
-                hud.arc({}, size, half, color, cue.locked ? 1.f : .85f, middle - 20 * degree,
-                        middle + 20 * degree);
-            }
-            for (int i = 0; cue.locked && i < 4; ++i) {
-                const Flat way = polar(pi / 2 * static_cast<float>(i)), across{-way.y, way.x};
-                hud.triangle(way * (size * 1.04f) + across * (size * .075f), way * (size * .88f),
-                             way * (size * 1.04f) - across * (size * .075f), color);
-            }
-        });
-        if (cue.locked) {
-            constexpr int dashes = 24;
-            hud.lit(0, [&] {
-                for (int i = 0; i < dashes; ++i) {
-                    const float from = age * .6f + 2 * pi * static_cast<float>(i) / dashes;
-                    hud.arc({}, size * 1.2f, size * .008f, color, .45f, from, from + 2 * pi / dashes * .5f);
+                const Flat way = polar(pi / 4 + pi / 2 * static_cast<float>(i));
+                const Flat side = Flat{-way.y, way.x} * (size * .32f);
+                const Flat tip = way * (size * near), back = way * (size * (near + .52f));
+                if (cue.locked) {
+                    const Flat notch = way * (size * (near + .4f));
+                    hud.triangle(tip, back + side, notch, color);
+                    hud.triangle(tip, notch, back - side, color);
+                } else {
+                    const Flat ends[3] = {back + side, tip, back - side};
+                    hud.trail(ends, 3, half, color);
                 }
-            });
-        }
+            }
+            if (cue.locked)
+                hud.diamond({}, size * .14f, line);
+        });
         return;
     }
-    const Vec3 tone = finisher ? amber : cyan, ring = finisher ? amber : line;
-    // The flow's time left: segments round the ring, running down clockwise
-    // from the top a segment at a time, over the dim ones spent.
-    constexpr int segments = 24;
-    const float step = 2 * pi / segments, gap = 3.5f * degree;
-    const int left = static_cast<int>(std::ceil(std::clamp(cue.left, 0.f, 1.f) * segments));
-    hud.lit(.2f, [&] {
-        for (int i = 0; i < segments; ++i) {
-            const float start = pi / 2 - step * static_cast<float>(i) - gap / 2;
-            const bool on = i < left;
-            hud.arc({}, size, size * (on ? .028f : .012f), on ? ring : dim, on ? 1.f : .6f,
-                    start - step + gap, start);
-        }
-    });
-    // A finisher's: a red ring outside it with six diamonds on it.
-    if (finisher)
-        hud.lit(.3f, [&] {
-            hud.arc({}, size * 1.16f, size * .008f, red, .9f);
-            for (int i = 0; i < 6; ++i)
-                hud.diamond(polar(pi / 2 + pi / 3 * static_cast<float>(i), size * 1.16f), size * .045f, red);
-        });
-    // Three chevrons pointing the way the fist must go, from outside the ring
-    // on the side it comes from to his middle, a light running along them
-    // the way they point.
-    Flat way{0, -1};
-    switch (cue.way) {
-    case CueWay::Left:
-        way = {-1, 0};
-        break;
-    case CueWay::Right:
-        way = {1, 0};
-        break;
-    case CueWay::Up:
-        way = {0, 1};
-        break;
-    default:
-        break;
+    // A call: the swung arrow in light, its name, and the fist that goes
+    // along it (blow_sign.hpp).
+    const Vec3 tone = finisher ? amber : cyan;
+    // The flow is about to end: it blinks.
+    const float blink = cue.left < blow_sign::hurry ? .35f + .65f * wave(age * 3) : 1.f;
+    hud.opacity(smooth(age / .06f) * flicker(age) * blink);
+    const auto flat = [&](blow_sign::Point p) { return Flat{p.x * size, p.y * size}; };
+    const blow_sign::Arrow arrow = blow_sign::arrow(cue.way);
+    std::array<Flat, blow_sign::Arrow::count> points{};
+    std::array<float, blow_sign::Arrow::count> halves{}, alphas{};
+    const auto fist = blow_sign::fist(age - .15f);
+    for (size_t i = 0; i < points.size(); ++i) {
+        const float t = static_cast<float>(i) / (blow_sign::Arrow::count - 1);
+        points[i] = flat(arrow.points[i]);
+        halves[i] = arrow.halves[i] * size * .85f;
+        alphas[i] = .18f + .82f * t;
     }
-    const Flat across{-way.y, way.x};
-    const float running = std::fmod(age * 1.8f, 1.f);
-    const float half = size * (finisher ? .05f : .045f), arm = size * .32f;
-    hud.lit(.35f, [&] {
-        for (int k = 0; k < 3; ++k) {
-            const Flat tip = way * (size * (-.85f + .5f * static_cast<float>(k)));
-            const float light = .4f + .6f * wave(running - static_cast<float>(k) / 3);
-            hud.stroke(tip - way * arm + across * arm, tip, half, tone, light);
-            hud.stroke(tip - way * arm - across * arm, tip, half, tone, light);
-        }
+    hud.lit(.3f, [&] {
+        hud.band(points.data(), halves.data(), alphas.data(), blow_sign::Arrow::count, tone);
+        hud.triangle(flat(arrow.tip), flat(arrow.barbs[0]), flat(arrow.notch), tone);
+        hud.triangle(flat(arrow.tip), flat(arrow.notch), flat(arrow.barbs[1]), tone);
     });
+    const blow_sign::Name name = blow_sign::nameOf(cue.way);
+    const char* word = blow_sign::wordOf(cue.way);
+    const float height = fittedHeight(word, name.height * size * .9f, name.room * size);
+    const Flat from = flat(name.at) - Flat{name.centred ? textWidth(word, height) * .5f : 0.f, 0};
+    hud.lit(0, [&] { hud.text(word, from, height, finisher ? amber : line, 1, .15f); });
+    if (!fist.shown || age < .15f)
+        return;
+    const auto place = blow_sign::along(cue.way, fist.t);
+    const Flat at = flat(place.at);
+    if (fist.hit)
+        hud.lit(.4f, [&] {
+            for (int i = 0; i < 8; ++i) {
+                const Flat way = polar(2 * pi * (static_cast<float>(i) + .5f) / 8);
+                hud.bar(at + way * (size * .62f), at + way * (size * .86f), std::max(size * .035f, px),
+                        finisher ? red : tone);
+            }
+        });
+    appendFist(hud, at, {place.way.x, place.way.y}, size * (fist.hit ? .42f : .38f), line, 1);
 }
 
 void appendKnockout(std::vector<Vertex>& out, const KnockoutView& knockout, Vec3 viewer, float pixelAngle) {
@@ -897,8 +903,9 @@ bool senseShows(SenseAnswer answer, float age, float left, float broken, float p
            pixelAngle > 0;
 }
 // One Spider-Sense mark: a ring of dashes closing on the blow, amber with
-// pointers in at its last notch; its lines (a jump's under two chevrons);
-// or, broken by a counter, the lines thrown out and a ring going out, fading.
+// pointers in at its last notch; its lines (a jump's under two chevrons); a
+// plate across the ring's foot with what to do on it; or, broken by a counter,
+// the lines thrown out and a ring going out, fading.
 void senseMark(Hud& hud, SenseAnswer answer, float s, float left, bool timed, float age, float broken) {
     const Vec3 color = senseColor(answer);
     if (broken >= 0) {
@@ -913,16 +920,14 @@ void senseMark(Hud& hud, SenseAnswer answer, float s, float left, bool timed, fl
     const float in = easeOut(age / .14f);
     hud.place(1.3f - .3f * in);
     hud.opacity(smooth(age / .06f) * flicker(age));
+    const bool now = timed && sense_badge::landing(unit(left));
     if (timed) {
-        const float l = unit(left);
-        const bool now = l <= 1.f / 8 + 1e-4f;
-        const float r = s * (1.02f + .55f * l);
-        constexpr int dashes = 24;
-        hud.lit(now ? .4f : 0, [&] {
+        const float r = s * sense_badge::ringOf(left);
+        constexpr int dashes = 18;
+        hud.lit(now ? .4f : .2f, [&] {
             for (int i = 0; i < dashes; ++i) {
                 const float from = age * .5f + 2 * pi * static_cast<float>(i) / dashes;
-                hud.arc({}, r, s * (now ? .035f : .022f), now ? amber : line, now ? 1.f : .8f, from,
-                        from + 2 * pi / dashes * .55f);
+                hud.arc({}, r, s * .05f, now ? amber : color, 1, from, from + 2 * pi / dashes * .62f);
             }
             for (int i = 0; now && i < 4; ++i) {
                 const Flat way = polar(pi / 4 + pi / 2 * static_cast<float>(i)), side{-way.y, way.x};
@@ -939,6 +944,20 @@ void senseMark(Hud& hud, SenseAnswer answer, float s, float left, bool timed, fl
             hud.stroke({0, y + .17f * s}, {.2f * s, y}, .04f * s, line);
         }
     });
+    // The plate, over them both, a bar of the line white at either end.
+    const char* word = sense_badge::wordOf(answer);
+    const float height = sense_badge::wordHeight * s, width = textWidth(word, height);
+    const float middle = sense_badge::slab * s, high = sense_badge::slabHalf * s;
+    const float wide = width * .5f + sense_badge::margin * s;
+    const Vec3 plate = now ? (answer == SenseAnswer::Jump ? line : amber) : color;
+    hud.plain([&] {
+        hud.fill({-wide, middle - high}, {wide, middle - high}, {wide, middle + high}, {-wide, middle + high}, plate,
+                 .92f);
+        for (const float side : {-1.f, 1.f})
+            hud.bar({side * (wide + .07f * s), middle - high}, {side * (wide + .07f * s), middle + high}, .035f * s,
+                    line);
+        hud.text(word, {width * -.5f, middle - height * .5f}, height, plate.y < .3f ? line : navy, 1, .15f);
+    });
 }
 } // namespace
 
@@ -947,10 +966,9 @@ void appendSense(std::vector<Vertex>& out, const SenseView& sense, Vec3 viewer, 
     if (!finite(sense.point) || !finite(viewer) || !(away >= .3f && away <= 60) ||
         !senseShows(sense.answer, sense.age, sense.left, sense.broken, pixelAngle))
         return;
-    // Its size and place as the printed mark's: a hand wide an arm's length
-    // away, a few degrees across farther off, clear over his head.
-    const float s = .055f * std::clamp(away / .9f, 1.4f, 9.f);
-    const Vec3 centre = sense.point + Vec3{0, .14f + .5f * s, 0};
+    // Its size and place as the printed mark's.
+    const float s = sense_badge::sizeOf(away);
+    const Vec3 centre = sense_badge::placeOf(sense.point, s, viewer, sense.gaze);
     const float distance = length(viewer - centre);
     if (!(distance >= .15f))
         return;
@@ -971,7 +989,7 @@ void appendSenseSight(std::vector<Vertex>& out, const SenseSightView& view, Pose
         return;
     const Vec3 way = (right * view.sight.x + up * view.sight.y) / across;
     // A metre off, upright as the view is, where the printed one is.
-    constexpr float distance = 1, s = .032f;
+    constexpr float distance = 1, s = sense_badge::sightSize;
     const auto at = [&](float angle) {
         return head.position + (forward * std::cos(angle) + way * std::sin(angle)) * distance;
     };

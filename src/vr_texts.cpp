@@ -47,6 +47,8 @@ bool asked(const char* shown, std::string_view words, prompt_buttons::Demand& ou
         auto d = prompt_buttons::forText(e.english);
         // `always` is said of the webs' own button alone; with the game's RT it is the swing.
         d.web = e.always && d.rightTrigger;
+        d.gesture = !d.web && d.sides() && e.vr.find("trigger") == std::string_view::npos &&
+                    e.vr.find("grip") == std::string_view::npos;
         out |= d;
     }
     out.worded = out.any();

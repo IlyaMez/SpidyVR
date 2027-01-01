@@ -20,16 +20,24 @@
 //   and from the next step on the web steers the flight it brings, its pull
 //   written as the flight's velocity every step. Let go of, the game flies it
 //   on and lands it (BotStateGroundFlop, then BotStateStunned). A thug the
-//   game would not fling, or a civilian, is steered through his own
-//   MoverStandard instead (native movement Drive), and let go of, falls
-//   under Spidy's rays until he is down.
+//   game would not fling is steered through his own MoverStandard instead
+//   (native movement Drive), and let go of, falls under Spidy's rays until he
+//   is down.
+// - The weapon in an enemy's hands comes before him (WEAPON PULL,
+//   allowWeapons): yanked by a player on the ground, an armed enemy loses it,
+//   through the game's own drop (native_bodies::disarm), and it is what the
+//   yank brings, a prop from there on; he stumbles, and the next yank takes
+//   him. As the game's own web does it ("Disarm enemies by holding Y to yank
+//   away their weapon."). With it on, weapons on the floor are props too.
 // - What flies hurts what it strikes, as the game's thrown bodies do: a thug
 //   whose flight is stopped by the world, or who lands hard, takes a kinetic
 //   blow by how much speed he lost; a thug or a thrown prop striking another
 //   thug knocks him down or flings him (web_grab's StrikeConfig).
 //
-// Pedestrians are kinematic crowd agents with no physics or flung state;
-// they are not offered.
+// Enemies only: not the police, civilians or companions, whom the game's own
+// table of sides has as friends or as nobody's (game_targets::stanceOf), nor
+// the street's pedestrians, kinematic crowd agents with no physics and no
+// flung state. A web pointed at one of them does nothing (bystander, below).
 namespace spidy::game_grab {
 struct Hand {
     uint32_t phase{}, kind{}; // GrabPhase and game_targets::Kind of the hand's target, 0 for none
@@ -47,7 +55,7 @@ struct Hand {
 // How long a web let go of is reported trailing its target.
 constexpr float trailSeconds = 1.5f;
 struct Data {
-    uint32_t magic = 0x53475244, version = 3, bytes = sizeof(Data), status{};
+    uint32_t magic = 0x53475244, version = 4, bytes = sizeof(Data), status{};
     int64_t sequence{};
     uint64_t steps{}, commands{}, grabs{}, yanks{}, catches{}, throws{}, releases{}, lost{}, flights{},
         landed{};
@@ -68,8 +76,11 @@ struct Data {
     // steps it steered such a flight, blows to flying thugs for what they
     // struck or landed on, and thugs struck by a flying thug or a thrown prop.
     uint64_t launches{}, flown{}, impacts{}, struck{};
+    // Version 4: weapons yanks asked out of enemies' hands, those that came,
+    // and those the game would not let go of (the yank took him instead).
+    uint64_t weaponsAsked{}, weaponsTaken{}, weaponsKept{};
 };
-static_assert(sizeof(Hand) == 48 && sizeof(Data) == 368);
+static_assert(sizeof(Hand) == 48 && sizeof(Data) == 392);
 using Call = unsigned long(__stdcall*)(void*);
 // drive and driven: the movement module's SpidyMotionDrive and
 // SpidyMotionDrivenSample. kinds: bits 1 << game_targets::Kind to offer.
@@ -92,6 +103,11 @@ Input forSwing(const Input&);
 // a press makes, without taking the target up. Nothing while a web holds
 // something for `hand`, or nothing is offered.
 std::optional<GrabTarget> preview(unsigned hand, Pose aim, const WorldQueries&);
+// Whether a line from a hand meets a civilian, a police officer or somebody of
+// the street's crowd before anything of the world (bystander.hpp). The hands
+// do not aim at them: no mark, no web and no web ball there. One of the web's
+// own targets along the same aim goes first (preview()).
+bool bystander(Vec3 origin, Vec3 direction, const WorldQueries&);
 // Whether a web holds something for this hand.
 bool holds(unsigned hand);
 // Whether the game has stepped its physics since the grab last stepped, and
@@ -185,6 +201,10 @@ void tieArmed(bool);
 // as at a fight's end.
 void allowTies(bool on);
 TieData tieData();
+// WEAPON PULL (vr_settings::Values::weaponPull): a yank takes an enemy's
+// weapon first, and a web catches the weapons on the floor. Off (as at a
+// start), it always takes him, and the webs pass the weapons by.
+void allowWeapons(bool on);
 // The kinds this build can move.
 constexpr uint32_t movableKinds = 1u << static_cast<unsigned>(game_targets::Kind::throwable) |
                                   1u << static_cast<unsigned>(game_targets::Kind::bot);

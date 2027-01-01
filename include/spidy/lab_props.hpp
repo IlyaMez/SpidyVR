@@ -26,7 +26,8 @@ class LabProps final : public TargetQueries {
     static constexpr float standingHeight = .95f;
     LabProps(); // the lab's own arrangement around the launch rooftop
     explicit LabProps(std::vector<LabProp> props);
-    std::optional<GrabTarget> pick(Vec3 origin, Vec3 direction, float distance, float cone) const override;
+    std::optional<GrabTarget> pick(Vec3 origin, Vec3 direction, float distance, float cone,
+                                   const Takes& takes) const override;
     std::optional<GrabTarget> find(std::uint64_t id) const override;
     void characters(std::vector<GrabTarget>& out) const override;
     // One physics step: a commanded prop moves as the command's law gives

@@ -82,18 +82,21 @@ class StereoProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'protocol mismatch'):
             render_memory_snapshot(Reader([raw, struct.pack('<q', 8)]), 0)
 
-    def test_scene_pool_reports_the_game_size_and_the_one_its_setup_made(self):
-        # native_render_memory::ScenePoolData: status at 12, sequence at 16, percent and slots from 24.
-        raw = bytearray(40)
-        struct.pack_into('<4Iq3iI', raw, 0, 0x53435050, 1, 40, 2, 4, 200, 409600, 819200, 1)
+    def test_scene_pools_report_the_games_sizes_and_the_raised_ones(self):
+        # native_render_memory::ScenePoolData: status at 12, sequence at 16, the game's four sizes from 24, now from 40.
+        raw = bytearray(64)
+        struct.pack_into('<4Iq8i2I', raw, 0, 0x53435050, 2, 64, 2, 4, 409600, 204800, 10240, 8192,
+                         655360, 327680, 20480, 16384, 8192, 4096)
         self.assertEqual(scene_pool_snapshot(Reader([raw, struct.pack('<q', 4)]), 0),
-                         dict(status='raised', percent=200, game_slots=409600, slots=819200, setups=1))
-        for status, name in ((0, 'not_asked'), (1, 'waiting'), (3, 'game_set_up_already'), (4, 'refused')):
+                         dict(status='raised', game=dict(slots=409600, models=204800, lights=10240, effects=8192),
+                              now=dict(slots=655360, models=327680, lights=20480, effects=16384),
+                              scratch_kb=[8192, 4096]))
+        for status, name in ((0, 'not_asked'), (1, 'waiting'), (3, 'game_started_already'), (4, 'refused')):
             struct.pack_into('<I', raw, 12, status)
             self.assertEqual(scene_pool_snapshot(Reader([raw, struct.pack('<q', 4)]), 0)['status'], name)
         struct.pack_into('<q', raw, 16, 5)
         self.assertIsNone(scene_pool_snapshot(Reader([raw, struct.pack('<q', 5)]*8), 0))
-        struct.pack_into('<3I', raw, 0, 0x53435050, 2, 40)
+        struct.pack_into('<3I', raw, 0, 0x53435050, 1, 64)
         with self.assertRaisesRegex(RuntimeError, 'protocol mismatch'):
             scene_pool_snapshot(Reader([raw, struct.pack('<q', 4)]), 0)
 

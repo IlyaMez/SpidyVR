@@ -17,6 +17,7 @@ which a session turns off unless told to keep them (PICTURE).
 """
 import argparse
 import ctypes
+import ctypes.wintypes
 import json
 import pathlib
 import sys
@@ -133,6 +134,74 @@ def small_window(screen_width, screen_height, height=HEIGHT, aspect=ASPECT):
     return dict(Fullscreen=0, ExclusiveFullscreen=0, WindowMaximized=0,
                 WindowLeft=(screen_width-width)//2, WindowTop=(screen_height-height)//2,
                 WindowWidth=width, WindowHeight=height, UserWindowWidth=width, UserWindowHeight=height)
+
+
+class HeldWindow:
+    """Keeps the game's window in the shape a session started it with.
+
+    The game draws its HUD, its texts and its cutscenes at the window's size. On December 31 the
+    1920 x 1080 window became 1276 x 1321 as a session began (half a monitor: Windows had snapped it there),
+    and for the rest of it the headset showed all of them blurred and out of shape. A window that stays in
+    another shape for two looks in a row is put back, `most` times: a player who keeps changing it means it.
+    """
+
+    def __init__(self, values, windows, most=3):
+        """values: small_window's, as the launch wrote them; windows(): the game's own (game_windows)."""
+        self.size = values['WindowWidth'], values['WindowHeight']
+        self.corner = values.get('WindowLeft', 0), values.get('WindowTop', 0)
+        self.windows, self.most = windows, most
+        self.put_back, self.left, self.seen = 0, False, None
+
+    def client(self, window):
+        """The picture's size in a window, or None while it is minimized."""
+        rect = ctypes.wintypes.RECT()
+        user32 = ctypes.windll.user32
+        if user32.IsIconic(window) or not user32.GetClientRect(window, ctypes.byref(rect)):
+            return None
+        return (rect.right, rect.bottom) if rect.right and rect.bottom else None
+
+    def place(self, window):
+        """Ask for the window back at the session's size and place, in front of nothing it was behind.
+
+        Only ask: the window's own thread does it, and may be busy for seconds (a load). The loop that looks
+        here also keeps the session alive, and has five seconds for that.
+        """
+        user32, outer, inner = ctypes.windll.user32, ctypes.wintypes.RECT(), ctypes.wintypes.RECT()
+        user32.GetWindowRect(window, ctypes.byref(outer))
+        user32.GetClientRect(window, ctypes.byref(inner))
+        # The frame round the picture is as wide and as high while it is maximized.
+        width = self.size[0]+outer.right-outer.left-inner.right
+        height = self.size[1]+outer.bottom-outer.top-inner.bottom
+        if user32.IsZoomed(window):
+            user32.ShowWindowAsync(window, 4)  # SW_SHOWNOACTIVATE: no longer maximized
+        # SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
+        user32.SetWindowPos(window, None, *self.corner, width, height, 0x4014)
+
+    def look(self):
+        """About once a second. A line for the player when the window went back, or stays; else None."""
+        # A message box of the game's is much smaller than its picture, and all there is while that is minimized.
+        shown = {window: size for window in self.windows()
+                 if (size := self.client(window)) and size[0]*size[1] > self.size[0]*self.size[1]/10}
+        if not shown:
+            return None
+        window, size = max(shown.items(), key=lambda entry: entry[1][0]*entry[1][1])
+        if abs(size[0]*self.size[1]/(size[1]*self.size[0])-1) < .02:
+            self.seen = None
+            return None
+        if self.seen != size:
+            self.seen = size
+            return None
+        self.seen = None
+        if self.left:
+            return None
+        was = (f'The game window became {size[0]} x {size[1]}: in that shape the HUD and the cutscenes are blurred '
+               'in the headset.')
+        if self.put_back == self.most:
+            self.left = True
+            return f'{was} Spidy leaves it so now.'
+        self.put_back += 1
+        self.place(window)
+        return f'{was} It is {self.size[0]} x {self.size[1]} again.'
 
 
 def pending(backup=BACKUP):

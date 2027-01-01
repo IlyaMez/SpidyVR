@@ -79,6 +79,32 @@ class DesktopViewTests(unittest.TestCase):
         narrow=display.small_window(1000,2000)
         self.assertEqual((narrow['WindowWidth'],narrow['WindowHeight']),(1000,562))
 
+    def test_window_out_of_shape_is_put_back_until_the_player_insists(self):
+        class Window(display.HeldWindow):
+            """The game's picture at `now`, and a message box of the game's."""
+            now,placed=(1920,1080),0
+            def client(self,window): return self.now if window==1 else (420,180)
+            def place(self,window):
+                assert window==1
+                self.now,self.placed=self.size,self.placed+1
+        held=Window(display.small_window(2560,1440),lambda:[2,1])
+        self.assertEqual((held.size,held.corner),((1920,1080),(320,180)))
+        self.assertIsNone(held.look())
+        # Another size of the same shape is the player's own, and a minimized window shows nothing.
+        held.now=(1280,720); self.assertEqual((held.look(),held.look()),(None,None))
+        held.now=None; self.assertIsNone(held.look()); self.assertIsNone(held.look())
+        # Windows snaps it to half the monitor: one look may be the middle of a drag, the second puts it back.
+        for turn in range(3):
+            held.now=(1276,1321)
+            self.assertIsNone(held.look()); self.assertEqual(held.placed,turn)
+            self.assertIn('1276 x 1321',held.look()); self.assertEqual((held.placed,held.now),(turn+1,(1920,1080)))
+        # Still being dragged: no two looks alike.
+        for width in (1300,1400,1500):
+            held.now=(width,1321); self.assertIsNone(held.look())
+        held.now=(1276,1321); held.look()
+        self.assertIn('leaves it',held.look())
+        self.assertEqual((held.look(),held.look(),held.placed,held.put_back),(None,None,3,3))
+
     def test_launch_saves_the_users_settings_once_and_restores_them(self):
         registry=FakeRegistry(USER)
         written=display.prepare_launch(registry=registry,backup=self.backup,screen=(3440,1440))
@@ -598,19 +624,18 @@ class LauncherTests(unittest.TestCase):
 
     def test_render_memory_module_retries_a_starting_process_but_not_its_own_refusal(self):
         exports=dict(SpidyRenderMemoryStart=0x1000,SpidyRenderMemoryStop=0x2000,SpidyRenderMemoryData=0x3000,
-                     SpidyScenePool=0x4000,SpidyScenePoolData=0x5000)
+                     SpidyScenePools=0x4000,SpidyScenePoolData=0x5000)
         with patch.object(launcher,'open_process',side_effect=[0,5,5,5]), \
              patch.object(launcher,'load_module',side_effect=[StopIteration(),OSError('refused'),(exports,'hash')]), \
              patch.object(launcher,'call_remote',return_value=0) as called,patch.object(launcher,'close') as closed, \
              patch.object(launcher.time,'sleep') as slept:
             self.assertEqual(launcher.enlarge_render_memory(42),exports)
-        # The ring, then the larger slot pool; a pool of the game's own size asks for nothing.
-        self.assertEqual(called.mock_calls,[call(5,0x1000,launcher.RENDER_RING_MB),
-                                            call(5,0x4000,launcher.SCENE_POOL_PERCENT)])
+        # The scene's larger pools, then the ring whose making raises them.
+        self.assertEqual(called.mock_calls,[call(5,0x4000),call(5,0x1000,launcher.RENDER_RING_MB)])
         with patch.object(launcher,'open_process',return_value=5), \
              patch.object(launcher,'load_module',return_value=(exports,'hash')), \
              patch.object(launcher,'call_remote',return_value=0) as called,patch.object(launcher,'close'):
-            launcher.enlarge_render_memory(42,scene_pool=0)
+            launcher.enlarge_render_memory(42,scene_pools=False)
         called.assert_called_once_with(5,0x1000,launcher.RENDER_RING_MB)
         self.assertEqual(slept.mock_calls,[call(.05)]*3)
         self.assertEqual(closed.mock_calls,[call(5)]*3) # every handle that was opened

@@ -337,7 +337,7 @@ on a vent cap), October 6 (`reports/body-probe*.json`, images in
 The bots in reach were in `BotStatePlayCinematicGame` (a scripted scene): they
 lost health but played no reaction. No free-roaming thug came within reach in
 these sessions (bots are scarce in free roam; see
-[WEB-GRAB.md](WEB-GRAB.md#bots-built-not-yet-verified-in-the-game)). A
+[WEB-GRAB.md](WEB-GRAB.md#bots-the-games-flight-steered-by-the-web)). A
 throwable trash can ignored a kMelee blow of 1000 from 95 m: props refuse melee
 damage, and punching props does nothing yet.
 

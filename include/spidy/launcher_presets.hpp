@@ -32,6 +32,8 @@ inline constexpr std::string_view personalProfileSettings[] = {
     "air_fists",
     "enemy_types", // the player's choice, not a preset's: a preset tunes how Spidy moves
     "near_clip_mm",
+    "quick_walk", // how the player walks, not how Spidy swings
+    "weapon_pull",
     "seated",
     "web_angle_degrees",
     "wrist_shooters",

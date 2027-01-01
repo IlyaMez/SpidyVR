@@ -212,8 +212,15 @@ constexpr float crawlRoom = 1.2f, crawlSettleSeconds = .4f;
 // for a roof seen no higher than ductRoof over the feet, and once one has
 // been it holds for the rest of that crawl, through a part of a duct the rays
 // miss. Elsewhere the ray's own roof (headClearance under it) is the only
-// limit, as it is on foot.
-constexpr float ductRoof = 1.5f;
+// limit, as it is on foot. The ducts of the first mission's building have
+// theirs 1.50 m up, a hair over or under as it is measured.
+//
+// And where the game says so itself it is a duct from the first frame, with
+// no roof seen and no settling to wait for: a volume of the level's makers
+// keeps the hero crawling there (game_swing::Data::kept). A save loaded in
+// the first mission's upper duct, whose roof no ray meets, had the eyes out
+// through it until he dropped from its end (January 1).
+constexpr float ductRoof = 1.55f;
 // A duct's crawl unseen for less than crawlGapSeconds is still that crawl: a
 // hitch makes one of the swing's samples too old to use, and the head shot up
 // through the attic's roof on it. And where a brace or a strut crosses the
@@ -227,18 +234,36 @@ class FloorCrawlRoof {
     // last. roof: how far the head's ray found the surface over the feet (0
     // for none). Returns how much room the head has over the feet in the
     // crawl (headClearance of it kept free), 0 for no cap.
-    float update(bool crawling, float seconds, float roof) {
+    //
+    // still: off that floor, the game's crawl goes on (game_swing::Data::duct):
+    // from a duct's floor over its shaft's walls (onWall), and round the edge
+    // between the two, where the game turns the hero for half a second or more
+    // on neither. The floor at the shaft's other end is the duct's again: the
+    // upper duct in the first mission begins under a roof no ray meets from
+    // either side, and the eyes stood out through it, 1.7 m up, for a second
+    // and a half before one was seen; round the shaft's edges they rose as far
+    // (December 31). On the shaft's wall the ray's roof is the only limit.
+    //
+    // kept: the game keeps him crawling where he is, which makes it a duct.
+    float update(bool crawling, float seconds, float roof, bool still = false, bool onWall = false,
+                 bool kept = false) {
         const float step = std::isfinite(seconds) ? std::clamp(seconds, 0.f, .1f) : 0.f;
         if (!crawling) {
-            if (cap_ <= 0 || (gap_ += step) > crawlGapSeconds)
+            lost_ = still ? 0 : lost_ + step;
+            wall_ = still && onWall ? wall_ + step : 0;
+            if (!duct_ || lost_ > crawlGapSeconds)
                 *this = {};
+            else if (wall_ > crawlGapSeconds)
+                cap_ = clear_ = 0;
+            else if (still && !onWall && cap_ <= 0)
+                cap_ = crawlRoom;
             return cap_;
         }
-        gap_ = 0;
+        lost_ = wall_ = 0;
         held_ += step;
         const bool roofed = std::isfinite(roof) && roof > 0;
-        duct_ = duct_ || (roofed && roof <= ductRoof);
-        if (held_ < crawlSettleSeconds || !duct_)
+        duct_ = duct_ || kept || (roofed && roof <= ductRoof);
+        if ((held_ < crawlSettleSeconds && !kept) || !duct_)
             return 0;
         const float room = roofed ? std::min(roof, crawlRoom) : crawlRoom;
         if (cap_ <= 0 || room <= cap_) {
@@ -249,13 +274,13 @@ class FloorCrawlRoof {
         }
         return cap_;
     }
-    // The crawl has had a duct's roof over it.
+    // The crawl has been a duct's: its roof seen over it, or the game's word.
     bool duct() const {
         return duct_;
     }
 
   private:
-    float held_{}, gap_{}, clear_{}, cap_{};
+    float held_{}, lost_{}, wall_{}, clear_{}, cap_{};
     bool duct_{};
 };
 // On the game's crawl the stick goes along the game camera's own look laid

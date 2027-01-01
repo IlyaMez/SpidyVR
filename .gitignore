@@ -11,3 +11,5 @@ __pycache__/
 # The phone's songs, in a checkout the launcher's folder (phone_music.hpp).
 /Music/
 .idea/
+# Which enemies guard: the game writes it beside the launcher at its first start (game_guard.hpp).
+/guard.txt

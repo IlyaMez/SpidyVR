@@ -1,13 +1,15 @@
 #include "spidy/web_visual.hpp"
+#include "spidy/blow_sign.hpp"
 #include "spidy/gadget_wheel.hpp"
 #include "spidy/overlay_text.hpp"
+#include "spidy/sense_badge.hpp"
 #include "spidy/soft_shapes.hpp"
 #include "spidy/tech_marks.hpp"
 #include <string>
 
 namespace spidy {
 namespace {
-using soft::perpendicular, soft::quad, soft::softArc, soft::softBar, soft::softTriangle;
+using soft::perpendicular, soft::quad, soft::softArc, soft::softBar, soft::softPolygon, soft::softTriangle;
 constexpr float pi = 3.14159265f;
 constexpr float braid = .075f; // metres per visible twist of the strand
 Vec3 mix(Vec3 a, Vec3 b, float t) {
@@ -104,6 +106,10 @@ struct Flat {
         return {x * s, y * s};
     }
 };
+// Where a blow's count goes, from the burst's middle: up and to the right.
+Flat impactCount(float reach, float width, float height) {
+    return {reach * .55f + width * .5f, reach * .62f + height * .5f};
+}
 // One printed mark, flat across the line of sight. Its shapes are placed in
 // its own plane (x to the viewer's right, y up, metres from its centre),
 // sized and turned as a whole by `place`, and laid down a plate at a time by
@@ -178,10 +184,36 @@ class Print {
     void triangle(Flat a, Flat b, Flat c, Vec3 color) {
         softTriangle(out_, {world(a), world(b), world(c)}, view_, tint(color), 1, grow_, soft());
     }
+    // A slab with its corners at a, b, c and d, in order round it.
+    void slab(Flat a, Flat b, Flat c, Flat d, Vec3 color) {
+        softPolygon<4>(out_, {world(a), world(b), world(c), world(d)}, view_, tint(color), 1, grow_, soft());
+    }
+    // A brush's stroke through `points`, `halves` to either side at each: a
+    // round start, and an end cut square for what goes on from it.
+    void ribbon(std::span<const Flat> points, std::span<const float> halves, Vec3 color) {
+        if (points.size() < 2 || halves.size() < points.size())
+            return;
+        const Vec3 c = tint(color);
+        std::array<Vertex, 4> last{}, next{};
+        for (size_t i = 0; i < points.size(); ++i) {
+            const Vec3 way = world(points[std::min(i + 1, points.size() - 1)]) - world(points[i ? i - 1 : 0]);
+            const Vec3 at = world(points[i]), side = normalized(cross(way, view_));
+            const float h = halves[i] * scale_ + grow_;
+            const float across[4] = {-h - soft(), -h, h, h + soft()};
+            for (size_t k = 0; k < 4; ++k)
+                next[k] = {at + side * across[k], c, k % 3 ? 1.f : 0.f};
+            for (size_t k = 0; i && k < 3; ++k)
+                quad(out_, last[k], next[k], next[k + 1], last[k + 1]);
+            last = next;
+        }
+        dot(world(points.front()), halves.front() * scale_ + grow_, c);
+    }
     // A burst: a star of `points` spikes from radius `inner` out to `outer`,
-    // each its own length and lean by `seed`.
-    void star(Flat at, float inner, float outer, int points, float seed, Vec3 color) {
-        disc(at, inner, color);
+    // each its own length and lean by `seed`; `open`: the spikes alone, for
+    // what is in the middle to be seen.
+    void star(Flat at, float inner, float outer, int points, float seed, Vec3 color, bool open = false) {
+        if (!open)
+            disc(at, inner, color);
         const float step = 2 * pi / static_cast<float>(points);
         const auto on = [&](float angle, float radius) {
             return Flat{at.x + std::cos(angle) * radius, at.y + std::sin(angle) * radius};
@@ -194,6 +226,8 @@ class Print {
                      on(middle + step * .56f, inner * .96f), color);
         }
     }
+    // A gloved fist (below), knuckles toward `way`, a unit vector.
+    void fist(Flat at, Flat way, float size);
     // Lettering in the overlay's stroke font, leaning as italics do, from
     // the left end of its baseline.
     static constexpr float lean = .18f;
@@ -391,17 +425,16 @@ void appendAimMarker(std::vector<Vertex>& out, const AimMarker& marker, Vec3 vie
         break;
     }
     case AimMark::target: {
-        // Three arcs around the target, turning, each with a claw pointing in
-        // at it; while the ring locks on it closes in from wider. The right
-        // hand's ring is a little wider and turned between the left's arcs,
-        // so both hands' rings on one target stay apart.
+        // Three bold claws closed on the target, turning; while they lock on
+        // they close in from wider. The right hand's are a little wider and
+        // turned between the left's, so both hands' on one target stay apart.
         const float lock = std::isfinite(marker.lock) ? std::clamp(marker.lock, 0.f, 1.f) : 1.f;
         const float closing = lock * lock * (3 - 2 * lock);
-        const float size = std::max(std::isfinite(marker.radius) ? marker.radius * 1.15f : 0.f, 13 * px);
-        const float r = size * (marker.hand ? 1.15f : 1.f) * (1 - .25f * squeeze) * (1 + .8f * (1 - closing));
+        const float r = AimMarker::targetPixels * px * (marker.hand ? 1.45f : 1.f) * (1 - .25f * squeeze) *
+                        (1 + 1.2f * (1 - closing));
         const float spin = (std::isfinite(marker.spin) ? marker.spin : 0.f) + (marker.hand ? pi / 3 : 0.f);
-        const float halfWidth = 1.2f * px, claw = std::clamp(r * .2f, 4.5f * px, 10 * px);
-        constexpr float span = 75 * pi / 180;
+        const float halfWidth = 2.1f * px, claw = r * .42f;
+        constexpr float span = 72 * pi / 180;
         for (const bool shadow : {true, false}) {
             for (int i = 0; i < 3; ++i) {
                 const float middle = pi / 2 + spin + 2 * pi * i / 3;
@@ -409,11 +442,11 @@ void appendAimMarker(std::vector<Vertex>& out, const AimMarker& marker, Vec3 vie
                 const Vec3 outward = right * std::cos(middle) + up * std::sin(middle);
                 const Vec3 across = right * -std::sin(middle) + up * std::cos(middle);
                 const Vec3 base = c + outward * (r - halfWidth);
-                softTriangle(out, {base + across * (claw * .55f), base - outward * claw, base - across * (claw * .55f)},
+                softTriangle(out, {base + across * (claw * .62f), base - outward * claw, base - across * (claw * .62f)},
                              view, shadow ? shadowColor : color, opacity * (shadow ? shadowAlpha : 1),
                              shadow ? shade : 0, shadow ? shadowSoft : soft);
             }
-            dot(shadow, light, 1, 1.8f * px);
+            dot(shadow, light, 1, 2.4f * px);
         }
         break;
     }
@@ -573,6 +606,16 @@ void combat_lesson::appendLesson(std::vector<Vertex>& out, const View& view, Vec
                        plate::yellow);
         });
 }
+Vec3 inFront(Vec3 point, Vec3 head, float depth) {
+    const Vec3 way = head - point;
+    const float far = length(way);
+    return finite(way) && far > 1e-3f && std::isfinite(depth) && depth > 0
+               ? point + way * (std::min(depth, far * .5f) / far)
+               : point;
+}
+float impactReach(BlowKind kind, float strength) {
+    return kind == BlowKind::Finisher ? .3f : kind != BlowKind::Hit ? .21f : .11f + .08f * strength;
+}
 void appendImpact(std::vector<Vertex>& out, const ImpactView& impact, Vec3 viewer, float pixelAngle,
                   UiStyle style) {
     if (style == UiStyle::tech)
@@ -589,25 +632,27 @@ void appendImpact(std::vector<Vertex>& out, const ImpactView& impact, Vec3 viewe
     const Vec3 up = cross(view, right);
     const float strength = std::isfinite(impact.strength) ? std::clamp(impact.strength, 0.f, 1.f) : 0.f;
     const bool finisher = impact.kind == BlowKind::Finisher, heavy = impact.kind != BlowKind::Hit;
-    // How far the burst reaches; a jab's is the size of the fist, a
-    // finisher's of his chest.
-    const float reach = finisher ? .26f : heavy ? .16f : .07f + .08f * strength;
+    const float reach = impactReach(impact.kind, strength);
     const int pose = static_cast<int>(impact.age / plate::pose);
     // Each blow's burst is its own drawing, by where it landed.
     const float seed = impact.point.x * 3.1f + impact.point.y * 5.3f + impact.point.z * 7.7f;
     Print print(out, impact.point, right, up, view, pixelAngle * distance);
-    // The star: small, then whole; a finisher's a third pose, wider yet. Each
-    // pose is drawn anew. A called blow's is out of register. A finisher's
-    // star is the smaller share of its reach: an arm's length away it must
-    // not fill the view; its lines carry the rest.
+    // The star: whole at once, with the blow, then a pose wider; a finisher's
+    // a third pose, wider yet. (It came up small and was whole a twelfth of a
+    // second after the fist had landed.) Each pose is drawn anew. A called
+    // blow's is out of register. A finisher's star is the smaller share of
+    // its reach: an arm's length away it must not fill the view; its lines
+    // carry the rest.
     if (pose < (finisher ? 3 : 2)) {
-        const float outer = reach * (finisher ? .6f : .75f) * (pose == 0 ? .6f : pose == 1 ? 1.f : 1.15f);
+        const float outer = reach * (finisher ? .6f : .75f) * (pose == 0 ? .95f : pose == 1 ? 1.12f : 1.2f);
         const int points = finisher ? 13 : heavy ? 11 : 9;
         const float turned = seed + static_cast<float>(pose);
         const Vec3 body = heavy ? plate::red : plate::yellow, heart = heavy ? plate::yellow : plate::paper;
+        // On its last pose it is open: the fist is in the middle of it.
+        const bool open = pose == (finisher ? 2 : 1);
         print.layers(outer * .045f, 0, {}, impact.called ? outer * plate::misprint : 0, [&] {
-            print.star({}, outer * .5f, outer, points, turned, body);
-            print.star({}, outer * .26f, outer * .56f, points, turned, heart);
+            print.star({}, outer * .5f, outer, points, turned, body, open);
+            print.star({}, outer * (open ? .5f : .26f), outer * (open ? .74f : .56f), points, turned, heart, open);
         });
     }
     // Then its lines, thrown clear of where the star was: a pose for a jab,
@@ -641,11 +686,39 @@ void appendImpact(std::vector<Vertex>& out, const ImpactView& impact, Vec3 viewe
         const std::string text = "X" + std::to_string(std::min(impact.count, 999));
         const float height = (finisher ? .06f : .042f) * std::clamp(distance / .7f, .8f, 2.5f);
         const float width = textWidth(text, height) + Print::lean * height;
-        print.place(land.scale, land.turn + 8 * plate::degree, {0, reach * .6f + .05f + height * .5f});
+        print.place(land.scale, land.turn + 8 * plate::degree, impactCount(reach, width, height));
         print.layers(height * .06f, height * .1f, finisher ? plate::red : plate::ink,
                      land.hit ? height * plate::misprint : 0,
                      [&] { print.text(text, {width * -.5f, height * -.5f}, height, .2f, plate::yellow); });
     }
+}
+// The fist of a called blow's sign, seen from its back, knuckles toward `way`,
+// `size` from its middle to them: a red glove keyed in ink.
+void Print::fist(Flat at, Flat way, float size) {
+    const Flat side{-way.y, way.x};
+    const auto on = [&](float x, float y) { return at + way * (x * size) + side * (y * size); };
+    // A cuff, the back of the hand and four curled fingers.
+    layers(size * .13f, 0, {}, 0, [&] {
+        line(on(-1.05f, -.2f), on(-1.05f, .2f), size * .26f, plate::red);
+        for (const float y : {-.34f, 0.f, .34f})
+            line(on(-.45f, y), on(.3f, y), size * .4f, plate::red);
+        for (int i = 0; i < 4; ++i)
+            line(on(.3f, -.54f + .36f * static_cast<float>(i)), on(.72f, -.54f + .36f * static_cast<float>(i)),
+                 size * .21f, plate::red);
+    });
+    // The lines between the fingers and at the cuff, and a light on each
+    // knuckle.
+    layers(0, 0, {}, 0, [&] {
+        for (int i = 0; i < 3; ++i)
+            line(on(.42f, -.36f + .36f * static_cast<float>(i)), on(.9f, -.36f + .36f * static_cast<float>(i)),
+                 size * .045f, plate::ink);
+        line(on(-.8f, -.5f), on(-.8f, .5f), size * .045f, plate::ink);
+    });
+    layers(0, 0, {}, 0, [&] {
+        for (int i = 0; i < 4; ++i)
+            line(on(.2f, -.54f + .36f * static_cast<float>(i)), on(.3f, -.54f + .36f * static_cast<float>(i)),
+                 size * .05f, plate::paper);
+    });
 }
 void appendCue(std::vector<Vertex>& out, const CueView& cue, Vec3 viewer, float pixelAngle, UiStyle style) {
     if (style == UiStyle::tech)
@@ -661,89 +734,77 @@ void appendCue(std::vector<Vertex>& out, const CueView& cue, Vec3 viewer, float 
     right = length(right) > .1f ? normalized(right) : perpendicular(view);
     const Vec3 up = cross(view, right);
     const bool called = cue.way != CueWay::None, finisher = called && cue.finisher;
-    // The ring's radius: an arm's length away the mark is a hand wide;
-    // farther off it keeps most of its size on screen.
-    const float size = (finisher ? .13f : .1f) * std::clamp(distance / .9f, 1.f, 5.f);
     const int pose = static_cast<int>(cue.age / plate::pose);
     Print print(out, cue.point, right, up, view, pixelAngle * distance);
+    const float size = blow_sign::sizeOf(distance, called, finisher);
     if (!called) {
-        // Nothing called: a target and no more. A look's mark is a thin
-        // ring; a lock's is bolder, with four ticks in from it, a little off
-        // level. Either snaps on, a pose wide and a pose short.
-        print.place(pose == 0 ? 1.16f : pose == 1 ? .95f : 1.f, -12 * plate::degree);
-        const float half = size * (cue.locked ? .022f : .014f);
-        print.layers(size * .022f, 0, {}, 0, [&] {
-            print.ring({}, size, half, plate::paper);
-            for (int i = 0; cue.locked && i < 4; ++i) {
+        // Nothing called: this one, and no more. Four darts in at his heart,
+        // paper for a look and red for a lock, which has closed on it. They
+        // snap on, a pose wide and a pose short.
+        print.place(pose == 0 ? 1.6f : pose == 1 ? .86f : 1.f, 0);
+        const float near = cue.locked ? .34f : .5f;
+        const Vec3 fill = cue.locked ? plate::red : plate::paper;
+        print.layers(size * .1f, size * .1f, cue.locked ? plate::paper : plate::cyan, 0, [&] {
+            for (int i = 0; i < 4; ++i) {
                 const float angle = pi / 4 + pi / 2 * static_cast<float>(i);
-                const Flat way{std::cos(angle), std::sin(angle)};
-                print.line(way * (size * .72f), way * size, half, plate::paper);
+                const Flat way{std::cos(angle), std::sin(angle)}, side{-way.y * size, way.x * size};
+                const Flat tip = way * (size * near), notch = way * (size * (near + .46f));
+                const Flat back = way * (size * (near + .58f));
+                print.triangle(tip, back + side * .34f, notch, fill);
+                print.triangle(tip, notch, back - side * .34f, fill);
             }
         });
         return;
     }
+    // A call: the swung arrow, its name, and the fist that goes along it. It
+    // lands out of register, then boils as a held drawing does: drawn in
+    // three slightly different places, two poses each.
     const Landing land = landing(cue.age);
-    const Vec3 fill = finisher ? plate::yellow : plate::paper, second = finisher ? plate::red : plate::cyan;
-    // The ring: what is left of the flow's time, running down clockwise from
-    // the top a notch at a time, over a thin ink track that stays whole.
-    const float left = std::clamp(cue.left, 0.f, 1.f);
-    print.place(land.scale, land.turn);
-    if (finisher) {
-        // The finisher's is a burst's edge: a zigzag, a stroke to a notch.
-        constexpr int strokes = 28;
-        const auto corner = [&](int i) {
-            const float angle = pi / 2 - 2 * pi * static_cast<float>(i) / strokes;
-            return Flat{std::cos(angle), std::sin(angle)} * (size * (i % 2 ? 1.14f : .96f));
-        };
-        const int shown = static_cast<int>(std::ceil(left * strokes));
-        print.layers(size * .03f, 0, {}, 0, [&] {
-            for (int i = shown; i < strokes; ++i)
-                print.line(corner(i), corner(i + 1), size * .012f, plate::ink, i == shown);
-            for (int i = 0; i < shown; ++i)
-                print.line(corner(i), corner(i + 1), size * .045f, second, i == 0);
-        });
-    } else {
-        const float turn = 2 * pi * std::ceil(left * 48) / 48;
-        print.layers(size * .03f, 0, {}, 0, [&] {
-            print.ring({}, size, size * .012f, plate::ink);
-            // Angles run from the mark's right toward its top: clockwise
-            // from the top is downward from pi / 2.
-            print.ring({}, size, size * .05f, second, pi / 2 - turn, pi / 2);
-        });
-    }
-    // The arrow: a marker's stroke with a hard drop, pointing the way the
-    // fist must travel. It comes in from outside the ring, on the side the
-    // fist comes from, and ends at his middle. It lands out of register, and
-    // then boils as a held drawing does: drawn in three slightly different
-    // places, two poses each.
-    Flat way{0, -1};
-    switch (cue.way) {
-    case CueWay::Left:
-        way = {-1, 0};
-        break;
-    case CueWay::Right:
-        way = {1, 0};
-        break;
-    case CueWay::Up:
-        way = {0, 1};
-        break;
-    default:
-        break;
-    }
-    const Flat across{-way.y, way.x};
+    Vec3 fill = finisher ? plate::yellow : plate::paper;
+    const Vec3 second = finisher ? plate::red : plate::cyan;
     struct Boil {
         float turn;
         Flat shift;
     };
     static constexpr Boil boils[3] = {{0, {}}, {-.8f, {.015f, .022f}}, {.7f, {-.022f, -.015f}}};
     const Boil& boil = boils[pose < 3 ? 0 : (pose / 2) % 3];
+    // The flow is about to end: it blinks, two poses and two.
+    if (cue.left < blow_sign::hurry && pose >= 3 && (pose / 2) % 2)
+        fill = second;
+    const auto flat = [&](blow_sign::Point p) { return Flat{p.x * size, p.y * size}; };
+    const blow_sign::Arrow arrow = blow_sign::arrow(cue.way);
+    std::array<Flat, blow_sign::Arrow::count> points{};
+    std::array<float, blow_sign::Arrow::count> halves{};
+    for (size_t i = 0; i < points.size(); ++i) {
+        points[i] = flat(arrow.points[i]);
+        halves[i] = arrow.halves[i] * size;
+    }
     print.place(land.scale, land.turn + boil.turn * plate::degree, boil.shift * size);
-    print.layers(size * .04f, size * .06f, second, land.hit ? size * plate::misprint : 0, [&] {
-        const Flat tip = way * (size * .3f), tail = way * (size * -1.3f), neck = way * (size * -.11f);
-        print.line(tail, tip, size * .085f, fill);
-        print.line(tip, neck + across * (size * .4f), size * .085f, fill, false);
-        print.line(tip, neck - across * (size * .4f), size * .085f, fill, false);
+    print.layers(size * .055f, size * .085f, second, land.hit ? size * plate::misprint : 0, [&] {
+        print.ribbon(points, halves, fill);
+        print.triangle(flat(arrow.tip), flat(arrow.barbs[0]), flat(arrow.notch), fill);
+        print.triangle(flat(arrow.tip), flat(arrow.notch), flat(arrow.barbs[1]), fill);
     });
+    const blow_sign::Name name = blow_sign::nameOf(cue.way);
+    const char* word = blow_sign::wordOf(cue.way);
+    const float height = fittedHeight(word, name.height * size, name.room * size);
+    const float width = textWidth(word, height) + Print::lean * height;
+    const Flat from = flat(name.at) - Flat{name.centred ? width * .5f : 0.f, 0};
+    print.layers(height * .1f, height * .12f, finisher ? plate::red : plate::ink, 0,
+                 [&] { print.text(word, from, height, .22f, plate::yellow); });
+    // The fist, once the arrow has landed: held at each place a pose long.
+    if (pose < 3)
+        return;
+    const auto fist = blow_sign::fist((static_cast<float>(pose - 3) + .5f) * plate::pose);
+    if (!fist.shown)
+        return;
+    const auto place = blow_sign::along(cue.way, fist.t);
+    const float seed = static_cast<float>(pose);
+    if (fist.hit)
+        print.layers(size * .04f, 0, {}, 0, [&] {
+            print.star(flat(place.at), size * .4f, size * .86f, 9, seed, finisher ? plate::red : plate::yellow);
+        });
+    print.fist(flat(place.at), {place.way.x, place.way.y}, size * (fist.hit ? .44f : .4f));
 }
 void appendKnockout(std::vector<Vertex>& out, const KnockoutView& knockout, Vec3 viewer, float pixelAngle,
                     UiStyle style) {
@@ -912,20 +973,34 @@ void senseLines(Print& print, float s, Vec3 color, float width = 1, float reach 
         print.line(p[2], p[3], half, color, false);
     }
 }
-// The ring that closes on the blow, `left` 1..0 of the warning's time; in its
-// last notch a burst's edge, yellow: now.
-void senseRing(Print& print, float s, float left) {
-    if (left <= 1.f / 8 + 1e-4f) {
+// The ring that closes on the blow, `left` 1..0 of the warning's time, in the
+// answer's colour; in its last notch a burst's edge, yellow: now.
+void senseRing(Print& print, float s, float left, Vec3 color) {
+    if (sense_badge::landing(left)) {
         constexpr int strokes = 22;
         const auto corner = [&](int i) {
             const float angle = pi / 2 - 2 * pi * static_cast<float>(i) / strokes;
             return Flat{std::cos(angle), std::sin(angle)} * (s * (i % 2 ? 1.16f : .98f));
         };
         for (int i = 0; i < strokes; ++i)
-            print.line(corner(i), corner(i + 1), .05f * s, plate::yellow, i == 0);
+            print.line(corner(i), corner(i + 1), .07f * s, plate::yellow, i == 0);
         return;
     }
-    print.ring({}, s * (1.02f + .55f * left), .035f * s, plate::paper);
+    print.ring({}, s * sense_badge::ringOf(left), .065f * s, color);
+}
+// The slab across the ring's foot with what to do on it.
+void senseSlab(Print& print, SenseAnswer answer, float s, Vec3 color, float misprint) {
+    const char* word = sense_badge::wordOf(answer);
+    const float height = sense_badge::wordHeight * s, width = textWidth(word, height) + Print::lean * height;
+    const float middle = sense_badge::slab * s, high = sense_badge::slabHalf * s;
+    const float wide = width * .5f + sense_badge::margin * s, lean = Print::lean * high;
+    print.layers(.05f * s, .075f * s, plate::ink, misprint, [&] {
+        print.slab({-wide - lean, middle - high}, {wide - lean, middle - high}, {wide + lean, middle + high},
+                   {-wide + lean, middle + high}, color);
+    });
+    const Vec3 letters = color.y < .3f ? plate::paper : plate::ink;
+    print.layers(0, 0, {}, 0,
+                 [&] { print.text(word, {width * -.5f, middle - height * .5f}, height, .21f, letters); });
 }
 // The held drawing's boil: three places, two poses each, once it has landed.
 struct SenseBoil {
@@ -936,8 +1011,8 @@ SenseBoil senseBoil(int pose) {
     static constexpr SenseBoil boils[3] = {{0, {}}, {-1.2f, {.02f, .03f}}, {1, {-.03f, -.02f}}};
     return boils[pose < 3 ? 0 : (pose / 2) % 3];
 }
-// One Spider-Sense mark: its ring, its lines (a jump's under a chevron), or
-// as a counter breaks it.
+// One Spider-Sense mark: its ring, its lines (a jump's under a chevron) and
+// its slab, or as a counter breaks it.
 void senseMark(Print& print, SenseAnswer answer, float s, float left, bool timed, float age, float broken) {
     const Vec3 color = senseColor(answer);
     if (broken >= 0) {
@@ -961,7 +1036,7 @@ void senseMark(Print& print, SenseAnswer answer, float s, float left, bool timed
     // The ring stands still while the lines boil.
     print.place(land.scale, land.turn);
     if (timed)
-        print.layers(.03f * s, 0, {}, 0, [&] { senseRing(print, s, std::clamp(left, 0.f, 1.f)); });
+        print.layers(.045f * s, 0, {}, 0, [&] { senseRing(print, s, std::clamp(left, 0.f, 1.f), color); });
     const SenseBoil boil = senseBoil(static_cast<int>(age / plate::pose));
     print.place(land.scale, land.turn + boil.turn * plate::degree, boil.shift * s);
     print.layers(.035f * s, .055f * s, plate::ink, land.hit ? plate::misprint * s : 0, [&] {
@@ -971,6 +1046,11 @@ void senseMark(Print& print, SenseAnswer answer, float s, float left, bool timed
             print.line({0, .86f * s}, {.22f * s, .66f * s}, .06f * s, plate::paper, false);
         }
     });
+    // The slab stands still, over them both.
+    print.place(land.scale, land.turn);
+    const bool now = timed && sense_badge::landing(left);
+    senseSlab(print, answer, s, !now ? color : answer == SenseAnswer::Jump ? plate::paper : plate::yellow,
+              land.hit ? plate::misprint * s : 0);
 }
 bool senseShows(SenseAnswer answer, float age, float left, float broken, float pixelAngle) {
     return answer != SenseAnswer::None && std::isfinite(age) && age >= 0 && std::isfinite(left) &&
@@ -986,11 +1066,9 @@ void appendSense(std::vector<Vertex>& out, const SenseView& sense, Vec3 viewer, 
     if (!finite(sense.point) || !finite(viewer) || !(away >= .3f && away <= 60) ||
         !senseShows(sense.answer, sense.age, sense.left, sense.broken, pixelAngle))
         return;
-    // An arm's length away the mark is a hand wide; farther off it keeps
-    // most of its size on screen (six degrees across). It stands clear over
-    // his head.
-    const float s = .055f * std::clamp(away / .9f, 1.4f, 9.f);
-    const Vec3 centre = sense.point + Vec3{0, .14f + .5f * s, 0};
+    // It stands clear over his head, or lower for one close by.
+    const float s = sense_badge::sizeOf(away);
+    const Vec3 centre = sense_badge::placeOf(sense.point, s, viewer, sense.gaze);
     const float distance = length(viewer - centre);
     if (!(distance >= .15f))
         return;
@@ -1016,7 +1094,7 @@ void appendSenseSight(std::vector<Vertex>& out, const SenseSightView& view, Pose
         return;
     const Vec3 way = (right * view.sight.x + up * view.sight.y) / across;
     // A metre off, upright as the view is.
-    constexpr float distance = 1, s = .032f;
+    constexpr float distance = 1, s = sense_badge::sightSize;
     const auto at = [&](float angle) {
         return head.position + (forward * std::cos(angle) + way * std::sin(angle)) * distance;
     };

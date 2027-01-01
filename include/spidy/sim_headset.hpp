@@ -13,7 +13,7 @@
 namespace spidy::sim {
 inline constexpr wchar_t mappingName[] = L"Local\\SpidySimHeadset";
 inline constexpr uint32_t magic = 0x48535053; // "SPSH"
-inline constexpr uint32_t version = 1;
+inline constexpr uint32_t version = 3;
 
 struct Pose7 {
     float x, y, z, qx, qy, qz, qw;
@@ -41,9 +41,13 @@ struct Input {
     uint32_t focused;
     // Raised by one for each recentring.
     uint32_t recenters;
-    // Raised by one for each picture asked for: `picturePath`.0 and .1 (left, right).
+    // Raised by one for each picture asked for: `picturePath`.0 and .1 (left, right),
+    // and .2 for the layer the HUD is on, in a frame with one.
     uint32_t pictures;
     char picturePath[260];
+    // Each of its pixels the mean of so many a side. 0 or 1: all of them.
+    uint32_t pictureShrink;
+    uint32_t reserved;
 };
 enum Layer : uint32_t { layerNone, layerProjection = 1, layerScreen = 2, layerHud = 4 };
 struct Output {
@@ -62,10 +66,18 @@ struct Output {
     // The last game screen (quad layer): its pose and size.
     Pose7 screen;
     float screenSize[2];
+    // The same frame's right view, and the last HUD layer (STEADY HUD): what laying it over the pictures takes.
+    Pose7 rightView;
+    float rightFov[4];
+    Pose7 hud;
+    float hudSize[2];
+    // Pictures copied from their frame: the next can be asked for. picturesDone: their files are written.
+    uint32_t picturesTaken;
+    uint32_t reserved;
 };
 struct Shared {
     Input input;
     Output output;
 };
-static_assert(sizeof(HandInput) == 52 && sizeof(Input) == 432 && sizeof(Output) == 152);
+static_assert(sizeof(HandInput) == 52 && sizeof(Input) == 440 && sizeof(Output) == 240);
 } // namespace spidy::sim

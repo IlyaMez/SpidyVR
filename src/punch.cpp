@@ -35,7 +35,46 @@ float topOf(const PunchTarget& t) {
 }
 } // namespace
 
+namespace {
+// The point of the line from a to b nearest to p.
+Vec3 nearestOn(Vec3 a, Vec3 b, Vec3 p) {
+    const Vec3 along = b - a;
+    const float n = dot(along, along);
+    return n < 1e-8f ? a : a + along * std::clamp(dot(p - a, along) / n, 0.f, 1.f);
+}
+// The same as sweepCapsule for a capsule that lies any way: stepped along the
+// travel, a quarter of the reach at a time, and closed in on.
+bool sweepLying(Vec3 from, Vec3 to, float sphereRadius, const PunchTarget& t, float& share, Vec3& point) {
+    const float r = t.radius + sphereRadius;
+    if (!(r > 1e-3f) || !finite(t.low) || !finite(t.high))
+        return false;
+    const Vec3 d = to - from;
+    const auto off = [&](float s) {
+        const Vec3 at = from + d * s;
+        return length(at - nearestOn(t.low, t.high, at));
+    };
+    const int parts = std::clamp(static_cast<int>(std::ceil(length(d) / (r * .25f))), 1, 64);
+    for (int i = 0; i <= parts; ++i) {
+        float met = static_cast<float>(i) / static_cast<float>(parts);
+        if (off(met) > r)
+            continue;
+        float before = i ? static_cast<float>(i - 1) / static_cast<float>(parts) : 0.f;
+        for (int k = 0; i && k < 12; ++k) {
+            const float half = (before + met) * .5f;
+            (off(half) > r ? before : met) = half;
+        }
+        share = met;
+        const Vec3 centre = from + d * met, axis = nearestOn(t.low, t.high, centre);
+        const Vec3 out = normalized(centre - axis);
+        point = length(out) > .5f ? centre - out * sphereRadius : centre;
+        return true;
+    }
+    return false;
+}
+} // namespace
 bool sweepCapsule(Vec3 from, Vec3 to, float sphereRadius, const PunchTarget& target, float& share, Vec3& point) {
+    if (target.lying)
+        return sweepLying(from, to, sphereRadius, target, share, point);
     const float r = target.radius + sphereRadius, bottom = bottomOf(target), top = topOf(target);
     const Vec3 d = to - from;
     float best = 2;
@@ -159,7 +198,8 @@ void Punches::update(float seconds, const std::array<PunchHand, 2>& in, std::spa
         for (const auto& t : targets) {
             float share{};
             Vec3 point{};
-            if (sweepCapsule(from, to, config_.fistRadius, t, share, point) && share < first) {
+            const float fist = config_.fistRadius + std::clamp(t.assist, 0.f, .5f);
+            if (sweepCapsule(from, to, fist, t, share, point) && share < first) {
                 first = share;
                 hit = &t;
                 at = point;
@@ -172,7 +212,8 @@ void Punches::update(float seconds, const std::array<PunchHand, 2>& in, std::spa
         // into the chin.
         float into = -1;
         for (const float share : {.6f, 1.f}) {
-            const Vec3 aim = hit->feet + Vec3{0, std::max(hit->height * .6f, hit->height * share - .2f), 0};
+            const Vec3 aim = hit->lying ? hit->low + (hit->high - hit->low) * share
+                                        : hit->feet + Vec3{0, std::max(hit->height * .6f, hit->height * share - .2f), 0};
             const Vec3 inward = normalized(aim - at);
             into = std::max(into, length(inward) > .5f ? dot(h.velocity / speed, inward) : 1.f);
         }

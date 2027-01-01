@@ -124,7 +124,7 @@ disassembly, then traced and tried at a street crime with a research DLL:
 | MSVC x64 RTTI: complete object locator at vtable -8 (signature 1, offset, type descriptor, class hierarchy, its own image offset); the hierarchy's base count +8 and base array +0xc; each base names its type descriptor first, whose name is at +0x10 | — | Spidy's scan in the game counted the same 74 props and bots as the same rules read from the executable |
 | `Team` component (red and blue teams) | vtable `0x4f62ec0` | No actor had one in the running game: no hostility test there |
 | Bot states in which something else moves the bot: `BotStateAttachToActor`, `BotStateCarried`, `BotStateNull` (with `BotStatePlayCinematic` and its Game version), `BotStatePlaySyncedAnimGuest` (and Game), `BotStateSlottedInteract`, `BotStateFrozen`, `BotStateRequestTakedownYank`; riding: `Ridable` (seats kDriver, kPassenger), `RidableRider`, `VehicleAttach`, `CarTakedownManager2`, `CarWebYankTarget` | layer-0 state at the state machine's +0x70 | RTTI names read from the exe (October 18); which of them a car's passengers and the hurt officers of a crime are in is not yet seen in the running game. `game_targets::held` takes the first list for "not free to fight" |
-| `SimpleAllegiance` (kNeutral, kBlueTeam = the hero, kPolice, kFisk, kMaggia, kSableEnemy ...) and `Target::TargetData` (kMeleeTarget, kWebLineTarget ... a mask) | vtables `0x4f89dc0`, `0x4f89f28`; names at `0x39470d8`, `0x391ed74` | RTTI and strings only (October 18); field offsets unknown |
+| `SimpleAllegiance` (kNeutral, kBlueTeam = the hero, kPolice, kFisk, kMaggia, kSableEnemy ...) and `Target::TargetData` (kMeleeTarget, kWebLineTarget ... a mask) | vtables `0x4f89dc0`, `0x4f89f28`; names at `0x39470d8`, `0x391ed74` | RTTI and strings (October 18); the fields and the table of sides since January 1, [below](#fights-physics-walking-and-the-city-january-1) |
 | A record's component of a type: through its table at +0x80 when it has one (size at +0x88), else its list at +0x58; a type holds its name at +0x60 | `0x16799a0`, `0x167ab40` | Disassembly; the game's own lookups (`0x3437f0`) |
 | `BotAttackResponseManager` (type `0x6c74b40`): a damage modifier in the bot's `CommonComponentStash`; its response to a request's damager reads the bot's `AwarenessDB` (type `0x7bf4e30`) through the handle at +0xa4 unchecked | vtable `0x3836d88`; slot 11 `0x313420`, `0x314c70`, set-up `0x313150` | The October 11 minidump: a null read at `0x314d3e` for a kinetic blow with the hero as damager; 9 such blows sent without a damager in the next session, no crash |
 
@@ -499,6 +499,115 @@ long as that is large: 4.5 ms for one gigabyte, 10 to 20 ms for three questions
 about the game's heap. The game's own fault handler ends the process before a
 reader's `__except` sees a fault. `ReadProcessMemory` on the own process does
 neither (`safe_read.cpp`).
+
+## Fights, physics, walking and the city (January 1)
+
+What the first play in a headset led to, read from the exe with capstone, its
+RTTI and its name tables, then read, called or measured in the game on the
+simulated headset. A class is given by its vtable; "type" is a component's type
+object.
+
+Weapons in and out of an enemy's hands (`native_bodies::disarm`,
+`game_targets::armed`, `disarmed`; WEAPON PULL):
+
+| Fact | RVA | Verification |
+|---|---:|---|
+| `WeaponDropHelper`, on every bot with a weapon the game can drop: the weapon's actor handle +0x48, remove the helper afterwards +0x4c, dropped +0x4d, never drops +0x4f, a timer +0x50, the velocity +0x54, as something to throw +0x60, at once +0x61, who yanked it +0x64 | vtable `0x3870f18`, type `0x6d00190` | Read in the game before and after a drop; the helper goes 2.5 s after it |
+| The drop itself (helper, velocity, as something to throw): does nothing without a weapon or with none to drop (MaxDrops 0); with its drops used up it goes to `0x5bb700`; else `0x5bae10`, then a `JobManagerPickUpWeapon` (type `0x6cb1bc0`) sends the bot for another weapon | `0x5bb3d0` | Called by Spidy on the main thread |
+| `0x5bae10` takes the weapon from its manager (a gun's: `BotWeaponManager`, type `0x6cfffa0`, vtable +0x80; a baton's: `0x4b5fc0`), adds `DroppedWeaponGame` (vtable `0x3870ea8`, type `0x6d00090`) and a `PhysicsComponent` (type `0x7813150`), sets it free as debris and gives it the velocity (`0x18351f0`) | `0x5bae10` | Disassembly; the components seen in the game |
+| `BotMeleeWeaponManager`, only on bots with a baton or the like: the held weapon's actor handle +0x48, 0 once it is taken; the manager stays | vtable `0x385daf0`, type `0x6cb8ff0` | Read in the game before and after: no new weapon within 8 s |
+| `BotWeapon` (type `0x6cb8df0`): +0x40 to a reference, its +0x10 the config: what it is thrown as +0x188, the kind +0x2e8, MaxDrops +0x2f0 (-1: any number), IsUndroppable +0x2f4; drops used at the weapon's own +0x80. `HumanBot` (type `0x6cabe70`) +0x288 names a gun, and is 0 for the holder of a baton | `0x4b58c0` the config, `0x4b5900` is it a gun | Read in the game |
+| Others that drop a weapon: `Bot::DropWeapon` (bot, velocity, seconds) `0x2f8ee0`; the timer's update `0x5bb900`, which ends in `0x46d8d0`; `0x5bb6c0` drops and deletes; the perk ElectricBlast `0xc820c0`; `BotThrowWeaponEvent` `0x5bad40`, its direction times 5.5 m/s | | Disassembly |
+| How fast a dropped weapon may go: Havok's library of motion properties at the world's +0xa20, entries from +0x30, 0x70 bytes each: gravity +8, fastest +0x10, fastest spin +0x14, damping +0x18 and +0x1c. A motion names its entry at +0x38. Entry 1 is the ordinary one (200 and 100), 171 the dropped weapons' (3 m/s and 180, damping 0.7 and 0.5) | set by `0x2e49630` (world, body, entry) | Read and set in the game: a yanked gun crept with 171 |
+
+Who is whose enemy (`game_targets::stanceOf`, `bystander.hpp`):
+
+| Fact | RVA | Verification |
+|---|---:|---|
+| An actor's side is at +0x48 of its `TargetData` (vtable `0x4f89f28`, type `0x7c6f6a0`), else of its `SimpleAllegiance` (vtable `0x4f89dc0`, type `0x7c6f490`), else its parents' (`0x19c5ab0`). `TargetData` has what it can be aimed at for at +0x4c, a mask | `0x2114d70` (record) | Read in the game for 47 bots |
+| The sides: 0 kNeutral, 1 kBlueTeam (the hero), 2 kRedTeam, 3 kEnemy, 4 kSuperFriends, 5 kBaseDestructables, 6 kConfused, 7 kHeroOnlyTarget, 8 kFreeForAll, 9 kPolice, 10 kInnerDemons, 11 kSableFriendly, 12 kSableEnemy, 13 kThug, 14 kFisk, 15 kTaskmaster, 16 kPrisoner, 17 kHammerhead, 18 kMaggia | names `0x5e1b1f0` | Read from the image |
+| What each is to another: a table of 32 by 32 words, [whose][to whom], 0 neutral, 1 friend, 2 enemy. The hero's friends are himself, the super friends and the police; neutral to him are kNeutral and kSableFriendly; all others are enemies | `0x7c6e490` | Read in the game. The first mission's police are `ThugBot`s with side 9; `TaskmasterBot` is neutral in his challenge |
+| The questions: enemy, friend, neutral of two sides; of two sides and a relation; all enemies and all friends of one, as masks; and the three that change the table | `0x2114ec0`, `0x2114f40`, `0x2114fc0`; `0x2115100`, `0x21152f0`; `0x2114e00`, `0x2114e60`; `0x2115050`, `0x2115090`, `0x21150d0` | Disassembly |
+| The mask's bits: 0 kHero, 1 kBot, 2 kAlly, 3 kManual, 4 kAmbient, 5 kAimLockOn, 6 kOverdrive, 7 kBarrier, 8 kEnviroInteract, 9 kDecoy, 10 kConductive, 11 kKinetic, 12 kWebLineTarget, 13 kSlamDownTarget, 14 kMeleeTarget, 15 kConfused, 16 kDestructable, 17 kThrowTarget, 18 kThrowable, 19 kMeleeKickable, 20 kRequestTarget, 21 kGadgetTarget, 22 kBotThrowable, 23 kHeadTrackTarget, 24 kInvestigate | names `0x5df3410` | Read from the image |
+
+Blows (`game_punch.cpp`, `DamageScale`):
+
+| Fact | Where | Verification |
+|---|---|---|
+| The hero's strength is in a request of type 1 (kMelee) and not in one of type 7 (kKinetic), which alone throws an enemy. Health lost for a point asked: 3.09 and 1.50 on a save some way in, 1.00 and 1.00 in a new game | | Measured |
+| `Health` (type `0x7c2c290`): points +0x88, the most +0x80. An enemy thrown with one point left loses it as it lands; against a wall the game takes about 30 | | Measured |
+| `BotStateFlung` by its driver `BotStateFlungLocal`, `BotStateHitReactGame`, `BotStateWallFlop`, `BotStateGroundFlop`, `BotStateRagdollGame`; `BotStateDeathAnimGame` is the animation of an enemy a blow finishes, and no throw reaches an enemy in it; `BotStateSyncedHitReact` is the game's own takedown | the bot's state machine | Seen in the game |
+| A bot's joints: actor +0x88 the model, its +0x200 the skeleton, the pose at +0xd8; a joint's name hash is the game's (CRC table seeded `0xedb88320`, no final xor) | | Read in the game |
+
+Physics: records, body modes and Havok's world (`native_bodies.cpp`):
+
+| Fact | RVA | Verification |
+|---|---:|---|
+| The physics at `[0x609a570]` keeps a table of records at +0x1ea98: entries from the table's +0x28, 0x130 bytes each, those to be looked at in the set at its +0x60 (`0x1c5c7c0`, set and index). An entry: actor handle +0, its own +4, the physics system +8, matrix +0x18, keyframe record +0x5e (s16, -1 none), what is to do +0x62 (1 create, 8 mode, 0x10 remove, 0x100 velocity, 0x800 rebuild, 0x8000 quality), type +0x64, mode +0x66, model +0x90 | `0x1833c00` works the set off once a step | Read in the game |
+| Set a record's mode (table, handle, mode, type or -1) | `0x1835780`; inner `0x1835710` | Called |
+| Modes: 0, 3 (debris), 4 and 6 dynamic; 1 and 5 keyframed; 2, 7 and 8 static. `PhysicsComponent` +0x35c has them as flags: 1 free (`0x1810530`, mode 0), 2 (`0x18105a0`, 1), 4 (`0x1810630`, 5), 0x20 (`0x18106c0`, 2), 0x40 (`0x1810400`, 8), 0x80 (`0x1810470`, 3), 0x100 (`0x18104d0`, 4), 0x200 (7); 0x18 in the world. `0x180fbf0` puts it into the world with the mode its flags name, `0x180fb20` takes it out | as given | Disassembly; free and debris used |
+| A rebuild (`0x18349b0`) drops the keyframe record first (`0x182b6e0`, `0x1827ba0`, which sets mode 1), then makes the bodies in the mode they have (`0x1832830`), then sets the one asked for (`0x1832cf0`) | as given | Disassembly |
+| A body, 0xc0 bytes: transform +0 (place +0x30), motion +0x40, flags +0x44 (1 static, 2 dynamic, 4 keyframed, 8 active), box +0x50, shape +0x60, filter +0x6c, id +0x70, the next body of the same motion +0x74 (itself when alone), broad phase +0x78, user data +0x98 (actor handle, then the physics record's index in bits 32 to 47) | world `[0x78939e8]`: bodies +0x28, motions +0x148, gravity +0xa00, stage +0x9f8 | Read in the game |
+| The box's 16 bytes: z low 24 bits, y low 16 (times 256), x low 24, then z, y (plus 1) and x high the same way; metres are (value - 2^22) / 1024 | body +0x50 | Read in the game against the shapes' own |
+| A motion, 0x80 bytes: centre +0, turn +0x10, inverse inertia and mass as halves +0x20, first body +0x28, properties +0x38, velocity +0x40, spin +0x50 | world +0x148 | Read in the game |
+| Havok's world functions, each a command of its dispatcher: attach bodies (world, to which, ids, how many, 2 to keep the mass, else made anew), detach | `0x2e4f970` (mass `0x2e55020`), `0x2e50f50`; dispatcher `0x2ee2b30`, names from `0x525a060` | Attach called (`join`); detach not tried |
+| Of a body: transform, place, turn, velocity, its two halves, impulse straight, turning and at a point, the velocity that brings it to a target | `0x2e4a090`, `0x2e49cb0`, `0x2e49a70`, `0x2e4a240`, `0x2e48b80`, `0x2e48830`, `0x2e478d0`, `0x2e475d0`, `0x2e47710`, `0x2e4a440` | By the dispatcher's names; velocity used |
+| Of a body: motion, its type, properties, mass, quality, shape, filter (0 as the last argument makes its caches and its place in the broad phase anew), the caches alone, awake, the motion's centre | `0x2e4ecf0`, `0x2e496a0`, `0x2e49630`, `0x2e48c60`, `0x2e49e80`, `0x2e49ee0`, `0x2e489f0`, `0x2e48500`, `0x2e55ea0`, `0x2e4a500` | By the dispatcher's names; properties and filter called |
+
+What meets what (the filter's word is described above, with the rays of October
+24; `native_bodies::pass`):
+
+| Fact | RVA | Verification |
+|---|---:|---|
+| Two bodies meet by their types, bits 12 to 15 of each one's word: a table of 16 bytes at the filter's +0x30, `4f 49 49 47 00 40 6f 00 00 01 00 ...`, a row for each type with a bit for each it meets. Debris (3) meets 0, 1, 2 and 6. **Type 4 meets nothing**: Spidy gives it to a prop on its way past what stands beside it | body pairs `0x18071f0`, shapes `0x18076d0`, queries `0x1807690` | Read and used in the game |
+| The flush writes the mode into those bits whenever it sets one: `word & 0xffff0fff`, the mode `<< 12` | `0x1832cf0`, at `0x183302d` | Disassembly; seen |
+| A hit reports the word of the *shape* it met, not the body's | | Measured |
+| Words met: the city and its buildings 0x6bf, 0x43f, 0x4bf, 0x79; a ragdoll's bodies type 5, category 0x008; loose small things type 6, 0x008; walls the hero and his webs pass `...2002`, `...2282`, `...20aa`, `...5002`, `...5022`, `...7120` | | Read in the game |
+| A mesh of triangles, `hknpCompressedMeshShape`: its data at +0x50; there, each as an array and a count: sections +0x60 (0x60 bytes: floats 12 to 14 the offset, 15 to 17 the scale, word 18 the first vertex, word 20 the primitives, how many in the low byte and the first above it), primitives +0x70 (4 bytes, a quad's corners; the last two alike for a triangle), shared index +0x80, vertices +0x90 (x and y 11 bits, z 10), shared vertices +0xa0 (64 bits), the box +0x120 and +0x130 | vtable `0x528df28` | Read: the shapes of a trash can, and of an auction house's floors |
+| A shape of shapes: children at +0x50, how many +0x58, 0x70 bytes each (transform, scale +0x40, the shape +0x50, a tag +0x58), its box +0x80 and +0x90. A contact names a child by the top bits of its shape key | | Read in the game |
+
+Things to throw, and the two bodies of a breakable one:
+
+| Fact | RVA | Verification |
+|---|---:|---|
+| `ThrowableHelper`'s impact (not its pick-up): a `BreakableComponent` (type `0x7c0a680`) is told who threw it and where, its health goes to 0 (`0x1f16360`), `0x1e030d0`, +0x1a1 = 1, its vtable +0x60 busts it, and the damage request goes out; a `DroppedWeapon` is set free as debris (`0x6a1c45`) | `0x6a1620`; class `0x38489c0` | Disassembly |
+| Its own text on what a web yank does to breakables: "If we've been destroyed manually, don't spawn more chunks and such. Useful for "throwable" breakables where the breakable stays and a new actor is thrown" | `0x4fae360`; `BustBreakablesWhileWebYanked` `0x39a1890`, `DetachOnExtract` `0x39f37f8`, `WebYankThrowable` `0x3aa8850` | Strings |
+| The street's trash can: the can, 25 corners from 0 to 0.94 m, 0.34 m at the foot and 0.385 at the rim; and its top, 13 corners, a cone from there to 1.12. In the auction house: one body, a box of 0.64 m, 1.25 high | | Read from the shapes |
+
+Actors, components and the level's volumes:
+
+| Fact | RVA | Verification |
+|---|---:|---|
+| An actor's record (0xc0 bytes): the actor object +0, its index +0xc, generation +0x10; its components in a table at +0x80 (places +0x88; a type's own slot is its address >> 4), or, where +0x88 is 0, in a list at +0x68 (how many +0x70), 16 bytes each {type, component}. The list is searched with the type's bases (how many, a byte at the type's +0xe6, from its +0x80) | `0x16799a0`, `0x167ab40` (record + 0x58, type); take one off: `0x1676720` | Used |
+| The actor object: three rows of its matrix +0, place +0x30, its handle +0x64, model +0x88, physics system +0xe0 (bodies' ids +0x28, how many +0x30), its first body +0xe8 | | Read in the game |
+| Volumes: a table of {object, generation}, 16 bytes each, 200,000 to 312,000 of them in the city. One: matrix +0, place +0x30, flags +0x5c (0x800 off), id +0x60, its actor +0x68 | `[0x7a436e8]`, count `[0x7a43704]`; by index and generation `0x191ba30` | Read in the game |
+| The ones an actor is in: its `VolumeHunter` (type `0x7c194e0`) keeps two lists, the one in use +0x33c, how many +0x334 + 4 k, ids +0x134 + 0x100 k (index 24 bits, generation 8); +0x33d says it runs | `0x1e97310`; a test over them `0xb82930` (record, test) | Read in the game |
+| `HeroSetupVolume` (type `0x6e04440`), its data at [[+0x40] + 0x10]: Indoors +8, MaintainCrawl +9, MaintainCrawlAllowZip +0xa, MaintainCrawlUsesNormalAnims +0xb, DisableWallPerch +0xc, StickyWalls +0xd, QuickFastFall +0xe, ForceAggroState +0xf, DisableContextPrompts +0x10, DisableSpeedFX +0x11, DisableProximityAlpha +0x12, DisablePedestrianInteractions +0x13, then the modes and the speeds it sets on the ground and on walls | | Read in the game: none that keeps the hero crawling in the open city, twelve in the first mission's building, its vents and ducts |
+| What the hero's own manager makes of them: `HeroTransitionManager` +0x18c, kept crawling; +0x18a, +0x18b, +0x18d, +0x18e, +0x190 the others, set at `0x96d160` by `0xb82710`, `0xb826d0`, `0xb82650`, `0xb825d0`, `0xb827d0`, `0xb82590` | vtable `0x38b4350`, type `0x6dd80e0`; asked by `0x98f940`, "In vent" `0xb82430` | Read in the game (`WalkData::keptCrawling`) |
+
+The hero on foot (`native_movement.cpp`, `native_steps.cpp`, `ground_walk.hpp`):
+
+| Fact | RVA | Verification |
+|---|---:|---|
+| His states are one component of his record, all derived from `HeroStateBase` (type `0x6ddcf70`). On the ground: Idle `0x38be578`, AlertedIdle `0x38d21d8`, Run `0x38ca9c8`, JumpLand `0x38ca8c8`, JumpLandIdle `0x38d2a88`, RollLand `0x38cc238`; Roll `0x38cc160`, Strafe `0x38cafa0`, StrafeStand `0x38d2cf0`, JumpLandStrafe `0x38caea0`, JumpLandStrafeStand `0x38d2db8`; in the air Jump `0x38c1340`, Fall `0x38c9090` | vtables | RTTI; read at every step |
+| His walk is the motion of his animations: 63% of a run after 0.73 s, a stand 0.75 s after the stick is let go of, half a second on in the old way and 0.4 s on the spot to turn round; 5.6 m/s, 9.9 with the run button | | Measured |
+| The stick has a dead zone of the game's own: he leaves Idle from 0.36 of its way straight ahead or to the side, 0.37 at 20 and 70 degrees, 0.40 at 45; within 0.02 s with all of it, within 0.13 to 0.16 s just past the edge, turning round on the spot | | Measured |
+| A step: start +0x110 and target +0x11c of `MoverStandard`, asked `0x1fc2e10`, set `0x1fb88d0`. What carries him, a car's roof, comes on top of it | vtable `0x4f70168` | Measured: target less start holds his own way alone |
+| His place is written three times a frame: the shift his feet had is taken out, his mover steps, and once his pose is made springs put the shift in that his feet need on uneven ground (offset +0x70 along +0x5c, as a vector +0xa0; +0x9d while it is in) | `0x1d5679a` (in `0x1d56720`), `0x1fc3db6`, `0x1d58b27` (in `0x1d57ff0`); set by `0x191c590` | Traced; on foot in VR Spidy takes the shift out |
+| The mover's flags of a crawl, 0x8001, are there for the first 0.35 s of every run too: they alone do not say that he crawls. A wall's has 0x80a1, a zip to a vent 0x82a2 | `MoverStandard` +0x750 | Measured |
+| The camera's movers: in a fight `CombatCameraMover`, else `FollowCameraMover` | vtables `0x38720d0`, `0x3871fd8` | Read in the game: how Spidy tells a fight |
+| A vehicle's actor has `Vehicle`, `VehicleAnimation`, `VehicleHelper`, `Ridable`, `MovingSurface` and `PhysicsMotionModifier`, a parked one `ParkedCar`. Classes: `Vehicle` `0x3913038`, `VehicleBase` `0x3916bf0`, `VehicleDriverBase` `0x3916d90`, `VehicleDriverCarSteering` `0x3916e00`, `VehicleSystem` `0x3913fe8`, `VehicleLoadSystem` `0x39138f0`, `TrafficParkourMover` `0x3912fc8`, `TrafficEnvironment` `0x390c778` | vtables | RTTI; components listed in the game |
+| Walking off a moving car is ParkourPivotToDismountJump, then JumpDismount at 16 to 25 m/s (the car's speed and the jump's), then a landing that asks for no speed of its own | | Measured |
+
+The city and its pools (`native_city.cpp`, `native_render_memory.hpp`):
+
+| Fact | RVA | Verification |
+|---|---:|---|
+| The tiles' update, once a frame: the scene manager's streaming part (`[0x7c37560]` + 0xe2050) collects those near enough (`0x1f82990`), starts them (`0x1f83100`), lets others go (`0x1f83910`). List +0x60, count +0x68, the player +0xfc0. A tile, 0x60 bytes: middle +0x10, load and unload distances +0x1c and +0x20, state +0x5b (5 loaded); the level sets the distances (`0x1f82200`) | `0x1f839a0` | Hooked. 729 tiles of 128 m; 150 and 170 m, nine others 750 m to 4 km |
+| The cards' job, once a view: the step of a fade (24 of them) `0x16f8e41`; within reach `0x16f8fff`; a fade begins, only for what was loaded and out of reach the frame before, `0x16f900f` (`0x16f5230`); none nearer than a quarter of the reach `0x16f8c9b` | `0x16f8ae0` | Patched (`native_city::Code`) |
+| The scene's pools, fixed as the renderer starts: 409,600 things, 204,800 models, 10,240 lights, 8,192 effects; an index into them has 20 bits on the graphics card (`0x19116c0`) | | Raised in the game. A full one ends it: a parked car without a model read through null at `0xdeccf2` |
+| The main thread's two scratch memories, filled from both ends and emptied by putting their counts back (`0x1756fe0`, `0x1757030`); the scene's update lists every thing in them (`0x1914d70`) without asking whether there is room | | With larger pools it ended in a null pointer at `0x19150ae`; 4 MB more each since |
+| A frame's movies to draw: added (movie, target, clear, whether it is the panel) to one of two lists of 128, 24 bytes an item {movie, target, stamp, clear}, drawn by the render command | `0x1d2b600`, `0x1d2c730`; lists `0x7be3f40`, counts `0x7be3f38`, stamps `0x7be5740`, `0x7be5744`, the frame `0x7a30b00`; command `0x1d2b6c0` | Hooked: whether the panel is still drawn (`hudDrawn`) |
 
 ## OpenXR
 

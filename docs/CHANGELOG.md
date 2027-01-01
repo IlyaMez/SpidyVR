@@ -3,11 +3,152 @@
 Every build, newest first, with what changed, why, and what was measured.
 Per-check results are in [VALIDATION.md](VALIDATION.md).
 
-**Toward 1.0 (December 30 and 31, unreleased): the first session, readable
-combat, the body's legs, a phone in your hand, Christmas.** Played in the game
+**Spidy 1.0.0 (January 1, 2027)**
+
+The first session, readable
+combat, the body's legs, a phone in your hand, Christmas. Played in the game
 on the simulated headset, from a new game's first swing to MJ's part of "Don't
-Touch the Art". Nobody has worn a real one with it yet (VALIDATION.md has what
-ran and what is left).
+Touch the Art", and on December 31 for the first time in a real one: a Quest 3,
+the fourteen minutes of "The Main Event". What that play found comes first.
+Those fixes have run on the simulated headset only (VALIDATION.md has what ran
+and what is left).
+
+*From the first play in a headset: the picture*
+
+- **Buildings no longer pop in ahead of you.** Far buildings are cards, and the
+  game fades the real one in over its card. It did so only where a building that
+  was already loaded came near. Spidy brings buildings in from twice as far as
+  the game, so most had only just loaded when they were due, and changed in one
+  picture. The fade was also counted in drawing jobs, one a view: 0.8 s at the
+  game's 30 frames a second, 0.13 s with two eyes at 90. Every building fades in
+  now, over 0.7 s at any frame rate, and the city loads from up to 300 m around
+  you instead of 150, so it is there about 85 m earlier (`native_city.hpp`).
+  More of the city at a time needs more room: the game's tables of things and
+  models are 60% larger, those of lights and effects twice as large, 39 MB of
+  the PC's memory and 20 MB of the graphics card's. When frames come late or
+  memory is short, the distance comes down by itself. `--city-ahead` and
+  `--game-fades` are for tests.
+- **The HUD and the game's texts are sharp, and not stretched.** Windows had
+  snapped the game's window to half a screen as the session began, and the game
+  draws its HUD, its texts and its cutscenes at the window's size. Spidy now
+  puts the window back in shape, three times a session at most (`HeldWindow`),
+  and the HUD's panel takes the shape of the picture on it, so nothing is
+  stretched even then. STEADY HUD, the HUD as a layer the headset shows itself,
+  is on by default: the text no longer goes through the eyes' picture. It
+  blinked while the game drew nothing new on it; that is fixed. The game's
+  window on the monitor shows the HUD with it too, for whoever records or
+  streams it (`window_mirror.hpp`).
+- **Cutscenes on the screen keep their 16:9** for the same two reasons.
+- **The VR headset and the Santa hat stay on the main menu.** The loading screen
+  after it shows the same Spider-Man, and he wore both there for half a second.
+
+*From the first play: fighting*
+
+- **You see who your next punch goes to.** Four darts point at the heart of the
+  enemy you look at, and close on it in red once you have landed a blow
+  (`blow_sign.hpp`). The thin ring they replace went round the whole enemy and
+  got lost in a crowd. A hand's mark on a prop or an enemy is three bold claws,
+  as large across the street as across the room. TECH has its own of each.
+- **It goes to who you would expect.** An enemy at arm's length comes before one
+  you look at behind. A locked enemy far off gives way to one who steps up to
+  you. With nobody marked, a fist takes the enemy it is thrown at, within 5 m.
+- **A called blow says its name.** An arrow goes through the enemy's chest the
+  way your fist has to, a fist runs along it, and the word is HOOK, UPPERCUT or
+  SMASH. The finisher's is larger and yellow on red. In place of the ring that
+  ran down, the arrow blinks when the combo's time is nearly over.
+- **A warning says what to do:** PUNCH!, DODGE! or JUMP! over the attacker, in a
+  ring that closes as the blow comes and bursts on its last notch
+  (`sense_badge.hpp`). It is up one picture after the game's own warning. While
+  the marked enemy winds up, the called blow's sign waits.
+- **A web strike stops in front of the enemy.** It carried you on, through the
+  enemy. It ends 0.95 m away now, and you stand still for 0.12 s as the blow
+  lands.
+- **A blow lands where you see it.** Your glove stays on the enemy through the
+  hit stop, and the burst is on the chest the glove is on (`blow_hand.hpp`). A
+  blow that sends the enemy flying stops time once the enemy is on the way, not
+  before.
+- **More of your punches count.** 54 punches at enemies did nothing in that
+  play. 22 were thrown with the web button down, which is how you clench a fist;
+  13 with nobody marked; 12 were hooks. A web button that goes down as the fist
+  is thrown at the marked enemy is the fist's now, and shoots no web. Hooks and
+  uppercuts open a strike from up to 3.2 m.
+- **A hint on screen no longer takes your punches.** "Press X then A near an
+  enemy to perform a Leap Off move" stood there for 15 seconds of the fight, and
+  each punch went to the game as its X: about 20 of them. In a fight a thrown
+  fist is always your own now, and the X button does the hint's move. Out of a
+  fight a punch still answers a prompt for X, if it is one: thrown out from the
+  chest, not a guard going up or arms let fall (`NamedPress`).
+- **A knockout sends the enemy flying.** The game has an animation for an enemy a
+  blow finishes, and no throw reaches an enemy in it. The last blow now leaves
+  one point of health, throws the enemy, and the landing takes the point
+  (`knocksOut`).
+- **Uppercuts, smashes and finishers are as strong as your hero.** They ask the
+  game for a kind of damage that throws an enemy, and the game adds the hero's
+  strength to plain blows only. On a save some way into the story a plain punch
+  took 3.1 points for each one asked for, a finisher 1.5. They now ask for the
+  difference, as measured on that enemy (`DamageScale`).
+
+*From the first play: webs*
+
+- **WEAPON PULL** (VR WEBS, on by default): standing on the ground, a sharp pull
+  at an armed enemy takes the weapon out of the enemy's hands and into yours, by
+  the game's own drop. The next pull brings the enemy. In the air a pull brings
+  the enemy at once, as before. A dropped weapon flies as fast as you pull or
+  throw it now: the game's own limit for them was a few metres a second. Off, a
+  pull brings the enemy, and webs pass weapons on the floor by. With ENEMY TYPES
+  on, a baton's guard goes with the baton.
+- **A web takes what it can get to.** Two webs took enemies 37 m away who stood
+  hidden behind a parapet. Nothing fixed may stand before a target's middle or,
+  for an enemy, before the chest and the head; and far off, the aim helps by a
+  metre at most (`WebGrab::reaches`).
+- **A throw goes the way your arm went.** Things left the hand at 3 to 5 m/s. It
+  is the arm's fastest moment of the last 0.15 s that counts now: about 16 m/s
+  for a normal throw, 25 at most. Near enough to an enemy's line it goes to that
+  enemy, ahead of one who runs, and a webbed enemy can be thrown at another
+  (`throwOf`, `assisted`).
+- **Things indoors come loose.** A trash can in the lobby was pulled for three
+  seconds and never came. Floors and walls there are sheets without thickness,
+  and the can stood in the floor's and partly in a pillar. A prop is lifted off
+  its floor as it comes loose, a yanked one passes what stands beside its way,
+  and that can is in the hand a quarter of a second after the yank.
+- **Trash cans in the street do not sink into it.** They are two bodies, the can
+  and the top of it, and only the top came when one was pulled. Both are joined
+  as it comes loose, by the physics engine's own call (`join`).
+- **The mark is on the thing** when it lies on its side, not where its middle was
+  when it stood.
+- **Your hands do not aim at civilians or police.** No mark, no web, no web ball
+  and no punch goes to them, and a hand that points at one within 30 m does
+  nothing until you press again (`bystander.hpp`). Who is who comes from the
+  game's own table of sides. The police in the first mission had counted as
+  enemies, since the game builds them as it builds thugs.
+
+*From the first play: on foot*
+
+- **QUICK WALK** (VR MOVEMENT, on by default): you start, stop and turn when the
+  stick does. The game's walk took 0.73 s to reach two thirds of a run, went on
+  for half a second in the old direction when you turned round, and slid to a
+  stop. It is 0.17 s now, a stop within 0.2 s. A light push of the stick is a
+  slow walk: the game's hero stood still for the first third of its way. Speeds,
+  steps, kerbs and animations stay the game's (`ground_walk.hpp`). Off, the walk
+  is the game's.
+- **Steps and kerbs do not jolt the view.** The game moves its hero up a step in
+  one picture, and bounces his feet on it. The view takes 0.1 s for it, and your
+  hands and webs with it (`native_steps.hpp`). Over rocks the jerks are a
+  quarter of what they were.
+- **Lamp posts and other thin things are walked round,** not climbed.
+- **The head stays under a vent's roof from the first picture.** The game marks
+  the places it keeps the hero crawling in, and Spidy reads that mark now. Until
+  then a save loaded in a duct had the view above its roof.
+
+*From the first play: the game's lines*
+
+- **A line that says how to move leaves your buttons alone.** "Push the right
+  stick straight up and hold it" stands for the game's LT and RT, and while it
+  stood both triggers were those and shot no web balls. "Hold X to bring up the
+  Gadget Select" kept X from opening the wheel it speaks of
+  (`Demand::gesture`).
+- **The combat lesson, the launcher's Controls page, the README and two of its
+  pictures** show the new marks and say what they mean.
 
 *Your phone, in your hand*
 
@@ -149,16 +290,20 @@ ran and what is left).
   `came_to_nothing`): a missed gesture, the wrong target, a guard, the
   cooldown, out of reach. A hand drawn back or a phone reach counts nowhere.
 - **VIEW ON WALLS** (VR SETUP, `stand_on_walls`): WALL IS FLOOR, as it was, or
-  STAY UPRIGHT, which keeps the horizon level on every wall.
+  STAY UPRIGHT, which keeps the horizon level on every wall. Climbed with it
+  since, up a shop front to its cornice.
 - **SWING LEGS** (VR SWINGING, experimental, off by default): in the air the
   body's legs follow the swing's weight instead of the game's one falling pose
   (`leg_weight.hpp`); a foot takes 0.2 s from the air to the ground, and stands
   flat where the game crouches the hero on a perch. Only joints under the hips
   turn for it. A hard landing cannot sink the body: it hangs from your head.
+  Swung with it since, looking down: the legs hang and bend with the swing.
 - **PUMP TO SPRINT** (VR MOVEMENT, experimental, off by default): running arms
   hold the game's sprint while the stick walks forward, where NATIVE RUN may
-  hold it and never in a fight (`pump_sprint.hpp`). RUN LOGS moved to VR
-  DISPLAY to keep the Movement page short.
+  hold it and never in a fight (`pump_sprint.hpp`). Run with it since: the
+  sprint comes after 1.2 to 1.5 s of pumping and ends half a second after the
+  arms do. RUN LOGS moved to VR DISPLAY to keep the Movement page short, and
+  COMBAT VISUALS too.
 - **A blocked start says who blocked it.** Windows' own policy (Smart App
   Control, a workplace's rule) and the antivirus have messages of their own,
   and the report's `problem` tells them from a game that needs a restart or

@@ -56,6 +56,10 @@ uint32_t gameBase[2]{};
 // is back. The panel keeps the window's size all session: on the game screen
 // it maps onto the window pixel for pixel, as the second movie does.
 std::atomic<uintptr_t> vrTexture{};
+// The render target whose texture STEADY HUD's copies are of (probeTexture), 0 while there is none: only drawing
+// into that one says that they are of a living panel.
+std::atomic<uintptr_t> followedTarget{};
+std::atomic<float> madeAspect{}; // that texture's width over its height, 0 without it
 std::atomic<uint64_t> eyesTick{};
 // The eye views are the game screen in stereo, which shows the HUD though it is off.
 std::atomic<bool> screenEyes{};
@@ -127,8 +131,10 @@ bool movieSize(uint32_t size[2]) {
 // with STEADY HUD on: off, the game's panel is left as it was.
 void probeTexture(uintptr_t texture, uintptr_t target) {
     static uintptr_t seen{}, seenResource{};
+    static bool follows{};
     const bool layer = native_gpu::hudLayerOn();
     native_gpu::wantHud(layer && texture && eyesRecent());
+    followedTarget = 0;
     if (!layer || !texture)
         return;
     const auto textureClass = base + 0x4e56c80;
@@ -148,14 +154,14 @@ void probeTexture(uintptr_t texture, uintptr_t target) {
     // The game remakes the panel's texture (a death, a checkpoint, a scene's end) and may leave the texture
     // object where it was: the object alone does not say the resource is the one followed. A resource
     // followed that the game no longer draws into shows the layer an empty panel for the rest of the session.
-    if (texture == seen && resource == seenResource)
-        return;
-    seen = texture;
-    seenResource = resource;
-    if (resource)
-        native_gpu::registerHud(reinterpret_cast<ID3D12Resource*>(resource), path);
-    else
-        native_gpu::refuseHud();
+    if (texture != seen || resource != seenResource) {
+        seen = texture;
+        seenResource = resource;
+        follows = resource && native_gpu::registerHud(reinterpret_cast<ID3D12Resource*>(resource), path);
+        if (!resource)
+            native_gpu::refuseHud();
+    }
+    followedTarget = follows ? target : 0;
 }
 void stream(void* self) {
     const auto s = reinterpret_cast<uintptr_t>(self);
@@ -203,6 +209,7 @@ void stream(void* self) {
         write(hudFollower + 0xc0, &bind, 1);
     }
     vrTexture = vr && target && made[0] == window[0] && made[1] == window[1] ? target : 0;
+    madeAspect = vrTexture.load() && made[1] ? static_cast<float>(made[0]) / static_cast<float>(made[1]) : 0.f;
     probeTexture(vrTexture.load() ? texture : 0, target);
     const bool back = !vr && size[0] == gameBase[0] && size[1] == gameBase[1] && !resized;
     restored = back;
@@ -249,6 +256,8 @@ void render(void* payload, uint32_t count) {
             }
             if (moved)
                 moved->target = texture;
+            if (panel >= 0 && texture == followedTarget.load())
+                native_gpu::hudDrawn();
         }
     }
     originalRender(payload, count);
@@ -440,6 +449,9 @@ bool native_hud::onScreen(uint64_t withinMs) {
 std::atomic<uint64_t> layeredTick{};
 void native_hud::layered() {
     layeredTick = GetTickCount64();
+}
+float native_hud::textureAspect() {
+    return madeAspect.load(std::memory_order_relaxed);
 }
 bool native_hud::layered(uint64_t withinMs) {
     const auto tick = layeredTick.load();

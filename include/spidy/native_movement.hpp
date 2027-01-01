@@ -1,4 +1,5 @@
 #pragma once
+#include "ground_walk.hpp"
 #include "math.hpp"
 #include <cstdint>
 #include <cstring>
@@ -117,6 +118,32 @@ struct DrivenData {
     int64_t sequence{};
     Driven movers[driveSlots];
 };
+// QUICK WALK (ground_walk.hpp): what the player asks of his legs, from the VR
+// worker each headset frame. A step of the hero's mover that no Command drives
+// takes it, in the states of plain walking; a lease that runs out leaves the
+// walk to the game.
+struct WalkCommand {
+    uint32_t magic = 0x534d5657, version = 1, bytes = sizeof(WalkCommand), enabled{};
+    uint64_t serial{};
+    uint32_t leaseMs{}, runs{};
+    Vec3 way{};                         // ground_walk::Ask, with `runs`
+    float pace{}, run{}, jog{}, sprint{};
+    uint32_t reserved{};
+};
+// What came of it, in the hero's latest step.
+struct WalkData {
+    uint32_t magic = 0x534d5658, version = 1, bytes = sizeof(WalkData), status{}; // bits: 1 states known, 2 leased
+    int64_t sequence{};
+    uint64_t steps{}, walked{};         // steps in plain walking's states, and those given their speed here
+    uint64_t state{};                   // the hero's state: its class's vtable, from the image's base
+    uint32_t stance{}, ours{};          // ground_walk::Stance; 1: this step's speed was given here
+    Vec3 asked{}, given{};              // the game's own speed across the ground, and the step's
+    float jog{}, sprint{};              // this hero's speeds as known now
+    uint32_t ground{}, runs{};          // 1: he stands or walks on the ground (StepSmoother); Ask's runs
+    float pace{}, run{};                // Ask's
+    uint32_t keptCrawling{}, reserved{}; // 1: the game keeps him crawling where he is (a vent, a duct)
+};
 static_assert(sizeof(Config) == 56 && sizeof(Command) == 48 && sizeof(Data) == 176);
+static_assert(sizeof(WalkCommand) == 64 && sizeof(WalkData) == 112);
 static_assert(sizeof(Drive) == 64 && sizeof(Driven) == 88 && sizeof(DrivenData) == 376);
 } // namespace spidy::native_movement

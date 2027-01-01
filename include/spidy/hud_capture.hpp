@@ -1,18 +1,17 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <dxgiformat.h>
 
 namespace spidy::hud_capture {
-// A probe for a steadier HUD: can Spidy take the game's HUD panel texture
-// (native_hud.hpp) on the GPU, so that it could draw the panel itself every
-// headset frame instead of the game drawing it into each eye pair? Only with
-// STEADY HUD on; nothing the headset shows changes. While immersive, the
-// panel's colour texture is found from the stream native_hud resizes, its
-// D3D12 resource is followed through the game's barriers (native_eye_gpu.cpp),
-// and every few seconds, at a Present of the game's frame, it is copied back
-// to memory for the session report (SpidyHudCapture; the report saves it as a
-// picture).
-// STEADY HUD (steady_hud.hpp) copies the same texture with every eye pair.
+// The game's HUD panel texture (native_hud.hpp) on the GPU, for STEADY HUD
+// (steady_hud.hpp), which copies it with every eye pair; only while that is
+// on. While immersive, the panel's colour texture is found from the stream
+// native_hud resizes, and its D3D12 resource is followed through the game's
+// barriers (native_eye_gpu.cpp). Once a second, at a Present of the game's
+// frame, some of its rows are copied back to memory to see whether anything is
+// on it, and now and then enough of them for a picture in the session report
+// (SpidyHudCapture).
 
 // How the D3D12 resource was reached from the stream's colour texture (+10).
 enum Path : uint32_t {
@@ -31,28 +30,47 @@ enum Skip : uint32_t {
     skipFormat = 5, // not a format the probe reads back
     skipFailed = 6, // a D3D12 call failed
     skipStale = 7,  // the game stopped drawing into the followed texture (remade): the eyes show the panel
-    skipBlank = 8,  // the followed texture is empty (alpha 0) for two snapshots: the eyes show the panel
+    skipBlank = 8,  // the followed texture is empty (alpha 0) for two looks: the eyes show the panel
 };
-// The followed texture got no barrier for this long while its copies were wanted: the game draws the panel
-// into another texture, and the copy would show the layer an empty panel.
+// Neither a barrier on the followed texture nor a drawing into it for this long while its copies were wanted:
+// the game draws the panel into another texture, and the copy would show the layer an empty panel.
 inline constexpr uint64_t staleMs = 2000;
-// Snapshots taken at most this often. Each is also looked at (below): a panel that stays empty is not copied.
-inline constexpr uint64_t snapshotMs = 1000;
-// Whether a snapshot of 8-bit colour (4 bytes a pixel, alpha last) has any pixel that is not transparent.
-// Looks at every 5th pixel of every 3rd row: a panel with something on it has far more than that.
-inline bool anyAlpha(const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t rowBytes) {
-    for (uint32_t y = 0; y < height; y += 3)
-        for (uint32_t x = 0; x < width; x += 5)
-            if (pixels[static_cast<size_t>(y) * rowBytes + static_cast<size_t>(x) * 4 + 3])
-                return true;
-    return false;
+// `barrierMs`: when the game last executed a barrier on it. `drawnMs`: when the game's render command last had
+// the panel's movie to draw into it (native_hud.cpp). Barriers alone do not tell: while the layer shows, the
+// eyes leave the panel out, nothing samples its texture, and the game keeps it in the state it is drawn in,
+// with no barrier to make, though it draws the panel anew every frame. Judged by its barriers it was given up
+// every 2.5 s, and the HUD was gone for a quarter of a second until the eyes had drawn the panel again.
+inline bool stale(uint64_t nowMs, uint64_t barrierMs, uint64_t drawnMs) {
+    const uint64_t last = barrierMs > drawnMs ? barrierMs : drawnMs;
+    return nowMs > last && nowMs - last > staleMs;
 }
-// Snapshots in a row that found nothing before the panel counts as empty (a HUD fading out for a
-// moment is not).
-inline constexpr uint32_t blankScans = 2;
-inline bool snapshotDue(uint64_t nowMs, uint64_t lastMs, bool taken) {
-    return !taken || nowMs - lastMs >= snapshotMs;
+// How often the panel is looked at, and how often the look is a picture for the report. It is done where the game
+// presents its frame, for every player (STEADY HUD is on by default): a look takes `lookRows` of the panel's rows
+// at most, spread over its height, so that it costs next to nothing in a window of any size. All of a panel in a
+// 4K window was 33 MB through the GPU's queue and the game's thread, once a second (the review, January 1).
+inline constexpr uint64_t lookMs = 1000, pictureMs = 30000;
+inline constexpr uint32_t lookRows = 90, pictureRows = 540;
+// Every how manieth of the panel's rows is taken, and how many that makes.
+inline constexpr uint32_t rowsApart(uint32_t height, uint32_t rows) {
+    return std::max(1u, (height + rows - 1) / rows);
 }
+inline constexpr uint32_t rowsTaken(uint32_t height, uint32_t apart) {
+    return (height + apart - 1) / apart;
+}
+inline constexpr bool due(uint64_t nowMs, uint64_t lastMs, uint64_t everyMs, bool any) {
+    return !any || nowMs - lastMs >= everyMs;
+}
+// The share of every fourth pixel of those rows (8-bit colour, 4 bytes a pixel, alpha last) that is not
+// transparent. A panel with something on it has far more than one of them: a line of text is 20 rows high and more.
+inline float covered(const uint8_t* pixels, uint32_t width, uint32_t rows, uint32_t rowBytes) {
+    uint32_t seen{}, all{};
+    for (uint32_t y = 0; y < rows; ++y)
+        for (uint32_t x = 0; x < width; x += 4, ++all)
+            seen += pixels[static_cast<size_t>(y) * rowBytes + static_cast<size_t>(x) * 4 + 3] != 0;
+    return all ? static_cast<float>(seen) / static_cast<float>(all) : 0.f;
+}
+// Looks in a row that found nothing before the panel counts as empty (a HUD fading out for a moment is not).
+inline constexpr uint32_t blankLooks = 2;
 // Bytes per pixel of a format the probe copies back, 0 for others. `swap`:
 // stored blue first, so the picture needs red and blue swapped.
 inline uint32_t readableBytes(DXGI_FORMAT format, bool& swap) {
@@ -71,9 +89,9 @@ inline uint32_t readableBytes(DXGI_FORMAT format, bool& swap) {
         return 0;
     }
 }
-// SpidyHudCapture: what the probe found and its newest snapshot.
+// SpidyHudCapture: what the probe found, its newest look and its newest picture.
 struct Data {
-    uint32_t magic = 0x53484350, version = 2, bytes = sizeof(Data), path{};
+    uint32_t magic = 0x53484350, version = 4, bytes = sizeof(Data), path{};
     int64_t sequence{};
     // The resource and its description (DXGI format, mips, flags).
     uint64_t resource{};
@@ -84,24 +102,34 @@ struct Data {
     // the newest executed one, and whether it is known.
     uint64_t barriers{}, executed{}, otherQueue{}, odd{}, mismatched{};
     uint32_t state{}, known{};
-    // Presents of the game's frame seen while wanted, copies made, why the
-    // last was skipped, and failed registrations (a texture object of another
-    // kind, a resource of another device or shape).
+    // Presents of the game's frame seen while wanted, copies back to memory
+    // (looks and pictures), why the last was skipped, and failed
+    // registrations (a texture object of another kind, a resource of another
+    // device or shape).
     uint64_t presents{}, copies{};
     uint32_t skip{}, refused{};
-    // The newest snapshot: RGBA8 rows (`swap`: BGRA) of `rowPitch` bytes,
-    // unchanged until `snapshots` grows.
+    // The newest picture: RGBA8 rows (`swap`: BGRA) of `rowPitch` bytes,
+    // `rows` of them (below), unchanged until `snapshots` grows.
     uint64_t snapshots{}, pixels{};
     uint32_t rowPitch{}, swap{};
     // STEADY HUD: the panel copied with the eye pairs for its layer, the
     // copies into the layer's image, the headset frames that showed the
     // layer, and why the last pair's copy was skipped (0: it was made).
     // `registered`: how many times the panel's texture was followed anew (a
-    // death, a checkpoint or a scene's end makes the game remake it): a
-    // session whose `executed` stopped growing while `registered` did not has
-    // a panel nobody follows.
+    // death, a checkpoint or a scene's end makes the game remake it).
+    // `drawn`: the frames whose render command drew the panel's movie into
+    // the followed texture. A session whose `drawn` stopped growing while
+    // `registered` did not has a panel nobody follows. (`executed` stops
+    // while the layer shows: nothing samples the texture then.)
     uint64_t staged{}, layerCopies{}, layerFrames{};
     uint32_t stageSkip{}, registered{};
+    uint64_t drawn{};
+    // The looks that came back, and how much of the panel the newest found
+    // covered (0 to 1); the newest picture's rows, every `apart`-th of the
+    // panel's.
+    uint64_t looks{};
+    float covered{};
+    uint32_t rows{}, apart{}, reserved{};
 };
-static_assert(sizeof(Data) == 184);
+static_assert(sizeof(Data) == 216);
 } // namespace spidy::hud_capture

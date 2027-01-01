@@ -204,9 +204,12 @@ struct Values {
     bool flipReprojection = false;
     // The HUD as a layer of its own that the headset shows at its own rate
     // (the tab's STEADY HUD; steady_hud.hpp), instead of drawn into each eye
-    // pair by the game: it holds still when the headset repeats a pair. Off
-    // by default, to compare in the headset.
-    bool steadyHud = false;
+    // pair by the game: it holds still when the headset repeats a pair, and
+    // its text is sharp, which the eyes' anti-aliasing and scaling blur. On
+    // since December 31 (the user: "ui was very blurry"), under a key of its
+    // own in spidy_vr.ini (hud_layer), so the off every settings file kept
+    // from before does not stand in its way.
+    bool steadyHud = true;
     // The reel felt in the hand (the tab's REEL HAPTICS; reel_haptics.hpp):
     // the reeling hand's controller ticks like a winch. Off by default.
     bool reelHaptics = false;
@@ -351,6 +354,15 @@ struct Values {
     // running arms hold the game's sprint while the stick walks forward on
     // the ground, hands free and no fight on.
     bool pumpSprint = false;
+    // QUICK WALK (ground_walk.hpp): on foot the player starts, stops and
+    // turns as the stick does, not at the pace of the game's animations, and
+    // a kerb does not jolt the view (native_steps.hpp). On by default since
+    // December 31; off, the game walks him as it does its own players.
+    bool quickWalk = true;
+    // WEAPON PULL (game_grab::allowWeapons): on the ground, a yank at an armed
+    // enemy takes his weapon and the next one takes him, as the game's own web
+    // does. On by default since December 31; off, a yank always takes him.
+    bool weaponPull = true;
     // The main menu's Spider-Man in a VR headset, and over Christmas in a Santa hat (native_costume.hpp). No row on
     // the tab: menu_costume=0 in spidy_vr.ini leaves him as the game has him, from the next start on.
     bool menuCostume = true;
@@ -503,8 +515,10 @@ enum class Item : uint8_t {
     combatLesson,
     swingLegs,
     pumpSprint,
+    quickWalk,
+    weaponPull,
 };
-inline constexpr Item lastItem = Item::pumpSprint;
+inline constexpr Item lastItem = Item::weaponPull;
 // Where a row shows: in the tab; on the pause menu's first page instead,
 // under RESUME: VR VIEW (the user, October 15: "move the VIEW: GAME SCREEN to
 // the first menu (the one with resume)"); or only in the launcher's options:
@@ -528,7 +542,7 @@ struct Row {
     Place place{};
 };
 // Stable row/setting numbers; categories below determine presentation order.
-const std::array<Row, 103>& rows();
+const std::array<Row, 105>& rows();
 const Row* rowFor(Item);
 enum class Category : uint8_t { setup, webs, swinging, movement, flips, feedback, display, count };
 inline constexpr size_t categoryCount = static_cast<size_t>(Category::count);

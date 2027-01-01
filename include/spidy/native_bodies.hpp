@@ -9,21 +9,40 @@
 // it queues commands here, each with a lease.
 //
 // Props. A prop rests on static or keyframed Havok bodies that the game
-// places itself. The game's own pick-up-and-throw (6a1620) frees one with
-// PhysicsComponent::SetFreebody (1810530) and Physics::SetMode debris
-// (1835780, mode 3) in the physics record table at [609a570] + 1ea98. A prop
+// places itself. The game frees one (a dropped weapon its throw struck with,
+// 6a1620) with PhysicsComponent::SetFreebody (1810530) and Physics::SetMode
+// debris (1835780, mode 3) in the physics record table at [609a570] + 1ea98. A prop
 // built static has no keyframe record, the only thing through which the
 // game's PostStep (182d230) moves an actor's instance after its body, so
 // Spidy also asks for a physics rebuild (1830930, or 1834b70 with the
 // actor's model override), which builds it again in debris mode with one.
-// Its bodies are new then. Until the rebuilt prop has its keyframe record,
+// Its bodies are new then. The throwables inside buildings wait as keyframed
+// bodies with their record: the two calls are all they need, and a rebuild
+// would undo them (freeProp). Until a rebuilt prop has its keyframe record,
 // Spidy sets the instance from the body itself (Instance::SetMatrix 191c0e0).
 // The game draws a rebuilt prop from its keyframe record's root body (+0x9c,
 // an s16 index into the physics system's bodies) by the offset its first
-// sync takes (+0x40). Some throwables are breakables of two bodies: a base
-// that stays held on its unbroken stage, whatever velocity it is given, and
-// a free top piece the whole prop is drawn from (measured October 6: see
-// docs/WEB-GRAB.md). Only the top piece flies.
+// sync takes (+0x40).
+//
+// Its parts. The city's trash cans are breakables of two bodies, the can and
+// the ring round its top, and the whole is drawn from the ring. Nothing holds
+// the two together once they are free, so Spidy joins them into one motion
+// (hknpWorld::attachBodies 2e4f970) as the step after the rebuild begins:
+// until January 1 the can's own body flew off unseen, and what was drawn sank
+// into the street up to the ring.
+//
+// The floor. Its collision is a sheet that stops a body from both sides, and
+// a prop stands at its very height, a hair over it or under. From under it
+// Havok holds the prop down whatever velocity it is given, so a prop just freed
+// is first raised off its floor (hknpWorld::setBodyPosition 2e49cb0). Walls and
+// pillars are such sheets too, and props stand partly inside them: a yanked one
+// goes through everything until its arc is over, as the game's debris of mode 4
+// does (TargetCommand::through; hknpWorld::setBodyCollisionFilter 2e489f0).
+//
+// The speed limit. A motion's properties ([world + a20] + 30, 0x70 each, the
+// motion's index into them at +0x38) say how fast a step may leave it (+0x10):
+// 200 m/s, but 3 for the weapons enemies drop. One the web moves gets Havok's
+// ordinary properties (hknpWorld::setBodyMotionProperties 2e49630).
 //
 // The web. Its command (web_grab's TargetCommand) is a law, evaluated here
 // each step against the prop's actual motion, after the contacts of the step
@@ -128,16 +147,37 @@ struct Damage {
 uint64_t damage(const Damage&);
 // The newest ticket issued: requests are issued in the order queued.
 uint64_t damageIssued();
+// A bot's weapon out of his hands, as the game's own yank and blasts take it:
+// through his WeaponDropHelper (5bb3d0, the call its ElectricBlastPerk makes,
+// docs/REFERENCE.md). The weapon leaves its holder, gets a DroppedWeaponGame
+// component and Havok's debris bodies, and flies at the velocity asked for;
+// the bot fights on with his fists, or fetches a weapon off the floor. The
+// game runs its own code for all of it, so it is done on the main thread, at
+// the next step.
+struct Weapon {
+    uint64_t record{}, actor{};     // the weapon's actor record, and its actor
+    uint64_t component{}, vtable{}; // its DroppedWeaponGame component
+    uint32_t handle{};              // that component's registry handle
+    uint64_t physics{};             // its PhysicsComponent
+};
+// Asks it of the bot `record` with the WeaponDropHelper `helper`; velocity in
+// real metres per second. Returns its ticket, 0 when the module is off, the
+// game's code is not what this build knows, or the queue is full.
+uint64_t disarm(uint64_t record, uint64_t helper, Vec3 velocity);
+// What came of it: 0 nothing yet, 1 the weapon is loose (`out`), 2 it stayed
+// in his hands (or the ticket is long gone).
+int disarmed(uint64_t ticket, Weapon& out);
 struct Counters {
     // Physics steps seen; props freed and rebuilt; body velocities set;
     // instance poses Spidy set; bots flung and flights steered; requests the
     // game refused, and slots whose lease lapsed; props let go that came to
-    // rest; and props flying free in real time now. Damage requests issued,
+    // rest; and props flying free in real time now. Props whose bodies were
+    // joined into one. Damage requests issued,
     // those dropped (an actor gone, the system's pool full), and those of the
     // issued that went out as nobody's: to a bot with no AwarenessDB, whose
     // BotAttackResponseManager crashes the game on a blow with a damager.
     uint64_t steps{}, frees{}, rebuilds{}, writes{}, follows{}, flings{}, steers{}, rejected{}, expired{},
-        rested{}, flying{}, damages{}, damageDropped{}, damageUnnamed{};
+        rested{}, flying{}, joined{}, damages{}, damageDropped{}, damageUnnamed{};
 };
 Counters counters();
 // Physics steps seen so far, and the world's time the latest took (seconds:

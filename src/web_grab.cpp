@@ -108,7 +108,8 @@ WebGrab::WebGrab(GrabConfig c) : config_(c) {
                               c.yankWindow,      c.webForce,      c.liftMass,     c.arrivalDeceleration,
                               c.yankTimeout,     c.maxThrowSpeed, c.fixedStep,    c.maxYankFlight,
                               c.throwMultiplier, c.maxYankTime,   c.yankLaunch,   c.tetherResponse,
-                              c.catchSpeed};
+                              c.catchSpeed,      c.takenFlight,   c.minTakenFlight, c.armMultiplier,
+                              c.throwSpan,       c.throwAhead,    c.assistTime};
     for (float v : positive)
         if (!std::isfinite(v) || v <= 0)
             throw std::invalid_argument("Invalid grab configuration");
@@ -116,12 +117,55 @@ WebGrab::WebGrab(GrabConfig c) : config_(c) {
                                  c.minYankFlight, c.catchDistance,  c.aimAssistCone,   c.aimAssistRange,
                                  c.slack,         c.minAssistSpeed, c.obstructionTime, c.breakStretch,
                                  c.gravity,       c.yankTumble,     c.yankReel,        c.reelLead,
-                                 c.webSpin,       c.reelSteer,      c.swingDamping};
+                                 c.webSpin,       c.reelSteer,      c.swingDamping,    c.aimBeside,
+                                 c.armSlow,       c.throwWindow,    c.markedCone};
     for (float v : nonnegative)
         if (!std::isfinite(v) || v < 0)
             throw std::invalid_argument("Invalid grab configuration");
-    if (c.minYankFlight > c.maxYankFlight || c.aimCone > 1 || c.fixedStep > .02f || c.maxYankTime > 5)
+    if (c.minYankFlight > c.maxYankFlight || !(c.minTakenFlight <= c.maxTakenFlight) || c.aimCone > 1 ||
+        c.fixedStep > .02f || c.maxYankTime > 5 || !(c.armSlow < c.armFast) || !(c.assistBoost >= 1))
         throw std::invalid_argument("Invalid grab configuration");
+}
+bool WebGrab::reaches(Vec3 from, const GrabTarget& target, const WorldQueries& world,
+                      const TargetQueries& targets) const {
+    const auto clear = [&](Vec3 to) {
+        // Not the last stretch, which is his own body's.
+        const Vec3 way = to - from;
+        const float distance = length(way), tested = distance - target.radius - .3f;
+        if (!(tested > .3f))
+            return true;
+        const auto hit = world.raycast(from, way / distance, tested);
+        const auto own = hit ? targets.owner(hit->surface) : std::nullopt;
+        return !(hit && hit->fixed && !(own && *own == target.id));
+    };
+    return clear(target.position) || (target.head > 0 && clear(target.position + Vec3{0, target.head, 0}));
+}
+bool WebGrab::standsIn(const GrabTarget& target, unsigned& looks, const WorldQueries& world,
+                       const TargetQueries& targets) const {
+    constexpr int rays = 10, bodies = 3; // its own bodies lie in the way
+    for (int k = 0; k < rays; ++k) {
+        const auto n = static_cast<float>(looks++ % 4096);
+        const float up = -.3f + 1.1f * std::fmod(n * .618034f, 1.f), level = std::sqrt(1 - up * up);
+        const float around = 6.2831853f * std::fmod(n * .754878f, 1.f);
+        const Vec3 way{level * std::cos(around), up, level * std::sin(around)};
+        Vec3 from = target.position;
+        float left = target.radius;
+        for (int b = 0; b < bodies && left > .02f; ++b) {
+            const auto hit = world.raycast(from, way, left);
+            if (!hit)
+                break;
+            const auto own = targets.owner(hit->surface);
+            if (!own || *own != target.id) {
+                if (hit->fixed)
+                    return true;
+                break; // a loose thing, which gives way
+            }
+            const float past = length(hit->point - from) + .01f;
+            from += way * past;
+            left -= past;
+        }
+    }
+    return false;
 }
 std::optional<GrabTarget> WebGrab::preview(Pose aim, const WorldQueries& world,
                                            const TargetQueries& targets) const {
@@ -129,14 +173,27 @@ std::optional<GrabTarget> WebGrab::preview(Pose aim, const WorldQueries& world,
     if (!finite(aim.position) || length(direction) < .5f)
         return {};
     // A target counts only in front of the first wall: the world hit, plus
-    // the target's own depth, limits the pick. A hit on a target is that target.
+    // the target's own depth, limits the pick. A hit on a target is that
+    // target. One beside the line may still have the wall between: a web that
+    // could not get to him would only be cut again (step()), so it goes where
+    // the hand points instead. In the session of December 31 four pairs of
+    // webs shot at the gallery above, to climb up to it, went to enemies out
+    // of sight behind its parapet and were gone within .3 s.
     const auto wall = world.raycast(aim.position, direction, config_.maxRange);
     std::optional<GrabTarget> target;
     if (const auto own = wall ? targets.owner(wall->surface) : std::nullopt)
         target = targets.find(*own);
     const float reach = wall ? length(wall->point - aim.position) + .75f : config_.maxRange;
     if (!target)
-        target = targets.pick(aim.position, direction, std::min(reach, config_.maxRange), config_.aimCone);
+        target = targets.pick(
+            aim.position, direction, std::min(reach, config_.maxRange), config_.aimCone,
+            [&](const GrabTarget& t) {
+                const Vec3 to = t.position - aim.position;
+                const float beside = length(to - direction * dot(to, direction));
+                // A standing person is a tall target, as in the pick.
+                const float body = t.kind == TargetKind::Character ? t.radius * 2 : t.radius;
+                return beside <= body + config_.aimBeside && reaches(aim.position, t, world, targets);
+            });
     if (!target || !finite(target->position) || !finite(target->velocity) || target->mass > config_.maxMass ||
         !std::isfinite(target->radius) || target->radius < 0)
         return {};
@@ -151,11 +208,156 @@ void WebGrab::end(int i, GrabEventKind reason, Vec3 velocity) {
         events_.push_back({reason, i, g.target, reason == GrabEventKind::Lost ? .2f : .45f, velocity});
     g = {};
     auto& h = hands_[i];
-    h.reeling = h.yankUsed = h.launched = false;
-    h.pullDistance = h.pullTime = h.obstructed = h.flight = h.stalled = 0;
+    h.reeling = h.yankUsed = h.launched = h.waiting = false;
+    h.pullDistance = h.pullTime = h.obstructed = h.flight = h.stalled = h.through = h.clear = 0;
     h.closest = std::numeric_limits<float>::infinity();
 }
-void WebGrab::letGo(int i, const TargetQueries& targets, const Body& player, bool otherReleasing) {
+float WebGrab::flightOf(float pulled, float mass) const {
+    return pulled * std::clamp(config_.liftMass / std::max(mass, 1.f), .3f, 1.f);
+}
+float WebGrab::takenOf(float pulled, float mass) const {
+    const float flight = flightOf(pulled, mass) * config_.takenFlight;
+    return std::clamp(flight, config_.minTakenFlight, config_.maxTakenFlight);
+}
+WebGrab::Jerk WebGrab::jerk(Vec3 from, Vec3 hold, float flight, float radius, std::uint64_t target,
+                            const WorldQueries& world, const TargetQueries& targets) const {
+    const float time = planYank(from, hold, playerVelocity_, flight, radius, target, world, targets);
+    const Vec3 arc = arcVelocity(from, hold + playerVelocity_ * time, time, {0, -config_.gravity, 0});
+    const float most = flight * config_.yankLaunch;
+    return {limited(arc, most), length(arc) <= most ? time : 0};
+}
+bool WebGrab::wait(int i) {
+    if (i < 0 || i > 1 || grabs_[i].phase != GrabPhase::Yanked || hands_[i].launched)
+        return false;
+    return hands_[i].waiting = true;
+}
+bool WebGrab::resume(int i) {
+    if (!waiting(i) || grabs_[i].phase != GrabPhase::Yanked)
+        return false;
+    hands_[i].waiting = false;
+    return true;
+}
+bool WebGrab::retarget(int i, const GrabTarget& target) {
+    if (!waiting(i) || grabs_[i].phase != GrabPhase::Yanked || !finite(target.position) ||
+        !std::isfinite(target.radius) || target.radius < 0 || !std::isfinite(target.mass))
+        return false;
+    auto& g = grabs_[i];
+    auto& h = hands_[i];
+    g.target = target.id;
+    g.kind = target.kind;
+    g.radius = target.radius;
+    g.end = target.position;
+    g.length = std::max(length(target.position - h.wrist) + config_.slack, holdLength(i));
+    g.tension = 0;
+    g.taut = false;
+    h.flight = takenOf(h.pulled, target.mass);
+    h.closest = std::numeric_limits<float>::infinity();
+    h.stalled = h.obstructed = h.through = h.clear = 0;
+    h.launched = h.waiting = false;
+    return true;
+}
+Vec3 WebGrab::yankVelocity(int i, const GrabTarget& taken, const WorldQueries& world,
+                           const TargetQueries& targets) const {
+    if (i < 0 || i > 1 || !finite(taken.position))
+        return {};
+    const auto& h = hands_[i];
+    return jerk(taken.position, h.wrist + h.forward * (config_.holdDistance + taken.radius),
+                takenOf(h.pulled, taken.mass), taken.radius, taken.id, world, targets)
+        .velocity;
+}
+WebGrab::Arm WebGrab::arm(int i) const {
+    const auto& h = hands_[i];
+    const auto size = static_cast<unsigned>(h.motion.size());
+    // The nth sample back from the latest.
+    const auto sample = [&](unsigned back) -> const HandState::Motion& {
+        return h.motion[(h.nextMotion + size - 1 - back) % size];
+    };
+    Arm fastest;
+    float ended = 0; // how long ago the span that starts at n samples back ended
+    for (unsigned n = 0; n < h.motions && ended <= config_.throwWindow; ended += sample(n++).seconds) {
+        Vec3 moved{};
+        float time = 0, swung = 0;
+        for (unsigned back = n; back < h.motions && time < config_.throwSpan; ++back) {
+            moved += sample(back).moved;
+            time += sample(back).seconds;
+            swung = sample(back).swung;
+        }
+        if (time >= config_.throwSpan && length(moved) / time > length(fastest.velocity))
+            fastest = {moved / time, swung};
+    }
+    return fastest;
+}
+Vec3 WebGrab::throwOf(int i, const GrabTarget& target, Vec3 player, bool both) const {
+    // The target's own motion relative to the player: carried along at swing
+    // speed, that alone must not be multiplied. A heavy target gets less of
+    // the multiplier.
+    const float mass = std::max(target.mass, 1.f);
+    const float light = std::clamp(config_.liftMass / mass, 0.f, 1.f);
+    const float boost = 1 + (config_.throwMultiplier - 1) * light;
+    // The arm's work: of two that let go together, the faster one's.
+    const int hand = both && length(arm(1 - i).velocity) > length(arm(i).velocity) ? 1 - i : i;
+    const auto [motion, swung] = arm(hand);
+    const float speed = length(motion);
+    if (speed >= config_.armSlow) {
+        const float meant =
+            std::clamp((speed - config_.armSlow) / (config_.armFast - config_.armSlow), 0.f, 1.f);
+        const float gain =
+            config_.throwMultiplier + (config_.armMultiplier - config_.throwMultiplier) * meant;
+        // All of it for what the web lifts with ease (half of what it can),
+        // none for what it can only drag.
+        const float lifts = std::clamp(config_.webForce / (mass * config_.gravity) - 1, 0.f, 1.f);
+        const float fast = speed * (1 + (gain - 1) * light) * lifts;
+        if (fast > swung * boost) {
+            const Vec3 line = hands_[hand].wrist + motion * (config_.throwAhead / speed) - target.position;
+            return normalized(line) * std::min(fast, config_.maxThrowSpeed);
+        }
+    }
+    return limited((target.velocity - player) * boost, config_.maxThrowSpeed);
+}
+Vec3 WebGrab::assisted(int i, const GrabTarget& target, Vec3 launch, const WorldQueries& world,
+                       const TargetQueries& targets) const {
+    const float speed = length(launch);
+    std::vector<GrabTarget> characters;
+    targets.characters(characters);
+    // The one deepest inside his cone. Behind a wall, the throw would only
+    // strike the wall.
+    const GrabTarget* best{};
+    float deepest = 0;
+    for (const auto& c : characters) {
+        const Vec3 delta = c.position - target.position;
+        const float distance = length(delta);
+        if (c.id == target.id || !finite(c.position) || distance > config_.aimAssistRange || distance < .5f)
+            continue;
+        const float off = std::acos(std::clamp(dot(launch / speed, delta / distance), -1.f, 1.f));
+        const float deep = (c.marked ? config_.markedCone : config_.aimAssistCone) - off;
+        if (deep <= deepest || !reaches(hands_[i].wrist, c, world, targets))
+            continue;
+        best = &c;
+        deepest = deep;
+    }
+    if (!best)
+        return launch;
+    const float most = std::max(speed, std::min(speed * config_.assistBoost, config_.maxThrowSpeed));
+    const float fast =
+        std::clamp(length(best->position - target.position) / config_.assistTime, speed, most);
+    // Where he will be as it gets there: he runs on while it flies.
+    const Vec3 run = finite(best->velocity) ? Vec3{best->velocity.x, 0, best->velocity.z} : Vec3{};
+    constexpr float anywhere = 3.1416f; // his cone is judged above
+    Vec3 at = best->position, aimed = launch;
+    for (int pass = 0; pass < 3; ++pass) {
+        const auto arc =
+            aimThrow(target.position, launch * (fast / speed), at, anywhere, config_.gravity);
+        if (!arc)
+            return launch;
+        aimed = *arc;
+        const Vec3 way = at - target.position;
+        const float across = std::hypot(way.x, way.z), pace = std::hypot(aimed.x, aimed.z);
+        at = best->position + run * (pace > .1f ? across / pace : length(way) / fast);
+    }
+    return aimed;
+}
+void WebGrab::letGo(int i, const WorldQueries& world, const TargetQueries& targets, const Body& player,
+                    bool otherReleasing) {
     const auto& g = grabs_[i];
     const auto target = targets.find(g.target);
     if (!target || !finite(target->velocity)) {
@@ -163,8 +365,8 @@ void WebGrab::letGo(int i, const TargetQueries& targets, const Body& player, boo
         return;
     }
     const auto& other = grabs_[1 - i];
-    const bool stillHeld = other.phase == GrabPhase::Held && other.target == g.target && !otherReleasing;
-    if (g.phase != GrabPhase::Held || stillHeld) {
+    const bool both = other.phase == GrabPhase::Held && other.target == g.target;
+    if (g.phase != GrabPhase::Held || (both && !otherReleasing)) {
         // Only the web goes. A towed target keeps what the web gave it; a
         // yanked one flies on where it was going, as anything let go of
         // does: the arm's throw belongs to what the hand holds. Nor does
@@ -172,38 +374,11 @@ void WebGrab::letGo(int i, const TargetQueries& targets, const Body& player, boo
         end(i, GrabEventKind::Release);
         return;
     }
-    // The arm's work is the target's motion relative to the player, as the
-    // arm swung it on its web: a flick of the wrist does not swing what hangs
-    // from it. Carried along at swing speed, that alone must not be
-    // multiplied. A heavy target gets less of the multiplier.
     const Vec3 base = finite(player.velocity) ? player.velocity : Vec3{};
-    const float mass = std::max(target->mass, 1.f);
-    const float boost = 1 + (config_.throwMultiplier - 1) * std::clamp(config_.liftMass / mass, 0.f, 1.f);
-    const Vec3 relative = limited((target->velocity - base) * boost, config_.maxThrowSpeed);
+    const Vec3 relative = throwOf(i, *target, base, both);
     Vec3 launch = base + relative;
-    if (length(relative) >= config_.minAssistSpeed) {
-        std::vector<GrabTarget> candidates;
-        targets.characters(candidates);
-        float best = config_.aimAssistCone;
-        std::optional<Vec3> aimed;
-        for (const auto& c : candidates) {
-            const Vec3 delta = c.position - target->position;
-            const float distance = length(delta);
-            if (c.id == g.target || !finite(c.position) || distance > config_.aimAssistRange ||
-                distance < .5f)
-                continue;
-            const float angle = std::acos(std::clamp(dot(normalized(launch), delta / distance), -1.f, 1.f));
-            if (angle >= best)
-                continue;
-            if (auto v =
-                    aimThrow(target->position, launch, c.position, config_.aimAssistCone, config_.gravity)) {
-                best = angle;
-                aimed = v;
-            }
-        }
-        if (aimed)
-            launch = *aimed;
-    }
+    if (length(relative) >= config_.minAssistSpeed && length(launch) > .1f)
+        launch = assisted(i, *target, launch, world, targets);
     // Both hands letting go together throw it once. It keeps the spin it has.
     if (std::none_of(pending_.begin(), pending_.end(),
                      [&](const TargetCommand& c) { return c.id == g.target; })) {
@@ -218,7 +393,7 @@ void WebGrab::handOver(int i) {
         return;
     grabs_[i] = {};
     auto& h = hands_[i];
-    h.reeling = h.yankUsed = h.launched = false;
+    h.reeling = h.yankUsed = h.launched = h.waiting = false;
     h.pullDistance = h.pullTime = h.obstructed = h.flight = h.stalled = 0;
     h.closest = std::numeric_limits<float>::infinity();
     h.sample = false;
@@ -272,6 +447,21 @@ Input WebGrab::claim(float seconds, const Input& in, const WorldQueries& world, 
                         smooth(h.wristVelocity, (hand.aim.position - h.wrist) / seconds, seconds);
                 else
                     h.wristVelocity = {};
+                // How far the arm took the hand: head-relative samples, so
+                // travel and room-scale steps never count.
+                Vec3 moved{};
+                if (h.sample) {
+                    moved = trackingTurn(in).rotate(hand.gripRelativeToHead - h.previous);
+                    const auto holding =
+                        g.phase == GrabPhase::Held ? targets.find(g.target) : std::nullopt;
+                    const bool swings = holding && finite(holding->velocity);
+                    h.motion[h.nextMotion] = {moved, seconds,
+                                              swings ? length(holding->velocity - playerVelocity_) : 0};
+                    h.nextMotion = (h.nextMotion + 1) % static_cast<unsigned>(h.motion.size());
+                    h.motions = std::min(h.motions + 1, static_cast<unsigned>(h.motion.size()));
+                } else {
+                    h.motions = 0;
+                }
                 h.wrist = hand.aim.position;
                 h.forward = normalized(forward);
                 const bool held = h.held ? hand.grip > .35f : hand.grip > .65f;
@@ -280,7 +470,7 @@ Input WebGrab::claim(float seconds, const Input& in, const WorldQueries& world, 
                 if (!held)
                     h.owned = false;
                 if (g.phase != GrabPhase::None && !held)
-                    letGo(i, targets, player, releasing[1 - i]);
+                    letGo(i, world, targets, player, releasing[1 - i]);
                 if (g.phase == GrabPhase::None && shoot && !(kept >> i & 1)) {
                     if (const auto target = preview(hand.aim, world, targets)) {
                         g.phase = GrabPhase::Tethered;
@@ -303,12 +493,9 @@ Input WebGrab::claim(float seconds, const Input& in, const WorldQueries& world, 
                     h.reeling = g.phase == GrabPhase::Tethered && h.triggerReleased && hand.trigger > .65f &&
                                 !(config_.yankOnlyCharacters && g.kind == TargetKind::Character);
                     // The zip gesture, aimed at a target instead of an anchor:
-                    // fast and deliberate within a short window, measured from
-                    // head-relative samples so travel and room-scale steps
-                    // never count as a pull.
+                    // fast and deliberate within a short window.
                     if (g.phase == GrabPhase::Tethered && h.sample && !h.yankUsed) {
-                        const Vec3 delta = trackingTurn(in).rotate(hand.gripRelativeToHead - h.previous);
-                        const float pull = -dot(delta, normalized(g.end - h.wrist));
+                        const float pull = -dot(moved, normalized(g.end - h.wrist));
                         if (pull > 0) {
                             h.pullDistance += pull;
                             h.pullTime += seconds;
@@ -320,14 +507,12 @@ Input WebGrab::claim(float seconds, const Input& in, const WorldQueries& world, 
                             if (h.pullDistance >= config_.yankDistance && speed >= config_.yankSpeed) {
                                 // A heavier target flies slower for the same pull.
                                 const auto target = targets.find(g.target);
-                                const float mass = target ? std::max(target->mass, 1.f) : config_.liftMass;
-                                const float strength = std::clamp(config_.liftMass / mass, .3f, 1.f);
-                                h.flight = std::clamp(speed * config_.yankMultiplier, config_.minYankFlight,
-                                                      config_.maxYankFlight) *
-                                           strength;
+                                h.pulled = std::clamp(speed * config_.yankMultiplier, config_.minYankFlight,
+                                                      config_.maxYankFlight);
+                                h.flight = flightOf(h.pulled, target ? target->mass : config_.liftMass);
                                 h.closest = std::numeric_limits<float>::infinity();
-                                h.stalled = 0;
-                                h.launched = false;
+                                h.stalled = h.through = h.clear = 0;
+                                h.launched = h.waiting = false;
                                 h.yankUsed = true;
                                 g.phase = GrabPhase::Yanked;
                                 events_.push_back({GrabEventKind::Yank, i, g.target, 1, {}});
@@ -425,17 +610,11 @@ void WebGrab::step(float dt, const WorldQueries& world, const TargetQueries& tar
         }
         // A wall that stays between hand and target cuts the web. Other
         // targets in the way (a crowd, a stack of crates) do not.
-        if (g.phase != GrabPhase::Held && distance > g.radius + .6f) {
-            const auto hit = world.raycast(wrist, toTarget / distance, distance - g.radius - .3f);
-            const auto own = hit ? targets.owner(hit->surface) : std::nullopt;
-            const bool wall = hit && hit->fixed && !(own && *own == g.target);
-            h.obstructed = wall ? h.obstructed + dt : 0;
-            if (h.obstructed > 0 && h.obstructed >= config_.obstructionTime) {
-                end(i, GrabEventKind::Lost);
-                continue;
-            }
-        } else {
-            h.obstructed = 0;
+        const bool reached = g.phase == GrabPhase::Held || reaches(wrist, *target, world, targets);
+        h.obstructed = reached ? 0 : h.obstructed + dt;
+        if (h.obstructed > 0 && h.obstructed >= config_.obstructionTime) {
+            end(i, GrabEventKind::Lost);
+            continue;
         }
         const float mass = std::max(target->mass, 1.f);
         // The most this web changes the target's velocity, per second.
@@ -519,6 +698,8 @@ void WebGrab::step(float dt, const WorldQueries& world, const TargetQueries& tar
             acts = h.reeling ? bringIn(g.length, config_.reelSpeed, config_.reelSteer) : rope(0);
             break;
         case GrabPhase::Yanked: {
+            if (h.waiting)
+                break; // what this yank brings is not loose yet (wait())
             const float reach = distance - lever;
             if (reach < h.closest - .25f) {
                 h.closest = reach;
@@ -526,7 +707,12 @@ void WebGrab::step(float dt, const WorldQueries& world, const TargetQueries& tar
             } else {
                 h.stalled += dt;
             }
-            if (caught()) {
+            // Something may still stand in what comes loose: the hand has it once that is past, or at half
+            // its hold length.
+            if (h.through > 0 && distance < zone + config_.clearWithin)
+                h.clear = standsIn(*target, h.looks, world, targets) ? 0 : h.clear + dt;
+            const bool inside = h.through > 0 && h.clear < config_.clearTime && distance > lever * .5f;
+            if (h.launched && !inside && caught()) {
                 acts = true;
                 break;
             }
@@ -551,13 +737,13 @@ void WebGrab::step(float dt, const WorldQueries& world, const TargetQueries& tar
                 const auto& oh = hands_[1 - i];
                 if (og.target == g.target && (og.phase == GrabPhase::Yanked || og.phase == GrabPhase::Held))
                     hold = (hold + oh.wrist + oh.forward * holdLength(1 - i)) * .5f; // between both hands
-                const float time =
-                    planYank(p, hold, playerVelocity_, h.flight, g.radius, g.target, world, targets);
                 h.launched = true;
                 g.length = distance + config_.slack;
+                const Jerk off = jerk(p, hold, h.flight, g.radius, g.target, world, targets);
+                h.through = off.seconds > 0 ? off.seconds + config_.throughSpare : 0;
                 c.mode = TargetCommand::Mode::Launch;
-                c.velocity = limited(arcVelocity(p, hold + playerVelocity_ * time, time, gravity),
-                                     h.flight * config_.yankLaunch);
+                c.velocity = off.velocity;
+                c.through = h.through > 0;
                 c.spins = true;
                 c.spin = normalized(cross({0, 1, 0}, Vec3{c.velocity.x, 0, c.velocity.z})) * config_.yankTumble;
                 acts = g.taut = true;
@@ -568,8 +754,18 @@ void WebGrab::step(float dt, const WorldQueries& world, const TargetQueries& tar
             // that falls behind, as one whose arc falls short does, up to a
             // rooftop, and then along the web. Slack, it still owns the
             // flight, which falls as anything thrown does.
-            bringIn(std::min(g.length, distance + config_.slack), h.flight * config_.yankReel, config_.reelSteer);
             acts = true;
+            if (inside && distance <= zone) {
+                g.length = std::max(g.length, distance);
+                c.mode = TargetCommand::Mode::Follow;
+                c.velocity = h.wristVelocity - toTarget * (config_.clearSpeed / distance);
+                c.maxAcceleration = brakeLimit;
+                c.through = g.taut = true;
+                break;
+            }
+            bringIn(std::min(g.length, distance + config_.slack), h.flight * config_.yankReel, config_.reelSteer);
+            h.through = std::max(h.through - dt, 0.f);
+            c.through = h.through > 0;
             break;
         }
         case GrabPhase::Held:
@@ -589,13 +785,17 @@ void WebGrab::step(float dt, const WorldQueries& world, const TargetQueries& tar
         // How hard this web pulls: what its law does beyond gravity, against
         // the web's strength.
         g.tension = std::clamp(length(advance(c, p, v, dt, gravity) - (v + gravity * dt)) / (dt * pull), 0.f, 1.f);
-        if (!existing)
+        if (!existing) {
             out.push_back(c);
-        else if (c.mode == TargetCommand::Mode::Rope && existing->mode == TargetCommand::Mode::Rope &&
-                 existing->ropeCount == 1)
+            continue;
+        }
+        const bool through = existing->through || c.through;
+        if (c.mode == TargetCommand::Mode::Rope && existing->mode == TargetCommand::Mode::Rope &&
+            existing->ropeCount == 1)
             existing->ropes[existing->ropeCount++] = c.ropes[0]; // two webs both pull
         else if (rank(c) > rank(*existing))
             *existing = c;
+        existing->through = through;
     }
 }
 float impactLoss(float before, float now, const StrikeConfig& c) {

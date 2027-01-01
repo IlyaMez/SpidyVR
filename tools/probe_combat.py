@@ -42,7 +42,8 @@ from bridge_game import ROOT, prepare
 from capture_game_state import Game, find_game, open_process, close
 from inspect_game import PE
 from observe_game import call_remote, call_with_payload, modules
-from probe_game_grab import HERO_LOCAL, HERO_MOVERS, grab_snapshot, hand_command, registry, resolve, shot
+from probe_game_grab import (HERO_LOCAL, HERO_MOVERS, SIMPLE_ALLEGIANCE, TARGET_DATA, grab_snapshot, hand_command,
+                             registry, resolve, shot, stance)
 from probe_game_screen import user32
 from run_game_vr import punch_snapshot, shooter_snapshot, strike_snapshot
 from vr_launcher import bring_to_front
@@ -145,6 +146,8 @@ class World:
                                        distance=round(distance, 1) if distance is not None else None))
                 continue
             traits = sorted({TRAITS[n] for names in lineages.values() for n in names if n in TRAITS})
+            if stance(self.game, p.get(TARGET_DATA) or p.get(SIMPLE_ALLEGIANCE)) in (0, 1):
+                traits.append('peaceful')   # the game's own word, whatever his class
             mover = resolve(self.game, struct.unpack('<I', self.game.read(p[manager]+0xdb4, 4))[0])
             mover_ok = bool(mover) and self.game.pointer(mover) == self.game.base+MOVER_STANDARD and \
                 self.game.pointer(mover+8) == record
@@ -153,7 +156,8 @@ class World:
                              machine=p.get(MACHINE), health=p.get(BOT_HEALTH) or p.get(HEALTH),
                              tracker=next((p[vt] for vt, names in lineages.items()
                                            if 'StatusEffectTrackerWebbed' in names), None),
-                             traits=traits, enemy=not {'civilian', 'ally', 'neutral'} & set(traits), classes=classes,
+                             traits=traits, enemy=not {'civilian', 'ally', 'neutral', 'peaceful'} & set(traits),
+                             classes=classes,
                              mover=mover if mover_ok else 0, position=at, distance=distance,
                              above=at[1]-feet[1] if at and feet else None))
         bots.sort(key=lambda b: b['distance'] if b['distance'] is not None else 1e9)

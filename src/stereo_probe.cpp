@@ -5,12 +5,14 @@
 #include "spidy/game_fp.hpp"
 #include "spidy/native_appearance.hpp"
 #include "spidy/native_body.hpp"
+#include "spidy/native_city.hpp"
 #include "spidy/native_eye_frame.hpp"
 #include "spidy/native_eye_gpu.hpp"
 #include "spidy/native_hud.hpp"
 #include "spidy/native_pace.hpp"
 #include "spidy/native_phone.hpp"
 #include "spidy/native_sight.hpp"
+#include "spidy/native_steps.hpp"
 #include "spidy/native_stream.hpp"
 #include "spidy/native_view.hpp"
 #include "spidy/native_webs.hpp"
@@ -335,6 +337,8 @@ LooksAtOffer originalLooksAtOffer{};
 MeetsAny originalMeetsAny{};
 std::array<void*, 7> sightHooks{};
 void* phoneHooked{}; // native_phone's, while it is on
+std::array<void*, 4> cityHooks{}; // native_city's
+void* stepsHook{};                 // native_steps'
 // Which impostors that query returns is the cone about the head while the left
 // eye stands in (native_stream.hpp): the lens covering both eyes, widened by
 // a margin each way, placed with the eyes for the frame's offscreen pass
@@ -900,7 +904,8 @@ const FrameHead& latchHead() {
     if (frameHead.viewed && frameHead.command.anchored == 1 && (shared || heroPosition(rendered))) {
         activeHeroPosition = shared ? ropeHero : rendered;
         activeHeroPlaced = true;
-        moveHead(frameHead, activeHeroPosition);
+        // A kerb under him does not jolt the head (native_steps.hpp).
+        moveHead(frameHead, activeHeroPosition + Vec3{0, native_steps::lift(activeHeroPosition.y, native_steps::Use::head), 0});
         heroTravel.placed(frameIndex, activeHeroPosition);
     }
     if (frameHead.viewed && earlyFrameHead.frame == frameIndex && earlyFrameHead.viewed) {
@@ -925,7 +930,7 @@ const FrameHead& earlyHead() {
     Vec3 hero{};
     if (earlyFrameHead.viewed && earlyFrameHead.command.anchored == 1 &&
         (heroTravel.ahead(frameIndex, hero) || heroPosition(hero)))
-        moveHead(earlyFrameHead, hero);
+        moveHead(earlyFrameHead, hero + Vec3{0, native_steps::newest(), 0});
     return earlyFrameHead;
 }
 // While immersive, the HUD panel goes in front of this frame's head, facing
@@ -936,7 +941,8 @@ void placeHud(const HudPlacement& placed, const FrameHead& head) {
     Mat4 transform{};
     uint32_t handle{};
     const bool done = shape.halfWidth > 0 && registered(placed.instance, handle) &&
-                      native_hud::panel(head.panel, placed.scale, placed.distance, stockHalfWidth, shape, transform);
+                      native_hud::panel(head.panel, placed.scale, placed.distance, stockHalfWidth, shape,
+                                        native_hud::textureAspect(), transform);
     if (done)
         reinterpret_cast<SetTransform>(base + 0x191c0e0)(reinterpret_cast<void*>(placed.instance),
                                                          transform.data(),
@@ -994,6 +1000,11 @@ void placeScreenHud(const HudPlacement& placed, const native_eyes::Command& comm
     if (done) {
         for (int i = 0; i < 12; ++i)
             m[i] *= scale;
+        // As high as its texture's shape, as in front of the head.
+        const float high = native_hud::panelHeight(placed.scale, native_hud::textureAspect()) / placed.scale.y;
+        if (std::isfinite(high) && high > .1f && high < 10)
+            for (int i = 4; i < 7; ++i)
+                m[i] *= high;
         const Vec3 moved = camera + (panel - camera) * scale;
         m[12] = moved.x;
         m[13] = moved.y;
@@ -1609,7 +1620,8 @@ void* impostorQueries(void* view, void* cull) {
     if (result && impostors && enabled && rested.load(std::memory_order_relaxed) &&
         eyeView(reinterpret_cast<uintptr_t>(view)) >= 0 &&
         read(reinterpret_cast<uintptr_t>(result) + 0x88, &reach, 4) && std::isfinite(reach) && reach > 0)
-        writeFloat(reinterpret_cast<uintptr_t>(result) + 0x88, reach * impostorReach.load() / 100.f);
+        writeFloat(reinterpret_cast<uintptr_t>(result) + 0x88,
+                   native_city::reach(reach * impostorReach.load() / 100.f));
     return result;
 }
 bool sighted(uint32_t part) {
@@ -1965,6 +1977,12 @@ void placeEyes() {
     const bool pooled = render && enabled && live.load() == 2 && cones && slotPool(poolCapacity, poolUsed);
     if (render && enabled && live.load() == 2 && budgets)
         keepTextureBudget();
+    // How far ahead the city loads and how its buildings fade in (native_city.hpp).
+    native_city::frame({.eyes = render && enabled && live.load() == 2,
+                        .leftEye = reinterpret_cast<uintptr_t>(eyes[0].load()),
+                        .frames = SpidyPaceData.frames,
+                        .waits = SpidyPaceData.waits,
+                        .waitedUs = SpidyPaceData.waitedUs});
     // The HUD's second movie goes on its panel while the eyes are shown.
     // On the game screen in stereo only in a frame whose panel went onto
     // that screen (placeScreenHud, earlier in the frame): without the panel
@@ -2001,7 +2019,11 @@ void placeEyes() {
         const auto& hero = heroFrames[heroSlot.load(std::memory_order_acquire) % heroFrames.size()];
         const Vec3 transform{hero.transform[12], hero.transform[13], hero.transform[14]};
         const Vec3 rendered = shared ? ropeHero : transform;
-        anchored = hero.instance && native_eyes::reanchorOffset(desired.anchor, rendered, placed.offset);
+        anchored = hero.instance &&
+                   native_eyes::reanchorOffset(
+                       desired.anchor,
+                       rendered + Vec3{0, native_steps::lift(rendered.y, native_steps::Use::eyes), 0},
+                       placed.offset);
         rejected = !anchored;
         if (shared) {
             lag = length(transform - ropeHero);
@@ -2385,6 +2407,7 @@ void maintain(void* manager) {
     if (!ours)
         return;
     ++frameIndex;
+    native_steps::frame(playerRecord.load(), latchedImmersive);
     if (SpidyCommandData.tracing)
         ++SpidyCommandData.frames;
     AcquireSRWLockExclusive(&telemetry);
@@ -2881,6 +2904,10 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyStart(void* value) {
         }
         // Nor is the phone in the hero's hand: another game build has it over the eyes.
         void* phoneHook = config.createViews & 4 ? native_phone::makeHook(base) : nullptr;
+        // Nor is the city ahead: another game build loads it as near as the game does, and its buildings pop in.
+        cityHooks = config.createViews & 4 ? native_city::makeHooks(base) : std::array<void*, 4>{};
+        // Nor are the game's feet: another game build moves the view with them on a step.
+        stepsHook = config.createViews & 4 ? native_steps::makeHook(base) : nullptr;
         attempted = false;
         stopRequested = false;
         deadline = config.durationMs ? GetTickCount64() + config.durationMs : UINT64_MAX;
@@ -2906,6 +2933,10 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyStart(void* value) {
                 sights &= ~(i < 3 ? native_sight::questions : native_sight::looks);
         if (phoneHook && (s != MH_OK || MH_QueueEnableHook(phoneHook) != MH_OK))
             phoneHook = nullptr;
+        bool city[4]{};
+        for (size_t i = 0; i < cityHooks.size(); ++i)
+            city[i] = cityHooks[i] && s == MH_OK && MH_QueueEnableHook(cityHooks[i]) == MH_OK;
+        const bool level = stepsHook && s == MH_OK && MH_QueueEnableHook(stepsHook) == MH_OK;
         if (s == MH_OK)
             s = MH_ApplyQueued();
         if (s != MH_OK) {
@@ -2922,6 +2953,11 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyStart(void* value) {
                     MH_QueueDisableHook(hook);
             if (phoneHook)
                 MH_QueueDisableHook(phoneHook);
+            for (auto hook : cityHooks)
+                if (hook)
+                    MH_QueueDisableHook(hook);
+            if (level)
+                MH_QueueDisableHook(stepsHook);
             MH_ApplyQueued();
             result = 1300 + s;
             break;
@@ -2930,6 +2966,8 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyStart(void* value) {
             SpidyStreamData.features |= 4;
         SpidyBlurData.on = (radialBlurs ? 1u : 0u) | (drawsParts ? 2u : 0u);
         SpidySightData.on = sights;
+        native_city::started(city[0] && city[1] && city[2], city[3]);
+        native_steps::started(level);
         enabled = true;
         // The rest of the HUD on the panel (native_hud.cpp). Without it the
         // panel still goes in front of the head; SpidyHudData says why not.
@@ -2969,6 +3007,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyStop(void*) {
     // texture streamer has the game's own budget.
     restGameView(pointer(base + 0x7a34dd0), false);
     restoreTextureBudget();
+    native_city::stop();
     // The HUD's texture goes back to the game's size while frames still run
     // (SpidyHudData's restored says whether it did).
     native_hud::stop(1000);
@@ -2997,6 +3036,12 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyStop(void*) {
         SpidySightData.on = 0;
         if (phoneHooked)
             MH_DisableHook(phoneHooked);
+        for (auto hook : cityHooks)
+            if (hook)
+                MH_DisableHook(hook);
+        native_steps::started(false);
+        if (stepsHook)
+            MH_DisableHook(stepsHook);
     }
     // Maintenance normally restores the avatar. If the game stopped running
     // frames (for example during a load), restore the same live instance here.

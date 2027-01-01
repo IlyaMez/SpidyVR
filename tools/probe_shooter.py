@@ -26,7 +26,7 @@ from capture_game_state import Game, find_game, open_process, close
 from inspect_game import PE
 from observe_game import call_remote, call_with_payload, modules
 from probe_aim import swing_health
-from probe_game_grab import (BOT_MOVERS, ENTRIES, FRIENDLY, HERO_LOCAL, HERO_MOVERS, camera, hand_command, registry,
+from probe_game_grab import (BOT_MOVERS, ENTRIES, HERO_LOCAL, HERO_MOVERS, camera, hand_command, peaceful, registry,
                              resolve, shot)
 from probe_game_screen import user32
 from run_game_vr import shooter_snapshot
@@ -102,7 +102,7 @@ def main():
         hand = (feet[0], feet[1]+1.2, feet[2])
         bots = []
         # Enemies only: the shots web up no civilian or police officer.
-        friendly = {r for a, v, r, _ in components if v in FRIENDLY}
+        friendly = peaceful(game, components)
         for a, v, r, _ in components:
             if v == BOT_MOVERS and r not in friendly:
                 t = game.transform(game.pointer(r))

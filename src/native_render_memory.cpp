@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <iterator>
 #include <windows.h>
 using namespace spidy;
 using namespace spidy::native_render_memory;
@@ -55,36 +56,64 @@ template <class F> void publishPool(F&& change) {
     InterlockedIncrement64(&SpidyScenePoolData.sequence);
     ReleaseSRWLockExclusive(&telemetry);
 }
-// The scene registry's setup and the Scene setting it sizes the slot pool by
-// (native_render_memory.hpp: scenePool); the registry, whose pool size reads
-// -1 until that setup has run (1904a00 makes it so).
-constexpr uintptr_t sceneSetupRva = 0x19116c0, sceneSettingRva = 0x7a89780, sceneRegistryRva = 0x7a42f80;
-using SceneSetup = uint8_t (*)(void*);
-SceneSetup originalSceneSetup{};
-void* sceneSetupHook{};
-std::atomic<uint32_t> scenePercent{};
-uint8_t sceneSetup(void* registry) {
-    int32_t slots{};
-    if (const auto percent = scenePercent.exchange(0);
-        percent && reinterpret_cast<uintptr_t>(registry) == base + sceneRegistryRva &&
-        read(base + sceneSettingRva, &slots, sizeof(slots))) {
-        const auto raised = scenePool(slots, percent);
-        *reinterpret_cast<volatile int32_t*>(base + sceneSettingRva) = raised;
-        publishPool([&](ScenePoolData& d) {
-            d.status = 2;
-            d.gameSlots = slots;
-            d.slots = raised;
-        });
+// The settings of the scene's pools (native_render_memory.hpp: ScenePools), in
+// its order. The renderer's start (188a0e0) reads them right after it has made
+// the ring, for what it keeps for every object (188a203, 188a298) and for ray
+// tracing (188a2f2); the scene's setup, later, for the pools themselves
+// (19116c0). All must read the same.
+constexpr uintptr_t poolSettings[] = {0x7a89780, 0x7a89770, 0x7a89788, 0x7a8979c};
+static_assert(sizeof(ScenePools) == sizeof(int32_t) * std::size(poolSettings));
+constexpr uintptr_t scratches[] = {0x7785ff8, 0x77864d8};
+std::atomic<bool> poolsWanted{};
+// On the game's main thread, whose scratch memories these are.
+void raisePools() {
+    if (!poolsWanted.exchange(false))
+        return;
+    int32_t sizes[std::size(poolSettings)]{};
+    ScenePools game{};
+    bool known = true;
+    for (size_t i = 0; i < std::size(poolSettings); ++i)
+        known = read(base + poolSettings[i], &sizes[i], sizeof(sizes[i])) && known;
+    std::memcpy(&game, sizes, sizeof(game));
+    known = known && game == gamePools;
+    Scratch scratch[std::size(scratches)]{};
+    void* blocks[std::size(scratches)]{};
+    for (size_t i = 0; i < std::size(scratches); ++i) {
+        known = known && read(base + scratches[i], &scratch[i], sizeof(scratch[i])) && movable(scratch[i]);
+        if (known)
+            blocks[i] = VirtualAlloc(nullptr, scratch[i].bytes + scratchMore, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        known = known && blocks[i];
     }
-    publishPool([](ScenePoolData& d) { ++d.setups; });
-    return originalSceneSetup(registry);
+    for (size_t i = 0; i < std::size(scratches); ++i) {
+        if (known) {
+            auto* live = reinterpret_cast<volatile Scratch*>(base + scratches[i]);
+            live->block = reinterpret_cast<uint64_t>(blocks[i]);
+            live->bytes = scratch[i].bytes + scratchMore;
+        } else if (blocks[i]) {
+            VirtualFree(blocks[i], 0, MEM_RELEASE);
+        }
+    }
+    if (known) {
+        std::memcpy(sizes, &spidyPools, sizeof(sizes));
+        for (size_t i = 0; i < std::size(poolSettings); ++i)
+            *reinterpret_cast<volatile int32_t*>(base + poolSettings[i]) = sizes[i];
+    }
+    publishPool([&](ScenePoolData& d) {
+        d.status = known ? 2 : 4;
+        d.game = game;
+        d.now = known ? spidyPools : game;
+        for (size_t i = 0; i < std::size(scratches); ++i)
+            d.scratchKb[i] = scratch[i].bytes >> 10;
+    });
 }
 // 1872d90 reserves and commits the ring and resets the allocator (called from
 // the renderer's start, 188a19c). No frame exists yet, so nothing refers to
 // the ring it made: that one is released and a larger one takes its place.
 uint8_t create(void* allocator) {
-    const uint8_t created = originalCreate(allocator);
     const auto address = reinterpret_cast<uintptr_t>(allocator);
+    if (address == base + allocatorRva)
+        raisePools();
+    const uint8_t created = originalCreate(allocator);
     if (!enabled || address != base + allocatorRva || !created)
         return created;
     auto* live = reinterpret_cast<Fields*>(address + 0x10);
@@ -212,76 +241,56 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyRenderMemoryStart(void* megab
             MH_DisableHook(createHook);
             result = 7300 + s;
         }
+        // A ring made before the hook was there: the pools' sizes are read by now.
+        if (read(base + allocatorRva + 0x10, &f, sizeof(f)) && f.ring && poolsWanted.exchange(false))
+            publishPool([](ScenePoolData& d) { d.status = 3; });
     } while (false);
     if (result)
         publish([&](Data& d) { d.error = result; });
     ReleaseSRWLockExclusive(&lifecycle);
     return result;
 }
-// A slot pool of `percent` of the game's (100-400; native_render_memory.hpp:
-// scenePool), from the scene registry's setup on, if the game has not set it
-// up yet. 0 also when it has (status 3): a game started before the launcher's.
-extern "C" __declspec(dllexport) DWORD WINAPI SpidyScenePool(void* percent) {
-    const auto wanted = reinterpret_cast<uintptr_t>(percent);
-    if (wanted < 100 || wanted > scenePoolMost)
-        return 7501;
+// Larger pools for the scene (native_render_memory.hpp: ScenePools), raised as
+// the game makes its ring: to be called before SpidyRenderMemoryStart, which
+// waits for that. In a game that has its ring already the pools stay as they
+// are, and SpidyScenePoolData says so.
+extern "C" __declspec(dllexport) DWORD WINAPI SpidyScenePools(void*) {
     AcquireSRWLockExclusive(&lifecycle);
-    DWORD result{};
+    base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    // The setup's reads of the four settings, what the renderer's start does behind the ring, and the scratch
+    // memories' allocation from the start and the end of their block, and their marks.
+    const unsigned char slotsRead[] = {0x8b, 0x05, 0x6e, 0x7d, 0x17, 0x06};
+    const unsigned char modelsRead[] = {0x8b, 0x15, 0x65, 0x80, 0x17, 0x06};
+    const unsigned char lightsRead[] = {0x8b, 0x15, 0xa2, 0x7a, 0x17, 0x06};
+    const unsigned char effectsRead[] = {0x8b, 0x15, 0x14, 0x78, 0x17, 0x06};
+    const unsigned char objectsCall[] = {0x8b, 0x53, 0x08, 0xe8, 0x68, 0x79, 0xeb, 0xff};
+    const unsigned char countCall[] = {0xe8, 0x73, 0x4e, 0x09, 0x00};
+    const unsigned char raysCall[] = {0x48, 0x8d, 0x0d, 0x8e, 0xcf, 0x02, 0x06, 0xe8, 0x19, 0xc1, 0xfc, 0xff};
+    const unsigned char fromStart[] = {0x4c, 0x8b, 0x11, 0x49, 0x8d, 0x45, 0xff, 0x41, 0x8b, 0x57, 0x0c, 0x49};
+    const unsigned char fromEnd[] = {0xf6, 0x41, 0x18, 0x01, 0x4c, 0x8b, 0xd1, 0x75, 0x4a, 0x44, 0x8b, 0x49, 0x14};
+    const unsigned char firstMark[] = {0x48, 0x8d, 0x05, 0x11, 0xf0, 0x02, 0x06, 0x48, 0x89, 0x01, 0x8b, 0x05};
+    const unsigned char second[] = {0x48, 0x8d, 0x05, 0x41, 0xe7, 0x02, 0x06, 0xc3};
+    Fields f{};
     uint32_t status = 1;
-    do {
-        base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        // The setup's start, its only read of the setting, and its only call.
-        const unsigned char setupBytes[] = {0x48, 0x89, 0x5c, 0x24, 0x20, 0x55, 0x56, 0x57,
-                                            0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57};
-        const unsigned char settingRead[] = {0x8b, 0x05, 0x6e, 0x7d, 0x17, 0x06};
-        const unsigned char setupCall[] = {0x48, 0x8d, 0x0d, 0x31, 0x4f, 0x34, 0x06, 0xe8, 0x6c, 0x36, 0x21, 0x00};
-        int32_t poolSize{};
-        if (!GetModuleHandleW(L"Spider-Man.exe") || !entry(sceneSetupRva, setupBytes, sizeof(setupBytes)) ||
-            !entry(0x1911a0c, settingRead, sizeof(settingRead)) ||
-            !entry(0x16fe048, setupCall, sizeof(setupCall)) ||
-            !read(base + sceneRegistryRva + 0x1c8, &poolSize, sizeof(poolSize))) {
-            status = 4;
-            break;
-        }
-        // -1 from the registry's constructor (1904a00), 0 before it: not set up yet.
-        if (poolSize != -1 && poolSize != 0) {
-            status = 3;
-            break;
-        }
-        if (!sceneSetupHook) {
-            auto s = MH_Initialize();
-            if (s != MH_OK && s != MH_ERROR_ALREADY_INITIALIZED) {
-                result = 7600 + s;
-                break;
-            }
-            sceneSetupHook = reinterpret_cast<void*>(base + sceneSetupRva);
-            s = MH_CreateHook(sceneSetupHook, reinterpret_cast<void*>(sceneSetup),
-                              reinterpret_cast<void**>(&originalSceneSetup));
-            if (s == MH_OK)
-                s = MH_EnableHook(sceneSetupHook);
-            if (s != MH_OK) {
-                MH_RemoveHook(sceneSetupHook);
-                sceneSetupHook = nullptr;
-                result = 7700 + s;
-                break;
-            }
-        }
-        scenePercent = static_cast<uint32_t>(wanted);
-        // A setup that ran between the look above and the hook found no percent.
-        if (read(base + sceneRegistryRva + 0x1c8, &poolSize, sizeof(poolSize)) && poolSize != -1 && poolSize &&
-            scenePercent.exchange(0))
-            status = 3;
-    } while (false);
+    if (!GetModuleHandleW(L"Spider-Man.exe") || !entry(0x1911a0c, slotsRead, sizeof(slotsRead)) ||
+        !entry(0x1911705, modelsRead, sizeof(modelsRead)) || !entry(0x1911ce0, lightsRead, sizeof(lightsRead)) ||
+        !entry(0x1911f82, effectsRead, sizeof(effectsRead)) || !entry(0x188a200, objectsCall, sizeof(objectsCall)) ||
+        !entry(0x188a298, countCall, sizeof(countCall)) || !entry(0x188a2eb, raysCall, sizeof(raysCall)) ||
+        !entry(0x1c63bbd, fromStart, sizeof(fromStart)) || !entry(0x1c63c30, fromEnd, sizeof(fromEnd)) ||
+        !entry(0x1756fe0, firstMark, sizeof(firstMark)) || !entry(0x1757d90, second, sizeof(second)) ||
+        !read(base + allocatorRva + 0x10, &f, sizeof(f)))
+        status = 4;
+    else if (f.ring)
+        status = 3;
+    poolsWanted = status == 1;
     publishPool([&](ScenePoolData& d) {
-        d.percent = static_cast<uint32_t>(wanted);
-        if (d.status != 2)
-            d.status = result ? 4 : status;
+        if (d.status != 2) // raised by an earlier session of this game
+            d.status = status;
     });
     ReleaseSRWLockExclusive(&lifecycle);
-    return result;
+    return 0;
 }
-// Ends the reporting, and puts the scene setup's own code back (its work is
-// done as the game starts). The game keeps the ring and the pool it has.
+// Ends the reporting. The game keeps the ring and the pools it has.
 extern "C" __declspec(dllexport) DWORD WINAPI SpidyRenderMemoryStop(void*) {
     AcquireSRWLockExclusive(&lifecycle);
     DWORD result{};
@@ -293,8 +302,6 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyRenderMemoryStop(void*) {
     if (hooked)
         for (auto hook : {createHook, rolloverHook})
             unhook(hook);
-    if (sceneSetupHook)
-        unhook(sceneSetupHook);
     ReleaseSRWLockExclusive(&lifecycle);
     return result;
 }

@@ -52,12 +52,36 @@ struct Demand {
     // there ("Squeeze a grip to shoot a web": the game's RT). game_pad::
     // WordedPress answers such a line where VR play's own controls do not.
     bool worded{}, web{};
+    // Or its words name something else of VR play's for what the game's own
+    // name as `sides`: "Push the right stick straight up and hold it" for its
+    // LT + RT, "Hold X" for its LB. Each hand's web-ball button, which stands
+    // for those in VR play, is not the line's there and shoots its web balls.
+    // Its bumpers are each alone then, both of them too: the gadget wheel's one
+    // wording stands for the game's LB and, in a variant, its RB.
+    bool gesture{};
     bool operator==(const Demand&) const = default;
     bool any() const {
         return buttons || leftTrigger || rightTrigger || leftX || leftY || rightX || rightY ||
                leftStickMotion || rightStickMotion;
     }
+    // What it names of the bumpers alone (both together are X's in VR play).
+    uint16_t loneBumpers() const {
+        constexpr uint16_t both = padLeftShoulder | padRightShoulder;
+        return (buttons & both) == both && !gesture ? uint16_t{} : static_cast<uint16_t>(buttons & both);
+    }
+    // Whether it asks for what each hand's web-ball button stands for.
+    bool sides() const {
+        return leftTrigger || rightTrigger || loneBumpers();
+    }
+    Demand withoutSides() const {
+        Demand d = *this;
+        d.buttons &= static_cast<uint16_t>(~loneBumpers());
+        d.leftTrigger = d.rightTrigger = d.gesture = false;
+        return d;
+    }
     Demand& operator|=(const Demand& o) {
+        // A trigger that anything names is a trigger, whatever a line beside it says.
+        gesture = (gesture || o.gesture) && (gesture || !sides()) && (o.gesture || !o.sides());
         buttons |= o.buttons;
         leftTrigger |= o.leftTrigger;
         rightTrigger |= o.rightTrigger;
@@ -168,11 +192,21 @@ size_t rewrite(std::string_view text, char* out, size_t capacity, bool interactS
 // lock and a session report can carry it: bits 0-15 the buttons, 16 the left
 // trigger, 17 the right, 18 the hold, then two bits a stick axis (0 no way,
 // 1 back or left, 2 forward or right) through bit 26, then 27 and 28 a
-// stick to be moved any way, 29 a key or a mouse button, 30 a line in VR
-// wording and 31 the web's own button. An empty demand packs to 0. Round trips
-// through unpack.
+// stick to be moved any way, 29 a key or a mouse button, and in 30 and 31
+// whose words the line has: 0 the game's own, 1 VR wording, 2 VR wording that
+// names a gesture for the triggers, 3 VR wording that asks for a web. An empty
+// demand packs to 0. Round trips through unpack.
 uint32_t pack(Demand);
 Demand unpack(uint32_t);
+// Both web buttons on a thing and a yank (WebPull) are the game's LB + RB, its
+// web pull; where the game shows LT + RT for it, as at a vent, they are those.
+// Asked of everything it shows (LiveDemands::Of::all): the line for a vent names
+// the stick's push for its triggers, and the pull is a way in all the same. Where
+// it shows both pairs, the thing is one to pull at.
+constexpr bool pullsTriggers(const Demand& shown) {
+    constexpr uint16_t bumpers = padLeftShoulder | padRightShoulder;
+    return shown.leftTrigger && shown.rightTrigger && (shown.buttons & bumpers) != bumpers;
+}
 // What the game names now, kept from its UI's calls by when each came
 // (game_prompts feeds it, under a lock of its own; times are milliseconds).
 // A prompt call's demand lives liveMs after the last call that named or
@@ -264,14 +298,25 @@ class LiveDemands {
         for (auto& m : markers_)
             m = {};
     }
-    // Everything live at `now`, together; what has run out is dropped. With
-    // `worded`, only what the lines in VR wording ask for (Demand::worded).
-    Demand demand(uint64_t now, bool worded = false) {
+    // Which of it: everything; what the controls of the same names send in VR
+    // play (game_pad::NamedPress), without the triggers of a line whose words
+    // name a gesture for them (Demand::gesture); or what the lines in VR
+    // wording ask for, with those (game_pad::WordedPress: on the game's screen
+    // the stick pushed up is the LT + RT of "Push the right stick up").
+    enum class Of : uint8_t { all, named, worded };
+    // That, live at `now`, together; what has run out is dropped.
+    Demand demand(uint64_t now, Of of = Of::all) {
         Demand out;
         const auto add = [&](uint32_t word) {
-            const Demand d = unpack(word);
-            if (d.worded || !worded)
-                out |= d;
+            Demand d = unpack(word);
+            if (of == Of::worded && !d.worded)
+                return;
+            if (of == Of::named && d.gesture) {
+                d = d.withoutSides();
+                if (!d.any())
+                    return;
+            }
+            out |= d;
         };
         if (live_ && now - fresh_ > liveMs)
             live_ = 0;

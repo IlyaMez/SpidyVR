@@ -242,17 +242,22 @@ enum class AimMark : std::uint8_t {
     anchor,  // the web attaches here: a ring around a dot
     air,     // nothing within reach: the web attaches in the air, a faint dashed ring
     blocked, // the web misses here: a red cross, either hand
-    target,  // the web catches what is here: a turning ring of three arcs around it
+    target,  // the web catches what is here: three bold claws closing on it, as large on any target
 };
 struct AimMarker {
     AimMark kind = AimMark::anchor;
     Vec3 point{};      // where the web goes; a target's centre
-    float radius{};    // a target's radius, metres
+    float radius{};    // a target's radius, metres (its claws do not grow with it)
     float squeeze{};   // the hand's grip, 0..1: the marker tightens as it closes
     unsigned hand{};   // 0 the left hand, 1 the right: the marker's colour
     float opacity = 1; // 0..1 while the marker fades in or out
-    float spin{};      // radians the target's ring has turned
-    float lock = 1;    // 0..1 as the target's ring closes in on it from wider
+    float spin{};      // radians the target's claws have turned
+    float lock = 1;    // 0..1 as the target's claws close in on it from wider
+    // How far the claws on a target reach from its middle, in pixels: the same
+    // on screen for a bottle and for a man. They went round the whole of him
+    // until December 31, a thread of a ring for each hand, a metre across: "a
+    // bit thin and large and ugly".
+    static constexpr float targetPixels = 15;
 };
 // pixelAngle as for appendWeb. Each mark below draws its tech_marks.hpp
 // namesake instead in UiStyle::tech.
@@ -331,12 +336,14 @@ void appendPadLayerSign(std::vector<Vertex>& out, Pose hand, Vec3 viewer, float 
 // with nothing eased or faded.
 //
 // A landed blow where the fist met him (web_strike.hpp), facing the viewer:
-// a comic's burst. A star, small and then whole, yellow around paper for a
-// jab and red around yellow for a harder blow; then its lines thrown clear,
-// a pose for a jab and two for a harder blow. A finisher's has a third,
-// widest star and three poses of lines. Above it the blow's count in the
-// flow, from the second on ("X3"): yellow lettering keyed in ink that pops
-// in off level, holds, and is gone in two poses.
+// a comic's burst. A star, whole with the blow, yellow around paper for a jab
+// and red around yellow for a harder blow; a pose later it is wider and open
+// in the middle, where the fist is; then its lines thrown clear, a pose for a
+// jab and two for a harder blow. A finisher's has a third, widest star and
+// three poses of lines. Up and to the
+// right of it, clear of his face and of the next call on his chest, the
+// blow's count in the flow, from the second on ("X3"): yellow lettering keyed
+// in ink that pops in off level, holds, and is gone in two poses.
 struct ImpactView {
     static constexpr float seconds = .75f; // until the count has gone too
     Vec3 point{};
@@ -348,26 +355,37 @@ struct ImpactView {
     // left and a magenta one to its right.
     bool called{};
 };
+// How far a blow's burst reaches from where it landed, metres: a jab's is
+// wider than the fist that stays in the middle of it (blow_hand.hpp), a
+// finisher's as wide as his chest.
+float impactReach(BlowKind kind, float strength);
 // pixelAngle as for appendWeb.
 void appendImpact(std::vector<Vertex>& out, const ImpactView& impact, Vec3 viewer, float pixelAngle,
                   UiStyle style = UiStyle::comic);
-// The mark over the chest of the enemy the player's next punch would go to
+// A mark on an enemy is drawn this side of him: `point`, inside his body,
+// brought `depth` metres toward the player's head (no nearer than half the
+// way). Drawn where it is, over the chest it lies behind, the two eyes see it
+// through him.
+Vec3 inFront(Vec3 point, Vec3 head, float depth = .24f);
+// The mark on the chest of the enemy the player's next punch would go to
 // (game_punch), facing the viewer, with what the flow calls (web_strike.hpp's
-// Cues). Nothing called: a thin paper ring, a target and no more; once a
-// blow has locked the player onto him (Lock) the ring is bolder, with four
-// ticks in from it. A call: an arrow in a marker's stroke pointing the way
-// the fist must travel, as the viewer sees him (left, right, up or down),
-// coming in from the side the fist comes from and ending at his middle, so
-// that "from there" and "that way" are one reading; paper on a cyan drop,
-// over a cyan ring that runs down clockwise, a notch at a time, as the
-// flow's time does. The call for the flow's finisher is
-// larger: a yellow arrow on a red drop inside a burst's edge, a red zigzag
-// that runs down the same way. A call pops in (three poses, the first two
-// out of register) and its arrow then boils as a held drawing does; the mark
+// Cues). Nothing called: four darts in at his heart, small and solid, paper
+// for one the player looks at and, closed on him, red once a blow has locked
+// the player onto him (Lock). A call: a swung arrow through his chest the way
+// the fist must go, a red fist that goes along it to where it meets him,
+// again and again, and the blow's name beside it (blow_sign.hpp); paper on a
+// cyan drop, and for the flow's finisher larger, yellow on red. With little
+// of the flow's time left the arrow blinks. It pops in (three poses, the
+// first two out of register) and then boils as a held drawing does; the mark
 // keeps a readable size at a distance.
+//
+// Until December 31 the mark was a ring as wide as his shoulders, drawn in a
+// thin line, and a call's arrow stood small inside a second ring that ran
+// down with the flow: "its not clear where you wanted to move at times or who
+// you want to punch", "a bit thin and large and ugly".
 struct CueView {
     Vec3 point{};
-    CueWay way{}; // None: the plain ring
+    CueWay way{}; // None: the plain mark
     bool finisher{};
     float left{}; // 1..0 of the flow's time; 0: nothing at all
     float age{};  // seconds since it showed
@@ -408,14 +426,16 @@ struct BlockView {
 void appendBlock(std::vector<Vertex>& out, const BlockView& block, Vec3 viewer, float pixelAngle,
                  UiStyle style = UiStyle::comic);
 // Spider-Sense (spider_sense.hpp): the warning of an attack about to land,
-// printed over the attacker's head, facing the viewer. The comic's lines:
-// five jagged strokes fanned up from his head, in what the warning asks for
-// (cyan: a fist at him counters; red: dodge; yellow: jump, under a paper
-// chevron), keyed in ink on a hard drop. Around them a paper ring closes in a
-// notch at a time as the blow comes; in its last notch the ring is a yellow
-// burst's edge: now. It pops in out of register, then boils as a held
-// drawing does. A counter breaks it: a pose of paper flash, a pose of its
-// strokes thrown wide and thin, a pose small, and it is gone.
+// printed over the attacker's head, facing the viewer; its layout is
+// sense_badge.hpp's. The comic's lines: five jagged strokes fanned up, in the
+// colour of what the warning asks for (cyan: a fist at him counters; red:
+// dodge; yellow: jump, under a paper chevron), keyed in ink on a hard drop.
+// Across them a slab of the same colour says it in a word. Around them a ring
+// closes in a notch at a time as the blow comes; in its last notch the ring is
+// a yellow burst's edge and the slab is yellow: now. It pops in out of
+// register, then its lines boil as a held drawing does. A counter breaks it: a
+// pose of paper flash, a pose of its strokes thrown wide and thin, a pose
+// small, and it is gone.
 struct SenseView {
     static constexpr float brokenSeconds = 3.f / 12; // three poses
     Vec3 point{};                                    // the top of his head: the mark stands over it
@@ -424,6 +444,9 @@ struct SenseView {
     bool timed{};      // false: the game set no time, no ring
     float age{};       // seconds since it showed
     float broken = -1; // seconds since a counter broke it; below 0: not
+    // The way the player's head points, unit: a mark over one close by comes
+    // down into his sight (sense_badge::placeOf). Zero: not told.
+    Vec3 gaze{};
 };
 // pixelAngle as for appendWeb.
 void appendSense(std::vector<Vertex>& out, const SenseView& sense, Vec3 viewer, float pixelAngle,

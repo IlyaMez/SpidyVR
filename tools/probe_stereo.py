@@ -84,27 +84,27 @@ def render_memory_snapshot(game, address):
     return None
 
 
-SCENE_POOL_STATUS = {0: 'not_asked', 1: 'waiting', 2: 'raised', 3: 'game_set_up_already', 4: 'refused'}
+SCENE_POOL_STATUS = {0: 'not_asked', 1: 'waiting', 2: 'raised', 3: 'game_started_already', 4: 'refused'}
+SCENE_POOLS = ('slots', 'models', 'lights', 'effects')
 
 
 def scene_pool_snapshot(game, address):
-    """The scene's slot pool as the render memory module left it (native_render_memory::ScenePoolData): the far
-    buildings' full models and the props near the head share it. `slots` is what the game's setup made it,
-    `game_slots` the game's own size, `status` whether the larger pool came in time (a game started before
-    the launcher's sets its pool up before Spidy is there)."""
+    """The sizes of the scene's pools as the render memory module left them (native_render_memory::ScenePoolData):
+    the game's own (`game`) and those it runs with (`now`). `status` says whether the larger ones came in time:
+    a game that was started before the launcher's has made its pools before Spidy is there."""
     for _ in range(8):
-        raw = game.read(address, 40)
+        raw = game.read(address, 64)
         seq = game.read(address+16, 8)
-        if len(raw) != 40 or len(seq) != 8:
+        if len(raw) != 64 or len(seq) != 8:
             return None
-        if struct.unpack_from('<3I', raw) != (0x53435050, 1, 40):
+        if struct.unpack_from('<3I', raw) != (0x53435050, 2, 64):
             raise RuntimeError('Scene pool protocol mismatch')
         if struct.unpack_from('<Q', raw, 16)[0] & 1 or raw[16:24] != seq:
             continue
         status, = struct.unpack_from('<I', raw, 12)
-        percent, game_slots, slots, setups = struct.unpack_from('<I2iI', raw, 24)
-        return dict(status=SCENE_POOL_STATUS.get(status, status), percent=percent, game_slots=game_slots,
-                    slots=slots, setups=setups)
+        sizes = struct.unpack_from('<8i', raw, 24)
+        return dict(status=SCENE_POOL_STATUS.get(status, status), game=dict(zip(SCENE_POOLS, sizes[:4])),
+                    now=dict(zip(SCENE_POOLS, sizes[4:])), scratch_kb=list(struct.unpack_from('<2I', raw, 56)))
     return None
 
 

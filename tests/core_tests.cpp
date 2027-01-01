@@ -36,9 +36,14 @@
 #include "spidy/recording_fov.hpp"
 #include "spidy/native_sight.hpp"
 #include "spidy/native_stream.hpp"
+#include "spidy/native_city.hpp"
 #include "spidy/native_pace.hpp"
 #include "spidy/body_haptics.hpp"
 #include "spidy/web_visual.hpp"
+#include "spidy/blow_hand.hpp"
+#include "spidy/blow_sign.hpp"
+#include "spidy/bystander.hpp"
+#include "spidy/sense_badge.hpp"
 #include "spidy/web_pull.hpp"
 #include "spidy/web_grab.hpp"
 #include "spidy/web_tie.hpp"
@@ -112,6 +117,8 @@ class SilverSable : public ThugBot {};
 class CivilianBot : public Component {};
 class BirdBot : public Component {};
 class ThrowableHelper : public Component {};
+class DroppedWeapon : public Component {};
+class DroppedWeaponGame : public DroppedWeapon {};
 class StatusEffectTrackerWebbed : public Component {};
 class Unrelated : public Component {};
 // A bot's states: the ones that have him down, by their own classes and by
@@ -310,10 +317,10 @@ struct GrabTargets : TargetQueries {
     void add(std::uint64_t id,Vec3 position,float mass=25,float radius=.4f,TargetKind kind=TargetKind::Object) {
         items.push_back({id,kind,position,{},mass,radius});
     }
-    std::optional<GrabTarget> pick(Vec3 o,Vec3 d,float distance,float cone) const override {
+    std::optional<GrabTarget> pick(Vec3 o,Vec3 d,float distance,float cone,const Takes& takes) const override {
         std::optional<GrabTarget> best;float bestMiss=cone;
         for(const auto& t:items)
-            if(const float miss=rayMiss(o,d,distance,t.position,t.radius);miss<=bestMiss){bestMiss=miss;best=t;}
+            if(const float miss=rayMiss(o,d,distance,t.position,t.radius);miss<=bestMiss&&takes(t)){bestMiss=miss;best=t;}
         return best;
     }
     std::optional<GrabTarget> find(std::uint64_t id) const override {
@@ -1855,7 +1862,7 @@ int main() {
     });
     test("slingshot settings append to the old wire format and default off", [] {
         game_swing::Settings s;
-        check(s.version == 32 && s.bytes == 152 && !s.webSlingshot, "wrong slingshot defaults");
+        check(s.version == 33 && s.bytes == 156 && !s.webSlingshot, "wrong slingshot defaults");
         check(offsetof(game_swing::Settings, webSlingshot) == 48, "old settings moved");
         s.webSlingshot = 1; check(game_swing::validSettings(s), "ON refused");
         s.webSlingshot = 2; check(!game_swing::validSettings(s), "invalid switch accepted");
@@ -2002,18 +2009,240 @@ int main() {
         near(native_stream::poolMargin(10001, 10000, 30), 0);
         near(native_stream::poolMargin(100, 10000, 0), 0);
     });
-    test("the scene's slot pool grows by a percent of the game's, 100 to 400", [] {
-        check(native_render_memory::scenePool(409600, 200) == 819200, "doubled");
-        check(native_render_memory::scenePool(409600, 400) == 1638400, "four times");
-        // The game's own for 100, a percent out of range, or a setting that reads as no pool.
-        check(native_render_memory::scenePool(409600, 100) == 409600 &&
-                  native_render_memory::scenePool(409600, 401) == 409600 &&
-                  native_render_memory::scenePool(409600, 0) == 409600,
-              "raised by a percent out of range");
-        check(native_render_memory::scenePool(0, 200) == 0 && native_render_memory::scenePool(-1, 200) == -1 &&
-                  native_render_memory::scenePool(1 << 23, 200) == 1 << 23,
-              "raised a pool that does not read as one");
+    test("the scene's larger pools hold more of everything, in indices of 20 bits", [] {
+        using namespace native_render_memory;
+        check(spidyPools.slots > gamePools.slots && spidyPools.models > gamePools.models &&
+                  spidyPools.lights > gamePools.lights && spidyPools.effects > gamePools.effects,
+              "a pool no larger than the game's");
+        // The sum of all kinds of objects, by which the game sizes its table of them (191f110), the other kinds'
+        // 104,576 among them: in 19 bits.
+        const auto objects = [](const ScenePools& p) { return p.models + p.lights + p.effects + 104576; };
+        check(objects(gamePools) == 327808, "the game's own table has 327,808 places");
+        check(objects(spidyPools) < 1 << 19, "more objects than 19 bits");
+        check((objects(spidyPools) - objects(gamePools)) * 8 * 2 < static_cast<int>(scratchMore),
+              "two more lists of every object do not fit");
+        // The main thread's scratch memory moves only where it reads as one.
+        Scratch scratch{0x20000000000, 8u << 20, 1000, 64, 8, 0xc};
+        check(movable(scratch), "the game's own");
+        scratch.flags = 0xe;
+        check(!movable(scratch), "one whose block comes a page at a time");
+        scratch.flags = 0xc;
+        scratch.usedFromEnd = 8u << 20;
+        check(!movable(scratch), "more used than there is");
+        check(!movable({}) && !movable({0x20000000000, 1000, 0, 0, 8, 0xc}), "none, or one of another size");
     });
+    test("a building's fade takes as long at any frame rate, a step in one eye's run at a time", [] {
+        using native_city::FadeClock;
+        for (const float rate : {30.f, 45.f, 72.f, 90.f, 120.f, 144.f}) {
+            FadeClock clock;
+            int taken = 0, frames = 0, both = 0;
+            while (taken < native_city::fadeSteps) {
+                const auto step = clock.next(1 / rate);
+                taken += step == FadeClock::Step::bothEyes ? 2 : step == FadeClock::Step::oneEye ? 1 : 0;
+                both += step == FadeClock::Step::bothEyes;
+                ++frames;
+            }
+            check(std::abs(frames / rate - native_city::fadeSeconds) < 1.5f / rate + .02f, "a fade's length");
+            check(rate < 40 || !both, "two steps in one frame of a headset's rate");
+        }
+        FadeClock clock;
+        check(clock.next(0) == FadeClock::Step::none && clock.next(-1) == FadeClock::Step::none, "no time, a step");
+        // A second's stall is not made up in the frames behind it.
+        check(clock.next(1) == FadeClock::Step::bothEyes, "a stall's step");
+        int behind = 0;
+        for (int i = 0; i < 9; ++i)
+            behind += clock.next(1 / 90.f) != FadeClock::Step::none;
+        check(behind <= 5, "a stall made up for");
+    });
+    test("the city's blocks load farther out, and the bridges and islands where they did", [] {
+        using native_city::Distances;
+        const Distances block{150, 170}, island{750, 900};
+        check(native_city::distances(block, 300) == Distances{300, 336}, "a block at 300 m");
+        check(native_city::distances(block, 160) == Distances{160, 180}, "a block's own 20 m between the two");
+        check(native_city::distances(block, 150) == block && native_city::distances(block, 0) == block &&
+                  native_city::distances(block, 100) == block &&
+                  native_city::distances(block, std::numeric_limits<float>::quiet_NaN()) == block,
+              "a block no farther out than the game's");
+        check(native_city::distances(island, 300) == island, "an island moved");
+        const Distances broken{150, 100};
+        check(native_city::distances(broken, 300) == broken && native_city::distances({}, 300) == Distances{},
+              "distances that do not read as a tile's");
+    });
+    // The review, January 1: the game's list of tiles made anew while they still had 300 m, and that was taken for
+    // their own. They would have stayed out there with the pools full.
+    test("a tile's own distances are known again when the game lists its tiles anew", [] {
+        using native_city::Distances, native_city::gameOwn;
+        const Distances block{150, 170}, out{300, 336}, island{2000, 2200};
+        const native_city::Blocks none{}, last{out, block};
+        // Not seen yet, nothing set yet: as the game has it. Set here: as before. Set by the game since: its new ones.
+        check(gameOwn(block, {}, {}, none) == block && gameOwn(out, out, block, last) == block &&
+                  gameOwn(Distances{120, 140}, out, block, last) == Distances{120, 140},
+              "a tile's own distances");
+        // On a new list with what was set here, and one the game has just made.
+        check(gameOwn(out, {}, {}, last) == block && gameOwn(block, {}, {}, last) == block &&
+                  gameOwn(island, {}, {}, last) == island,
+              "on a list made anew");
+        check(native_city::distances(gameOwn(out, {}, {}, last), 0) == block, "no way back to the game's own");
+        // At the game's own distances nothing is set that could be mistaken.
+        check(gameOwn(block, {}, {}, {block, block}) == block, "the game's own taken for something else");
+    });
+    test("tiles load as far out as the frames leave time for, and come back for good reason only", [] {
+        using namespace native_city;
+        const Signs calm{90, 85, .4f}, late{90, 10, .02f}, tight{90, 40, .1f}, menu{};
+        Ahead ahead;
+        near(ahead.look(menu, 1, 150, 300), 150); // nothing to tell by yet
+        // Out to 225 m a step a second whatever the frames do, and beyond it while they leave time.
+        near(ahead.look(late, 1, 150, 300), 175);
+        near(ahead.look(tight, 1, 150, 300), 200);
+        near(ahead.look(calm, 1, 150, 300), 225);
+        near(ahead.look(tight, 1, 150, 300), 225);
+        int looks = 0;
+        while (ahead.at() < 300 && looks < 100)
+            ahead.look(calm, 1, 150, 300), ++looks;
+        check(looks == 6 && ahead.raised() == 6, "from 225 to 300 m in 25s, two seconds each");
+        near(ahead.look(calm, 1, 150, 300), 300);
+        // Three late seconds are a fight; four are too much.
+        for (int i = 0; i < 3; ++i)
+            near(ahead.look(late, 1, 150, 300), 300);
+        near(ahead.look(tight, 1, 150, 300), 300);
+        for (int i = 0; i < 4; ++i)
+            ahead.look(late, 1, 150, 300);
+        near(ahead.at(), 275);
+        check(ahead.lowered() == 1 && ahead.why() == Why::frames, "late frames");
+        // The distance that was too much is not tried again for a minute.
+        for (int i = 0; i < 55; ++i)
+            ahead.look(calm, 1, 150, 300);
+        near(ahead.at(), 275);
+        for (int i = 0; i < 10; ++i)
+            ahead.look(calm, 1, 150, 300);
+        near(ahead.at(), 300);
+        // A menu neither raises nor lowers it.
+        for (int i = 0; i < 20; ++i)
+            ahead.look(menu, 1, 150, 300);
+        near(ahead.at(), 300);
+        // A pool that is getting full holds it where it is; a full one takes it down at once, in a menu too.
+        Signs full = calm;
+        full.pools = Room::enough;
+        Ahead held = ahead;
+        for (int i = 0; i < 10; ++i)
+            held.look(full, 1, 150, 400);
+        near(held.at(), 300);
+        full.pools = Room::none;
+        near(ahead.look(full, 1, 150, 300), 250);
+        check(ahead.why() == Why::pool, "a full pool");
+        full = menu;
+        full.pools = Room::none;
+        near(ahead.look(full, 1, 150, 300), 200);
+        // It does not go back to where the pool was full for two minutes, the frames' own 225 m or not.
+        for (int i = 0; i < 100; ++i)
+            ahead.look(calm, 1, 150, 300);
+        near(ahead.at(), 225);
+        const Pool pool{0, 0, .7f, .85f};
+        check(room(.69f, pool) == Room::plenty && room(.71f, pool) == Room::enough &&
+                  room(.86f, pool) == Room::none && room(1, pool) == Room::none,
+              "what a pool leaves");
+        // Out of memory: down at once, and to the game's own if that does not help.
+        full = calm;
+        full.memory = false;
+        for (int i = 0; i < 5; ++i)
+            ahead.look(full, 1, 150, 300);
+        near(ahead.at(), 150);
+        check(ahead.why() == Why::memory, "no memory left");
+        // Frames that never wait: 225 m and no farther. A probe that wants less than that has it.
+        Ahead slow, near200;
+        for (int i = 0; i < 60; ++i)
+            slow.look(late, 1, 150, 300), near200.look(late, 1, 150, 200);
+        near(slow.at(), 225);
+        near(near200.at(), 200);
+        check(!slow.lowered() && !near200.lowered(), "a slow PC's city came in");
+        Wanted wanted;
+        check(unpack(300, wanted) && wanted.farthest == 300 && !wanted.fixed && wanted.fades, "300");
+        check(unpack(0, wanted) && wanted.farthest == 0 && wanted.fades, "the game's own distance");
+        check(unpack(400 | fixedBit | noFadesBit, wanted) && wanted.fixed && !wanted.fades, "the probe's");
+        check(!unpack(100, wanted) && !unpack(501, wanted) && !unpack(300 | 1u << 20, wanted), "out of range");
+    });
+#ifdef _WIN32
+    test("the code put into the card's job does what the job's own did, and what it is for", [] {
+        // Each part is run between a prologue that loads the registers the job has there and one that ends it.
+        constexpr unsigned long committed = 0x3000, executable = 0x40, released = 0x8000;
+        const auto page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, committed, executable));
+        check(page != nullptr, "no page to run it on");
+        if (!page)
+            return;
+        const auto put = [&](size_t at, std::initializer_list<uint8_t> bytes) {
+            for (const auto b : bytes)
+                page[at++] = b;
+            return at;
+        };
+        const auto jump = [&](size_t at, size_t to) { // jmp rel32
+            const auto by = static_cast<int32_t>(to - (at + 5));
+            page[at] = 0xe9;
+            std::memcpy(page + at + 1, &by, 4);
+        };
+        const auto place = [&](size_t at, const native_city::Code& code) {
+            check(code.size <= code.bytes.size(), "longer than its room");
+            std::memcpy(page + at, code.bytes.data(), code.size);
+        };
+        alignas(16) uint8_t building[0x140]{};
+        const auto number = [&](size_t at) {
+            uint32_t v{};
+            std::memcpy(&v, building + at, 4);
+            return v;
+        };
+        // (rcx: the building, rdx: the view + 30, r8: the step's new value)
+        volatile uint64_t whose = 0;
+        put(0, {0x53, 0x41, 0x57, 0x48, 0x89, 0xcb, 0x49, 0x89, 0xd7, 0x44, 0x88, 0xc1}); // push; mov rbx, r15, cl
+        put(0x20, {0x41, 0x5f, 0x5b, 0xc3});                                             // pop r15, rbx; ret
+        jump(12, 0x40);
+        place(0x40, native_city::stepCode(reinterpret_cast<uint64_t>(&whose),
+                                          reinterpret_cast<uint64_t>(page + 0x20)));
+        const auto step = reinterpret_cast<void (*)(void*, uint64_t, uint64_t)>(page);
+        step(building, 0x12345678a0, 7);
+        check(building[0xad] == 7, "the game's own step");
+        whose = 1;
+        step(building, 0x12345678a0, 8);
+        check(building[0xad] == 7, "a step in a frame that has none");
+        whose = 0x12345678a0;
+        step(building, 0x12345678b0, 9);
+        check(building[0xad] == 7, "the other eye's step");
+        step(building, 0x12345678a0, 10);
+        check(building[0xad] == 10 && building[0xac] == 0 && building[0xae] == 0, "the eye's step");
+        // (rcx: the building, rdx: whether it is loaded, r8: the frame)
+        volatile uint32_t loadedToo = 0;
+        put(0x100, {0x53, 0x55, 0x48, 0x89, 0xcb, 0x48, 0x89, 0xd5, 0x44, 0x89, 0xc0}); // push rbx, rbp; mov; mov eax
+        put(0x120, {0x5d, 0x5b, 0xc3});
+        jump(0x100 + 11, 0x140);
+        place(0x140, native_city::withinCode(reinterpret_cast<uint64_t>(&loadedToo),
+                                             reinterpret_cast<uint64_t>(page + 0x120)));
+        const auto within = reinterpret_cast<void (*)(void*, uint64_t, uint64_t)>(page + 0x100);
+        within(building, 0, 41);
+        check(number(0xbc) == 41 && number(0xb8) == 0, "the game's own frame within reach");
+        loadedToo = 1;
+        within(building, 0, 42);
+        check(number(0xbc) == 42 && number(0xb8) == 42, "a building not loaded is not beyond reach");
+        within(building, 1, 43);
+        check(number(0xbc) == 43 && number(0xb8) == 42, "a loaded building's first frame, which begins its fade");
+        // (xmm0: the reach) -> the distance within which there is no fade, or rax, which comes through as it was.
+        float share = .25f;
+        for (const size_t at : {size_t{0x200}, size_t{0x300}}) {
+            // movd eax, xmm0; sub rsp, 18; movups [rsp], xmm10; movss xmm10, xmm0
+            put(at, {0x66, 0x0f, 0x7e, 0xc0, 0x48, 0x83, 0xec, 0x18, 0x44, 0x0f, 0x11, 0x14, 0x24, 0xf3, 0x44, 0x0f,
+                     0x10, 0xd0});
+            jump(at + 18, at + 0x60);
+            const auto end = at == 0x200 ? put(at + 0x40, {0xf3, 0x41, 0x0f, 0x10, 0xc2}) // movss xmm0, xmm10
+                                         : put(at + 0x40, {0x66, 0x0f, 0x6e, 0xc0});      // movd xmm0, eax
+            put(end, {0x44, 0x0f, 0x10, 0x14, 0x24, 0x48, 0x83, 0xc4, 0x18, 0xc3}); // xmm10 back; add rsp, 18; ret
+            place(at + 0x60, native_city::nearCode(reinterpret_cast<uint64_t>(&share),
+                                                   reinterpret_cast<uint64_t>(page + at + 0x40)));
+        }
+        const auto nearer = reinterpret_cast<float (*)(float)>(page + 0x200);
+        near(nearer(145), 36.25f);
+        share = native_city::nearest / 290;
+        near(nearer(290), native_city::nearest);
+        near(reinterpret_cast<float (*)(float)>(page + 0x300)(290), 290);
+        VirtualFree(page, 0, released);
+    });
+#endif
     test("frame pacing measures the headset's period and waits at most a period and a half", [] {
         // 10 MHz ticks: a 90 Hz headset's 111,111-tick frames.
         constexpr int64_t frequency = 10000000;
@@ -2521,7 +2750,7 @@ int main() {
         check(vr_settings::choose(vr_settings::Item::betterClimbing, 1, v), "ON failed");
         check(vr_settings::withTabOnly({}, vr_settings::tabOnlyText(v)).betterClimbing, "switch not saved");
         game_swing::Settings s;
-        check(s.version == 32 && s.bytes == 152 && offsetof(game_swing::Settings, betterClimbing) == 52,
+        check(s.version == 33 && s.bytes == 156 && offsetof(game_swing::Settings, betterClimbing) == 52,
               "settings moved old fields");
         s.betterClimbing = 1; check(game_swing::validSettings(s), "ON refused");
         s.betterClimbing = 2; check(!game_swing::validSettings(s), "invalid switch accepted");
@@ -3059,6 +3288,65 @@ int main() {
         while (duct.update(false, frame, 0) > 0 && without < 2) without += frame;
         near(without, crawlGapSeconds, 2 * frame);
         check(!duct.duct() && duct.update(true, frame, 0) == 0, "a new crawl began capped");
+    });
+    test("a duct's floor after its shaft is capped from the start, with no roof seen there", [] {
+        constexpr float frame = 1.f / 90;
+        enum Where { floor, wall, edge, away }; // edge: the game turns him between the two; away: out of the crawl
+        // The least and the most room over the way.
+        const auto run = [&](FloorCrawlRoof& roof, float seconds, Where on, float seen = 0) {
+            std::array<float, 2> room{100, 0};
+            for (int i = 0; i < static_cast<int>(seconds / frame); ++i) {
+                const float cap = roof.update(on == floor, frame, seen, on != away, on == wall);
+                room = {std::min(room[0], cap), std::max(room[1], cap)};
+            }
+            return room;
+        };
+        const std::array<float, 2> capped{crawlRoom, crawlRoom}, none{0, 0};
+        FloorCrawlRoof roof;
+        run(roof, 1, floor, 1.2f);
+        check(run(roof, 1, floor, 1.2f) == capped, "a duct's crawl was not capped");
+        // Round the edge onto its shaft's wall, slower than any hitch: capped all the way.
+        check(run(roof, .8f, edge) == capped, "the head rose round the shaft's foot");
+        // Up the shaft nothing is over the feet, and the ray alone keeps the head: past the first moment, in
+        // which a sample or two of a wall on the way round the edge drop nothing.
+        check(run(roof, .1f, wall) == capped, "a moment on a wall let the head out");
+        run(roof, .5f, wall);
+        check(run(roof, 4, wall) == none && roof.duct(), "the duct ended at its shaft");
+        // Round the edge at its top, onto the floor under a roof no ray meets.
+        check(run(roof, .8f, edge) == capped, "the head rose round the shaft's top");
+        check(run(roof, 3, floor) == capped, "the floor after the shaft let the head out of the duct");
+        // Out of its end and down: his own height again in the air, and the next crawl is judged by itself.
+        run(roof, .5f, away);
+        check(!roof.duct() && run(roof, 2, floor) == none, "a crawl after the duct's end was capped");
+        // A sample too old to use on the way is no end.
+        run(roof, 1, floor, 1.2f);
+        check(run(roof, .2f, away) == capped && run(roof, 1, floor) == capped, "a hitch ended the duct");
+        // A wall that was no duct's makes none of the roof it leads to.
+        FloorCrawlRoof outside;
+        run(outside, 3, wall);
+        run(outside, .8f, edge);
+        check(run(outside, 2, floor, 1.7f) == none && !outside.duct(), "a wall's crawl made a duct of a rooftop");
+    });
+    test("where the game keeps the player crawling the head is down from the first frame, no roof seen", [] {
+        constexpr float frame = 1.f / 90;
+        // A save loaded in a duct whose roof no ray meets.
+        FloorCrawlRoof loaded;
+        for (int i = 0; i < 400; ++i)
+            check(loaded.update(true, frame, 0, true, false, true) == crawlRoom, "the eyes stood out of the duct");
+        // A late sample of the swing's says neither; the volume may end before the duct does.
+        check(loaded.update(false, .1f, 0) == crawlRoom && loaded.update(true, frame, 0, true) == crawlRoom,
+              "a hitch let the head out of the duct");
+        // A roof seen there is the limit where it is the lower one, and a high one, up a shaft, is none.
+        check(loaded.update(true, frame, .9f, true, false, true) == .9f, "the head went through the seen roof");
+        FloorCrawlRoof shaft;
+        check(shaft.update(true, frame, 2.6f, true, false, true) == crawlRoom, "the shaft's height let the head up");
+        // Out of its end: his own height, and the game's word alone, off the crawl, is no cap.
+        float without = 0;
+        while (loaded.update(false, frame, 0, false, false, true) > 0 && without < 2) without += frame;
+        near(without, crawlGapSeconds, 2 * frame);
+        FloorCrawlRoof standing;
+        for (int i = 0; i < 90; ++i)
+            check(standing.update(false, frame, 0, false, false, true) == 0, "the head was held down on his feet");
     });
     test("braces across a duct bring the head down once, not up and down at each", [] {
         constexpr float frame = 1.f / 90;
@@ -3946,7 +4234,7 @@ int main() {
     test("merged settings keep phone suppression, arcade webs and hand climbing independent", [] {
         using namespace game_swing;
         Settings s;
-        check(s.version == 32 && s.bytes == 152, "updated settings did not append the climbing field");
+        check(s.version == 33 && s.bytes == 156, "updated settings did not append the climbing field");
         check(offsetof(Settings, noBlows) == 36 && offsetof(Settings, arcade) == 40 &&
               offsetof(Settings, handClimb) == 44, "upstream phone or arcade fields moved");
         s.noBlows = 3;
@@ -6282,6 +6570,20 @@ int main() {
         // A kerb, a car: nothing there above the body's head.
         Building kerb;kerb.high.y=1.8f;
         check(!mounts(kerb,{1,0,0},stands),"a kerb was mounted");
+        // A lamp post or a pillar, with a wall behind it or not: he walks round it. Up to its end a wall is one.
+        Building post;post.low.z=-.15f;post.high.z=.15f;
+        check(!mounts(post,{1,0,0},stands),"a post was mounted");
+        struct Behind : Building {
+            Building wall;
+            std::optional<RayHit> raycast(Vec3 o,Vec3 d,float distance) const override {
+                const auto a=Building::raycast(o,d,distance),b=wall.raycast(o,d,distance);
+                return !b||(a&&length(a->point-o)<length(b->point-o))?a:b;
+            }
+        } both;
+        both.low.z=-.15f;both.high.z=.15f;both.high.x=5.2f;both.wall.low.x=5.6f;
+        check(!mounts(both,{1,0,0},stands),"a post in front of a wall was mounted");
+        Building corner;corner.low.z=-.1f;
+        check(mounts(corner,{1,0,0},stands),"a wall was not mounted at its corner");
         check(!mounts(w,{1,0,0},stands,SwingConfig{}),"a swing without walls mounts one");
     });
     test("the game's crawl hands its wall to the swing when the stick walks on", [] {
@@ -9210,7 +9512,7 @@ int main() {
         // The game's own placement on October 9: 20 m from its camera, whose view is 0.8125 half wide.
         const Vec3 game{14.4446f,10.682f,11.f};
         Mat4 m{};
-        check(native_hud::panel(head,game,20,.8125f,shape,m),"panel rejected");
+        check(native_hud::panel(head,game,20,.8125f,shape,0,m),"panel rejected");
         near(m[12],10);near(m[13],20);near(m[14],30-shape.distance);
         // x right, y up, z toward the viewer, every scale changed alike.
         const float k=m[0]/game.x;
@@ -9218,9 +9520,16 @@ int main() {
         near(m[1],0);near(m[2],0);near(m[4],0);near(m[6],0);near(m[8],0);near(m[9],0);
         // What the game's view showed of it (16.25 m half wide at 20 m) now spans halfWidth.
         near(k*.8125f*20,shape.halfWidth*shape.distance);
-        check(!native_hud::panel(head,{0,1,1},20,.8125f,shape,m),"a flat panel accepted");
-        check(!native_hud::panel(head,game,20,0,shape,m),"no view width accepted");
-        check(!native_hud::panel(head,game,std::numeric_limits<float>::quiet_NaN(),.8125f,shape,m),"NaN accepted");
+        // The game's scales are those of its window's shape, wider than 16:9 by 1.35224: that texture changes
+        // nothing. At 16:9 it has both alike, and a snapped window's texture makes the panel as high as itself.
+        near(native_hud::panelHeight(game,16.f/9*1.35224f),game.y,.001f);
+        near(native_hud::panelHeight({11,11,11},16.f/9),11);
+        check(native_hud::panel(head,{11,11,11},20,.8125f,shape,1276.f/1321,m),"a tall panel rejected");
+        near(m[0]*4/(m[5]*2.25f),1276.f/1321);
+        near(native_hud::panelHeight(game,0),game.y);
+        check(!native_hud::panel(head,{0,1,1},20,.8125f,shape,0,m),"a flat panel accepted");
+        check(!native_hud::panel(head,game,20,0,shape,0,m),"no view width accepted");
+        check(!native_hud::panel(head,game,std::numeric_limits<float>::quiet_NaN(),.8125f,shape,0,m),"NaN accepted");
         // Markers: straight ahead is the panel's middle, the panel's edges are its half width.
         float x{},y{};bool front{};
         check(native_hud::project(head,.577f,2,{10,20,0},.05f,x,y,front),"a point ahead rejected");
@@ -9285,7 +9594,7 @@ int main() {
         check(native_hud::turned(head,{})==head,"no turn moved the pose");
         // The panel in front of the turned pose, and a point straight along it in its middle.
         Mat4 m{};
-        check(native_hud::panel(turned,{14.4446f,10.682f,11.f},20,.8125f,native_hud::Shape{},m),"panel rejected");
+        check(native_hud::panel(turned,{14.4446f,10.682f,11.f},20,.8125f,native_hud::Shape{},0,m),"panel rejected");
         near(m[12],10-2*std::sin(10*degree));near(m[14],30-2*std::cos(10*degree));
         float x{},y{};bool front{};
         check(native_hud::project(turned,.577f,16.f/9,{10-50*std::sin(10*degree),20,30-50*std::cos(10*degree)},.05f,
@@ -9361,7 +9670,8 @@ int main() {
             }
             check(spread(AimMark::anchor,{0,1.7f,-10},.6f)<spread(AimMark::anchor,{0,1.7f,-10})*.8f,
                   "squeezing the grip did not tighten the ring");
-            check(spread(AimMark::target,{0,1.7f,-10},0,1.5f)*10>1.5f,"ring inside a large target");
+            // The same small mark on a large enemy as on any: a ring round the whole of him was "thin and large".
+            near(spread(AimMark::target,{0,1.7f,-10},0,1.5f),spread(AimMark::target,{0,1.7f,-10}),1e-5f);
             // Translucent and painted in order: a marker's soft dark shadows
             // first, then its colours, every edge fading out.
             auto dark=[](const Vertex& p){return p.color.x<.05f&&p.color.y<.05f&&p.color.z<.05f;};
@@ -9392,10 +9702,11 @@ int main() {
                 float most=0;for(const auto& p:v)most=std::max(most,p.alpha);
                 near(most,.5f,1e-4f);
             }
-            // The target's ring is round: its outer edge runs along most of a
-            // circle (square corners would only reach out at four places), and
-            // it closes in from wider while it locks on. The right hand's ring
-            // is wider than the left's, so both on one target stay apart.
+            // The target's claws are arcs of a circle: their outer edges run
+            // along half of it (square corners would only reach out at four
+            // places), and they close in from wider while they lock on. The
+            // right hand's are wider than the left's, so both on one target
+            // stay apart.
             auto outerAngles=[&](AimMarker m){
                 std::vector<Vertex> v;appendAimMarker(v,m,viewer,.001f,style);
                 float widest=0;for(const auto& p:v)widest=std::max(widest,length(p.position-m.point));
@@ -9407,15 +9718,15 @@ int main() {
                 return std::count(bins.begin(),bins.end(),true);
             };
             AimMarker t;t.kind=AimMark::target;t.point={0,1.7f,-10};t.radius=.6f;
-            check(outerAngles(t)>=18,"the target's ring is not round");
+            check(outerAngles(t)>=18,"the target's claws are not round");
             auto ringSize=[&](AimMarker m){
                 std::vector<Vertex> v;appendAimMarker(v,m,viewer,.001f,style);
                 float widest=0;for(const auto& p:v)widest=std::max(widest,length(p.position-m.point));
                 return widest;
             };
             const float settled=ringSize(t);
-            t.lock=0;check(ringSize(t)>settled*1.5f,"the target's ring does not close in");
-            t.lock=1;t.hand=1;check(ringSize(t)>settled*1.1f,"both hands' rings on one target coincide");
+            t.lock=0;check(ringSize(t)>settled*1.5f,"the target's claws do not close in");
+            t.lock=1;t.hand=1;check(ringSize(t)>settled*1.1f,"both hands' claws on one target coincide");
             std::vector<Vertex> v;AimMarker m;m.point=viewer;appendAimMarker(v,m,viewer,.001f,style);
             m.point={0,std::numeric_limits<float>::quiet_NaN(),0};appendAimMarker(v,m,viewer,.001f,style);
             m.point={0,1.7f,-10};appendAimMarker(v,m,viewer,0,style);
@@ -10760,7 +11071,7 @@ int main() {
         Swing fresh(inert());
         check(!fresh.webLandingSmoothEnabled() && !fresh.landCarrying(), "SMOOTH WEB LANDING on by default");
         game_swing::Settings packet;
-        check(packet.version == 32 && packet.bytes == 152 && !packet.webLandingSmooth &&
+        check(packet.version == 33 && packet.bytes == 156 && !packet.webLandingSmooth &&
                   packet.webLandingImpact == 24 &&
                   offsetof(game_swing::Settings, webLandingSmooth) == game_swing::settingsBytesV29,
               "SMOOTH WEB LANDING not appended, or on by default");
@@ -10914,7 +11225,7 @@ int main() {
         Swing fresh(inert());
         check(!fresh.groundRunEnabled() && !fresh.groundRunning(), "SPIDY RUN on by default");
         game_swing::Settings packet;
-        check(packet.version == 32 && packet.bytes == 152 && !packet.spidyRun &&
+        check(packet.version == 33 && packet.bytes == 156 && !packet.spidyRun &&
                   offsetof(game_swing::Settings, spidyRun) == game_swing::settingsBytesV27,
               "SPIDY RUN not appended, or on by default");
         packet.spidyRun = 2;
@@ -11052,7 +11363,7 @@ int main() {
             check(!sw.groundRunning(), "the air started a run from standing");
         }
         game_swing::Settings packet;
-        check(packet.version == 32 && packet.bytes == 152 && !packet.spidyRunStanding &&
+        check(packet.version == 33 && packet.bytes == 156 && !packet.spidyRunStanding &&
                   offsetof(game_swing::Settings, spidyRunStanding) == game_swing::settingsBytesV28,
               "SPIDY RUN FROM STANDING not appended, or on by default");
         packet.spidyRunStanding = 2;
@@ -11348,7 +11659,7 @@ int main() {
              // Settings version 32 appends it, off, and version 31 (148 bytes) is still taken, with the
              // guards off.
              game_swing::Settings s;
-             check(s.version == 32 && s.bytes == 152 && s.enemyTypes == 0 &&
+             check(s.version == 33 && s.bytes == 156 && s.enemyTypes == 0 &&
                        game_swing::settingsBytesV31 == 148 &&
                        offsetof(game_swing::Settings, enemyTypes) == game_swing::settingsBytesV31 &&
                        offsetof(game_swing::Settings, webLines) == game_swing::settingsBytesV30,
@@ -11368,7 +11679,7 @@ int main() {
              wrong.bytes = game_swing::settingsBytesV31;
              check(!game_swing::validSettings(wrong), "version 32 at version 31's size accepted");
              wrong.version = 31;
-             wrong.bytes = sizeof(game_swing::Settings);
+             wrong.bytes = game_swing::settingsBytesV32;
              check(!game_swing::validSettings(wrong), "version 31 at version 32's size accepted");
          });
     test("called blows hit harder and throw him the way they went", [] {
@@ -11399,21 +11710,138 @@ int main() {
         check(kept.count()==4,"a blow that does not count let the flow end");
         kept.update(.6f);check(kept.count()==0,"the flow never ends");
     });
+    test("the blow that puts an enemy out sends him flying with a point left for the fall", [] {
+        const Flow flow;
+        const auto blow=[](Vec3 direction,float strength,float damage,Knockback knockback=Knockback::Stagger) {
+            PunchEvent e;e.direction=normalized(direction);e.strength=strength;e.damage=damage;e.knockback=knockback;return e;
+        };
+        // A plain one that would not: nothing changes.
+        const auto jab=blow({0,0,-1},.5f,18);
+        auto d=deliver(jab,false,1,flow);
+        const auto same=d;
+        check(!knocksOut(d,jab,50)&&d.kind==BlowKind::Hit&&!d.fly&&d.damage==same.damage,"a blow he survives was changed");
+        // The same on one with less left than it takes: off along the blow and up, as a heavy one, with a point.
+        check(knocksOut(d,jab,12)&&d.kind==BlowKind::Heavy&&d.kinetic&&d.fly&&d.knockback==Knockback::FlyBack,
+              "the last blow is no heavy one");
+        near(d.damage,11);near(d.velocity.x,0);near(d.velocity.y,3);near(d.velocity.z,-9.5f);
+        // As hard as it was: a jab's is slower than a full blow's, and one straight down or up has no way along.
+        auto weak=deliver(blow({1,0,0},0,30),false,1,flow);
+        check(knocksOut(weak,blow({1,0,0},0,30),20),"a weak last blow");
+        near(weak.velocity.x,7);
+        auto odd=deliver(blow({1,0,0},.5f,30),false,1,flow);
+        check(knocksOut(odd,blow({0,1,0},std::numeric_limits<float>::quiet_NaN(),30),20)&&finite(odd.velocity),"no way");
+        near(length(Vec3{odd.velocity.x,0,odd.velocity.z}),0);
+        // One that sends him flying anyway keeps its own way, and leaves the point too.
+        const auto full=blow({1,0,0},1,60);
+        auto heavy=deliver(full,false,1,flow);
+        const Vec3 way=heavy.velocity;
+        check(heavy.fly&&knocksOut(heavy,full,50)&&heavy.kind==BlowKind::Heavy,"a heavy last blow");
+        near(heavy.damage,49);near(length(heavy.velocity-way),0);
+        // Down onto one on his feet floors him where he stands: the game's own way, whatever he has left.
+        const auto down=blow({0,-1,-.2f},.5f,30);
+        auto floored=deliver(down,false,1,flow);
+        check(floored.knockback==Knockback::Knockdown&&!knocksOut(floored,down,10)&&floored.damage==30,"floored one flew");
+        // In the air it slams him, and that leaves the point as well.
+        auto slam=deliver(down,true,1,flow);
+        check(slam.kind==BlowKind::Slam&&knocksOut(slam,down,10),"a slam that ends it");
+        near(slam.damage,9);
+        // Less than two points left: half of them; and what the game makes of the damage counts.
+        auto little=deliver(jab,false,1,flow);
+        check(knocksOut(little,jab,.5f),"half a point left");
+        near(little.damage,.25f);
+        auto easy=deliver(jab,false,1,flow);
+        check(!knocksOut(easy,jab,30,1)&&knocksOut(easy,jab,30,2),"the game's own scale of damage is not heeded");
+        near(easy.damage,14.5f);
+        auto hard=deliver(jab,false,1,flow);
+        check(!knocksOut(hard,jab,12,.5f),"half damage put him out");
+        // It flies then, and what the game takes for a blow that does is what the point left is reckoned by.
+        auto strong=deliver(jab,false,1,flow);
+        check(!knocksOut(strong,jab,55,3,1.5f)&&knocksOut(strong,jab,46,3,1.5f)&&strong.fly,"a strong hero's last blow");
+        near(strong.damage,30);
+        // Nothing known of him: as it was.
+        for(const float health:{0.f,-3.f,std::numeric_limits<float>::quiet_NaN()}){
+            auto unknown=deliver(jab,false,1,flow);
+            check(!knocksOut(unknown,jab,health)&&unknown.damage==same.damage,"unknown health");
+        }
+    });
+    test("damage scale: a blow that sends an enemy flying is as strong as the hero, as a plain one is", [] {
+        DamageScale scale;
+        DamageScale::Enemy one,other;
+        near(scale.of(one,false),1);near(scale.of(one,true),1);near(scale.strength(),1);
+        // The game took 3.1 for a point of a plain blow: known of him, and the best guess for anybody else.
+        scale.saw(one,false,18.1f,55.9f);
+        near(scale.of(one,false),3.088f,.001f);near(scale.of(other,false),3.088f,.001f);
+        near(scale.of(one,true),3.088f,.001f);near(scale.strength(),1);
+        // And 1.5 for one that sent him flying: the hero's strength is what is between them.
+        scale.saw(one,true,17.2f,25.8f);
+        near(scale.of(one,true),1.5f,.001f);near(scale.of(one,false),3.088f,.001f);near(scale.strength(),2.059f,.001f);
+        // Another's armour halves both: one kind measured on him tells the other.
+        scale.saw(other,false,20,30.88f);
+        near(scale.of(other,false),1.544f,.001f);near(scale.of(other,true),.75f,.001f);near(scale.strength(),2.059f,.001f);
+        near(scale.of(one,false),3.088f,.001f);
+        DamageScale::Enemy third;
+        near(scale.of(third,false),1.544f,.001f);near(scale.of(third,true),1.5f,.001f);
+        // Both kinds known, on nobody together: the strength is not, and another's measure of the kind is the guess.
+        DamageScale apart;DamageScale::Enemy first,second;
+        apart.saw(first,false,10,31);apart.saw(second,true,10,15);
+        near(apart.strength(),1);near(apart.of(first,true),1.5f);near(apart.of(second,false),3.1f);
+        // No measure at all: nothing taken, nothing asked, something else that hit him with it.
+        for(const auto& [asked,taken]:{std::pair{20.f,0.f},{0.f,20.f},{-1.f,20.f},{1.f,20.f},{20.f,1.f},
+                                       {std::numeric_limits<float>::quiet_NaN(),1.f},
+                                       {1.f,std::numeric_limits<float>::infinity()}})
+            scale.saw(third,true,asked,taken);
+        check(third.flying==0&&third.plain==0,"a measure out of nothing");
+        // Never weaker than the fist alone, and no more than five times it.
+        DamageScale odd;DamageScale::Enemy brute;
+        odd.saw(brute,false,20,10);odd.saw(brute,true,20,20);near(odd.strength(),1);
+        odd.saw(brute,false,20,180);near(odd.strength(),5);
+        odd.reset();near(odd.strength(),1);near(odd.of({},true),1);
+    });
+    test("damage scale: both fists at once, before the game has taken the first one's damage", [] {
+        using Pending=DamageScale::Pending;
+        DamageScale scale;DamageScale::Enemy thug;
+        scale.saw(thug,false,10,30);scale.saw(thug,true,10,15);
+        // Nothing pending, or the game has begun to take it: what he has is what he has.
+        near(scale.after(thug,{},50),50);near(scale.after(thug,Pending{50,8,0,1},26),26);
+        // The first of two leaves him 50 - 8 x 3, and one of each kind 50 - 8 x 3 - 10 x 1.5.
+        near(scale.after(thug,Pending{50,8,0,1},50),26,.001f);near(scale.after(thug,Pending{50,8,10,2},50),11,.001f);
+        // So the second puts him out where it would not alone.
+        PunchEvent jab;jab.direction={0,0,-1};jab.strength=.3f;
+        Delivery alone;alone.damage=9;
+        auto second=alone;
+        check(!knocksOut(alone,jab,50,3,1.5f)&&knocksOut(second,jab,scale.after(thug,Pending{50,8,0,1},50),3,1.5f)&&
+                  second.fly,"the second fist did not put him out");
+        near(second.damage,25/1.5f,.001f);
+        // Never nothing left, whatever is pending, and nothing for one with nothing.
+        check(scale.after(thug,Pending{50,80,0,2},50)>0&&scale.after(thug,Pending{50,80,0,2},50)<.1f,"more went off him than he has");
+        near(scale.after(thug,Pending{50,80,0,2},0),0);
+        // One blow's fall tells what the game makes of it; two blows' tells nothing.
+        DamageScale learns;DamageScale::Enemy foe;
+        learns.saw(foe,Pending{50,10,0,1},20);near(foe.plain,2);
+        learns.saw(foe,Pending{50,0,10,1},10);near(foe.flying,1);
+        learns.saw(foe,Pending{50,20,0,2},20);learns.saw(foe,Pending{50,10,10,2},90);learns.saw(foe,{},20);
+        near(foe.plain,2);near(foe.flying,1);
+    });
     test("moments: time slows by itself for an instant, and not for every blow of a flurry", [] {
         SlowMoments moments;
         near(moments.timeScale(),1);
         check(!moments.active()&&moments.start(Moment::blow)&&moments.active(),"no moment");
         const float dt=1.f/90;
-        float lowest=1,seconds{};
+        // The game runs on until he reacts to the blow, as it does for a hit stop.
+        for(int i=0;i<6;++i){moments.update(dt,true);near(moments.timeScale(),1);}
+        float lowest=1,seconds=6*dt;
         while(moments.active()&&seconds<3){moments.update(dt,true);lowest=std::min(lowest,moments.timeScale());seconds+=dt;}
         near(lowest,.3f,.005f);
-        check(seconds>.65f&&seconds<.8f,"a blow's moment is not about three quarters of a second");
+        check(seconds>.75f&&seconds<.85f,"a blow's moment is not about eight tenths of a second");
         near(moments.timeScale(),1);
         // The rest after it: the next blow slows nothing, a perfect dodge does.
         check(!moments.start(Moment::blow)&&!moments.start(Moment::called)&&!moments.start(Moment::airPull),
               "a flurry is one long slow motion");
         check(moments.start(Moment::dodge)&&moments.count(Moment::dodge)==1&&moments.count(Moment::blow)==1,
               "a perfect dodge waited for the rest");
+        // A dodge's is there at once: there is no reaction to wait for.
+        moments.update(dt,true);
+        check(moments.timeScale()<1,"a dodge's moment waited as a blow's does");
         // One going is kept up for as long as the next one holds, with no second ring.
         for(int i=0;i<20;++i)moments.update(dt,true);
         const float since=moments.sinceStart();
@@ -11426,7 +11854,7 @@ int main() {
         for(int i=0;i<140;++i)moments.update(dt,true);
         check(moments.start(Moment::called),"no moment after the rest");
         // Without play it ends at once.
-        for(int i=0;i<10;++i)moments.update(dt,true);
+        for(int i=0;i<14;++i)moments.update(dt,true);
         check(moments.timeScale()<.5f,"not in yet");
         moments.update(dt,false);
         near(moments.timeScale(),1);check(!moments.active(),"a moment on the game screen");
@@ -11436,7 +11864,7 @@ int main() {
         SlowMotionView manual;
         auto view=look.view(manual);
         check(view.ripple>=0&&view.ripple<.1f&&view.entering&&!view.active&&view.meter==0,"no ring as a moment starts");
-        for(int i=0;i<12;++i)look.update(dt,true);
+        for(int i=0;i<18;++i)look.update(dt,true);
         view=look.view(manual);
         near(view.blend,.6f,.01f);
         manual.blend=.9f;manual.ripple=.5f;
@@ -11451,10 +11879,10 @@ int main() {
             check(light.view(SlowMotionView{}).ripple<0,"a ring for a light moment");
         }
         near(lowest,.55f,.01f);
-        check(seconds>.5f&&seconds<.72f,"a knockout's moment is not about six tenths of a second");
+        check(seconds>.6f&&seconds<.78f,"a knockout's moment is not about seven tenths of a second");
         // A deeper one that begins in it takes over.
         SlowMoments deeper;deeper.start(Moment::knockout);
-        for(int i=0;i<12;++i)deeper.update(dt,true);
+        for(int i=0;i<18;++i)deeper.update(dt,true);
         near(deeper.timeScale(),.55f,.01f);near(deeper.view(SlowMotionView{}).blend,.3f,.02f);
         check(deeper.start(Moment::blow),"a blow's moment refused during a knockout's");
         deeper.update(dt,true);near(deeper.timeScale(),.3f,.01f);
@@ -11728,7 +12156,39 @@ int main() {
         check(fresh.shown&&fresh.x>.99f,"a new attacker straight behind, a little to the right");
         check(!senseSight(head,head.position,{}).shown,"an attacker in the head");
     });
-    test("spider-sense's mark is printed: the comic's lines in what to do, a ring closing on the blow, broken by a counter", [] {
+    test("spider-sense's badge stands over his head, for one close by no higher than over the middle of the view", [] {
+        namespace badge=sense_badge;
+        const Vec3 viewer{0,1.6f,0},level{0,0,-1};
+        const auto up=[&](Vec3 at){return std::asin(normalized(at-viewer).y);};
+        // Four metres off: over his head, whether or not the way the player looks is told.
+        const Vec3 far{0,1.75f,-4};
+        const float s=badge::sizeOf(4);
+        const Vec3 over=badge::placeOf(far,s,viewer,{});
+        check(length(over-badge::placeOf(far,s,viewer,level))<1e-5f,"a look at him moves it");
+        check(over.y>far.y+.1f&&over.y<far.y+.5f&&over.z>far.z,"not over his head, this side of him");
+        // At arm's length that is out of the view of a player who looks at him: brought down to the middle of the
+        // view and `rise` over it.
+        const Vec3 close{0,1.85f,-.8f};
+        const float c=badge::sizeOf(.8f);
+        check(up(badge::placeOf(close,c,viewer,{}))>badge::rise+.12f,"the case is not one that needs it");
+        near(up(badge::placeOf(close,c,viewer,level)),badge::rise,.02f);
+        // It goes with the look, up and down, but never under his face.
+        const Vec3 above=normalized(Vec3{0,.3f,-1}),down=normalized(Vec3{0,-1,-1});
+        check(up(badge::placeOf(close,c,viewer,above))>badge::rise+.12f,"it does not go up with the look");
+        const Vec3 face=badge::placeOf(close,c,viewer,down);
+        near(up(face),up(close-Vec3{0,.12f,0}),.02f);
+        // A look that is no number, or an attacker right over the player: over his head.
+        const float bad=std::numeric_limits<float>::quiet_NaN();
+        check(length(badge::placeOf(close,c,viewer,{bad,0,0})-badge::placeOf(close,c,viewer,{}))<1e-5f,"a look that is no number");
+        check(finite(badge::placeOf({0,3,0},c,viewer,level)),"an attacker overhead");
+        // Large enough to read at arm's length, and no longer growing past 8 m; the ring closes, its last notch is now.
+        check(badge::sizeOf(.5f)>.07f&&badge::sizeOf(30)==badge::sizeOf(12)&&badge::sizeOf(5)>badge::sizeOf(3),"its size");
+        check(badge::ringOf(1)>badge::ringOf(.5f)&&badge::ringOf(0)>1&&badge::landing(.125f)&&!badge::landing(.13f),"its ring");
+        check(std::string(badge::wordOf(SenseAnswer::Counter))=="PUNCH!"&&std::string(badge::wordOf(SenseAnswer::Dodge))=="DODGE!"&&
+              std::string(badge::wordOf(SenseAnswer::Jump))=="JUMP!","what to do, in a word");
+    });
+    test("spider-sense's mark is printed: the comic's lines, a ring closing on the blow, a slab with what to do, broken by a counter", [] {
+        namespace badge=sense_badge;
         const Vec3 viewer{0,1.6f,0},headTop{0,1.75f,-3};
         const float pose=1.f/12;
         const auto draw=[&](SenseAnswer a,float left,float age=.52f,float broken=-1,bool timed=true) {
@@ -11743,16 +12203,22 @@ int main() {
             for(const auto& x:v)n+=length(x.color-plate)<.01f;
             return n;
         };
-        // Its centre: clear over his head.
-        const auto centre=[&](const std::vector<Vertex>& v) {
-            Vec3 c{};
-            for(const auto& x:v)c+=x.position;
-            return c/static_cast<float>(std::max<size_t>(v.size(),1));
-        };
-        const auto widest=[&](const std::vector<Vertex>& v,Vec3 from) {
+        // Its middle, over his head, and how far its ring and lines go over it: under it is the slab.
+        const float size=badge::sizeOf(length(viewer-headTop));
+        const Vec3 middle=badge::placeOf(headTop,size,viewer,{});
+        const auto over=[&](const std::vector<Vertex>& v) {
             float r{};
-            for(const auto& x:v)r=std::max(r,length(x.position-from));
+            for(const auto& x:v)if(x.position.y>middle.y)r=std::max(r,length(x.position-middle));
             return r;
+        };
+        // How far to its sides a plate goes at the slab's height.
+        const auto slab=[&](const std::vector<Vertex>& v,Vec3 plate) {
+            float x0{},x1{};
+            for(const auto& x:v)
+                if(length(x.color-plate)<.01f&&std::abs(x.position.y-middle.y-badge::slab*size)<.5f*size) {
+                    x0=std::min(x0,x.position.x);x1=std::max(x1,x.position.x);
+                }
+            return std::min(-x0,x1)/size;
         };
         for(const auto& mark:{draw(SenseAnswer::Counter,1),draw(SenseAnswer::Dodge,.5f),draw(SenseAnswer::Jump,.125f),
                               draw(SenseAnswer::Counter,1,.01f),draw(SenseAnswer::Counter,1,.5f,.1f)}) {
@@ -11768,14 +12234,18 @@ int main() {
         check(count(draw(SenseAnswer::Counter,.5f),cyan)>0&&count(draw(SenseAnswer::Counter,.5f),red)==0,"a counter not cyan");
         check(count(draw(SenseAnswer::Dodge,.5f),red)>0&&count(draw(SenseAnswer::Dodge,.5f),cyan)==0,"a dodge not red");
         check(count(draw(SenseAnswer::Jump,.5f),yellow)>0,"a jump not yellow");
-        check(count(draw(SenseAnswer::Jump,.5f,.52f,-1,false),paper)>count(draw(SenseAnswer::Dodge,.5f,.52f,-1,false),paper),
+        check(count(draw(SenseAnswer::Jump,.5f,.52f,-1,false),paper)>count(draw(SenseAnswer::Counter,.5f,.52f,-1,false),paper),
               "the jump's chevron");
-        const Vec3 middle=centre(draw(SenseAnswer::Counter,1,.52f,-1,false));
-        check(middle.y>headTop.y+.1f&&middle.y<headTop.y+.4f&&std::abs(middle.x)<.05f,"the mark is not over his head");
+        // So is its slab, as wide as its word, in paper letters on the red; in the last notch yellow, a jump's paper.
+        check(slab(draw(SenseAnswer::Counter,.5f,.52f,-1,false),cyan)>.9f&&slab(draw(SenseAnswer::Dodge,.5f,.52f,-1,false),red)>.9f&&
+              slab(draw(SenseAnswer::Jump,.5f,.52f,-1,false),yellow)>.7f,"no slab with what to do, or not in its colour");
+        check(slab(draw(SenseAnswer::Dodge,.5f,.52f,-1,false),paper)>.6f,"the dodge's word is not in paper letters");
+        check(slab(draw(SenseAnswer::Dodge,.125f),yellow)>.9f&&slab(draw(SenseAnswer::Jump,.125f),paper)>.7f,
+              "the slab does not change at the last notch");
         // The ring closes on the blow: wide with the warning's time all there, the lines alone at its end; its
         // last notch a yellow burst's edge.
-        const float lines=widest(draw(SenseAnswer::Counter,1,.52f,-1,false),middle);
-        const float full=widest(draw(SenseAnswer::Counter,1),middle),half=widest(draw(SenseAnswer::Counter,.5f),middle);
+        const float lines=over(draw(SenseAnswer::Counter,1,.52f,-1,false));
+        const float full=over(draw(SenseAnswer::Counter,1)),half=over(draw(SenseAnswer::Counter,.5f));
         check(full>lines*1.5f&&half<full*.9f&&half>lines,"the ring does not close on the blow");
         check(count(draw(SenseAnswer::Counter,.125f),yellow)>0&&count(draw(SenseAnswer::Counter,.25f),yellow)==0,
               "the last notch is not now");
@@ -11790,9 +12260,10 @@ int main() {
         for(const float d:{1.5f,4.f,9.f}) {
             std::vector<Vertex> out;
             appendSense(out,{viewer+Vec3{0,.1f,-d},SenseAnswer::Counter,1,false,.52f,-1},viewer,.0005f);
-            const Vec3 c=centre(out);
-            const float degrees=2*std::atan(widest(out,c)/length(c-viewer))*180/3.14159265f;
-            check(degrees>4&&degrees<12,"the mark is too small or too big to read");
+            float side{},away=1e9f;
+            for(const auto& x:out){side=std::max(side,std::abs(x.position.x));away=std::min(away,-x.position.z);}
+            const float degrees=2*std::atan(side/away)*180/3.14159265f;
+            check(degrees>8&&degrees<15,"the mark is too small or too big to read");
         }
         std::vector<Vertex> none;
         appendSense(none,{headTop,SenseAnswer::None,1,true,.5f,-1},viewer,.0005f);
@@ -11892,10 +12363,65 @@ int main() {
         reach.take(5);
         check(reach.update(dt,head,at({0,.9f,-12}),far)==5&&reach.locked(),"a lock let go of a thug knocked out of reach");
     });
-    test("the mark over a thug is printed: a paper ring, a call's arrow pointing its way over a ring that runs down, the finisher's yellow in a red burst", [] {
+    test("one enemy at a time: the thug in front of the player goes before those behind him, over a lock too", [] {
+        const Vec3 head{0,1.65f,0};
+        const float dt=1.f/90;
+        const auto at=[&](Vec3 where){return normalized(where-head);};
+        // December 31, 7:30 of the recording: one a metre in front, a little aside, and one seven metres off
+        // the player looks almost straight at.
+        const std::vector<FightTarget> hall{{1,{.35f,0,-1.2f},1.8f,.3f,false},{2,{-.4f,0,-7},1.8f,.3f,false}};
+        Lock lock;
+        check(lock.update(dt,head,at({-.1f,1.2f,-7}),hall)==1,"a thug behind the one at arm's length was marked");
+        // Looked past, well beside him, the far one is the one.
+        const std::vector<FightTarget> beside{{1,{1.3f,0,-.7f},1.8f,.3f,false},{2,{0,0,-6},1.8f,.3f,false}};
+        Lock past;
+        check(past.update(dt,head,at({0,.9f,-6}),beside)==2,"a thug at the player's elbow kept the mark from the one looked at");
+        // 6:37: locked onto one six metres off, two come within arm's reach.
+        const std::vector<FightTarget> crowd{{1,{0,0,-6},1.8f,.3f,false},{2,{-.4f,0,-1.3f},1.8f,.3f,false},{3,{.9f,0,-1.4f},1.8f,.3f,false}};
+        Lock held;
+        held.take(1);
+        check(held.update(dt,head,at({0,1.2f,-6}),crowd)==1,"a lock left at once");
+        for(int i=0;i<20;++i)held.update(dt,head,at({0,1.2f,-6}),crowd);
+        check(held.target()==2&&!held.locked(),"a lock on a far thug held with another at arm's length");
+        // Looking at his legs or over his head is looking at him: height decides nothing.
+        const std::vector<FightTarget> two{{1,{0,0,-3},1.8f,.3f,false},{2,{1.2f,0,-3.2f},1.8f,.3f,false}};
+        for(const float y:{.05f,.6f,1.4f,1.9f}){
+            Lock any;
+            check(any.update(dt,head,at({.1f,y,-3}),two)==1,"the height of the look changed who is marked");
+        }
+        near(asideOf(head,at({0,.1f,-3}),two[0]),0);
+        // Straight ahead, 1.2 m aside of a thug 3 m off: 21.8 degrees less his half width.
+        near(asideOf({0,1,0},{0,0,-1},{1,{1.2f,0,-3},1.8f,.3f,false}),.3805f-.0930f,.01f);
+    });
+    test("one enemy at a time: a thug on the floor gives way to one who stands, unless he is looked at", [] {
+        const Vec3 head{0,1.65f,0};
+        const float dt=1.f/90;
+        const auto at=[&](Vec3 where){return normalized(where-head);};
+        FightTarget lies{1,{.4f,0,-2.4f},1.8f,.3f,false,true,{.4f,.15f,-2.4f},{.7f,.2f,-2.6f},{1,.2f,-2.8f}};
+        FightTarget stands{2,{-.5f,0,-3.2f},1.8f,.3f,false,true,{-.5f,.95f,-3.2f},{-.5f,1.3f,-3.2f},{-.5f,1.55f,-3.2f}};
+        FightTarget crouches{3,{0,0,-3},1.8f,.3f,false,true,{0,.4f,-3},{0,.68f,-3},{0,.95f,-3}};
+        check(lies.down()&&!stands.down()&&!crouches.down(),"who lies on the ground is wrong");
+        near(lies.heart().y,.2f);near(stands.heart().y,1.3f);near(crouches.heart().y,.68f);
+        const std::vector<FightTarget> both{lies,stands};
+        Lock lock;
+        check(lock.update(dt,head,at({0,1.2f,-3}),both)==2,"the one on the floor was marked with another standing there");
+        // Knocked down by the player: the lock stays while he looks at him.
+        Lock mine;
+        mine.take(1);
+        for(int i=0;i<60;++i)mine.update(dt,head,at({.6f,.2f,-2.5f}),both);
+        check(mine.locked()&&mine.target()==1,"a lock left a thug on the floor the player looks at");
+        for(int i=0;i<30;++i)mine.update(dt,head,at({-.4f,1.3f,-3.2f}),both);
+        check(mine.target()==2&&!mine.locked(),"a lock held a thug on the floor against one who stands");
+        // In the air he is no body on the floor, however low his head hangs.
+        lies.airborne=true;
+        check(!lies.down(),"a thug in the air lies on the ground");
+    });
+    test("the mark on an enemy is printed: four darts in at his heart, a call's swung arrow with its name and the fist that goes along it", [] {
         const Vec3 viewer{0,1.6f,0},point{0,1.4f,-1.5f};
-        const float pose=1.f/12,size=.1f*length(viewer-point)/.9f;
-        const auto draw=[&](CueWay way,float left,bool finisher=false,float age=.52f,bool locked=false) {
+        const float pose=1.f/12,away=length(viewer-point);
+        const float mark=blow_sign::sizeOf(away,false,false),size=blow_sign::sizeOf(away,true,false);
+        const auto at=[&](int i){return pose*(static_cast<float>(i)+.5f);};
+        const auto draw=[&](CueWay way,float left,bool finisher=false,float age=1.f/24,bool locked=true) {
             std::vector<Vertex> out;
             appendCue(out,{point,way,finisher,left,age,locked},viewer,.0005f);
             return out;
@@ -11903,15 +12429,25 @@ int main() {
         // The style's plates, linear.
         const Vec3 ink{.0033f,.0030f,.0070f},paper{.9301f,.9131f,.8550f},cyan{.0060f,.6724f,1},magenta{1,.0273f,.2918f},
             yellow{1,.7529f,.0742f},red{.7682f,.0194f,.0284f};
-        const auto count=[](const std::vector<Vertex>& v,Vec3 plate) {
-            size_t n{};
-            for(const auto& x:v)n+=length(x.color-plate)<.01f;
-            return n;
+        const auto only=[](const std::vector<Vertex>& v,Vec3 plate) {
+            std::vector<Vertex> out;
+            for(const auto& x:v)if(length(x.color-plate)<.01f&&x.alpha>.9f)out.push_back(x);
+            return out;
         };
         const auto widest=[&](const std::vector<Vertex>& v) {
             float r{};
             for(const auto& x:v)r=std::max(r,length(x.position-point));
             return r;
+        };
+        const auto nearest=[&](const std::vector<Vertex>& v) {
+            float r=1e9f;
+            for(const auto& x:v)r=std::min(r,length(x.position-point));
+            return r;
+        };
+        const auto middle=[&](const std::vector<Vertex>& v) {
+            Vec3 sum{};
+            for(const auto& x:v)sum+=x.position-point;
+            return sum/static_cast<float>(std::max<size_t>(v.size(),1));
         };
         const auto same=[](const std::vector<Vertex>& a,const std::vector<Vertex>& b) {
             if(a.size()!=b.size())return false;
@@ -11919,99 +12455,209 @@ int main() {
                 if(length(a[i].position-b[i].position)>0||length(a[i].color-b[i].color)>0||a[i].alpha!=b[i].alpha)return false;
             return true;
         };
-        // Nothing but the plates, whole but for an edge's last pixel, and every mark keyed in ink.
-        for(const auto& mark:{draw(CueWay::None,1),draw(CueWay::None,1,false,.52f,true),draw(CueWay::Left,.7f),draw(CueWay::Up,.4f,true),
-                              draw(CueWay::Right,1,false,.01f)}) {
-            check(!mark.empty()&&mark.size()%3==0&&count(mark,ink)>0,"a mark without its keyline");
-            for(const auto& x:mark) {
-                check(finite(x.position)&&x.alpha>=0&&x.alpha<=1,"a bad vertex");
+        // Nothing but the plates, whole but for an edge's last pixel, on one plane, and every mark keyed in ink.
+        for(const auto& v:{draw(CueWay::None,1,false,.5f,false),draw(CueWay::None,1,false,.5f),draw(CueWay::Left,.7f,false,at(5)),
+                           draw(CueWay::Up,.4f,true,at(8)),draw(CueWay::Right,1,false,.01f),draw(CueWay::Down,.2f,false,at(6))}) {
+            // The heaviest, a finisher's uppercut, is 29,000 vertices and a tenth of a millisecond.
+            check(!v.empty()&&v.size()%3==0&&!only(v,ink).empty()&&v.size()<40000,"a mark without its keyline, or a very heavy one");
+            for(const auto& x:v) {
+                check(finite(x.position)&&x.alpha>=0&&x.alpha<=1&&std::abs(dot(x.position-point,normalized(viewer-point)))<1e-3f,"a bad vertex");
                 bool plate{};
                 for(const Vec3 c:{ink,paper,cyan,magenta,yellow,red})plate|=length(x.color-c)<.01f;
                 check(plate,"a colour that is none of the plates");
             }
         }
-        // The arrow is a call's paper. It comes in from outside the ring on the side the fist comes from (its far
-        // end), and its barbs, all of it far to either side of its way, are at its other end, by his middle.
-        const auto ahead=[&](CueWay way,bool level) {
-            float far{},barbs{},m{};
-            for(const auto& x:draw(way,1)) {
-                if(length(x.color-paper)>=.01f||x.alpha<.9f)continue;
-                const Vec3 p=x.position-point;
-                const float along=level?p.x:p.y,across=level?p.y:p.x;
-                if(std::abs(along)>std::abs(far))far=along;
-                if(std::abs(across)>=size*.25f){barbs+=along;m+=1;}
-            }
-            check(m>0,"no arrow");
-            check(std::abs(far)>size*1.2f,"the arrow does not come in from outside the ring");
-            check(std::abs(barbs/m)<size*.35f,"the arrow's head is not by his middle");
-            // The way it points: from its far end to its barbs, more than the ring's radius apart.
-            return barbs/m-far>size?1:far-barbs/m>size?-1:0;
-        };
-        check(ahead(CueWay::Right,true)==1&&ahead(CueWay::Left,true)==-1,"left and right point the wrong way");
-        check(ahead(CueWay::Up,false)==1&&ahead(CueWay::Down,false)==-1,"up and down point the wrong way");
-        // The ring: less of it as the time runs out, a notch at a time.
-        check(count(draw(CueWay::Up,1),cyan)>count(draw(CueWay::Up,.5f),cyan)&&count(draw(CueWay::Up,.5f),cyan)>count(draw(CueWay::Up,.2f),cyan),
-              "the ring does not run down");
-        check(same(draw(CueWay::Up,.5f),draw(CueWay::Up,.49f))&&!same(draw(CueWay::Up,.5f),draw(CueWay::Up,.47f)),"the ring does not run down in notches");
-        // How far a plate's ring lies from the middle, nearest and farthest, above him (an arrow that points up
-        // comes in from below, and its drop is the same plate).
-        const auto band=[&](const std::vector<Vertex>& v,Vec3 plate,float radius) {
-            float least=1e9f,most{};
+        // Nothing called. A look: paper darts round his heart, which they leave open; a lock: red ones, closed on it.
+        const auto look=draw(CueWay::None,1,false,.5f,false),lock=draw(CueWay::None,1,false,.5f);
+        check(!only(look,paper).empty()&&only(look,red).empty(),"a look's darts are not paper");
+        check(!only(lock,red).empty()&&only(lock,yellow).empty(),"a lock's darts are not red");
+        check(nearest(only(look,paper))>mark*.45f&&nearest(only(lock,red))>mark*.3f,"the darts cover his heart");
+        check(nearest(only(lock,red))<nearest(only(look,paper))*.8f&&widest(lock)<widest(look),"a lock does not close on him");
+        for(const Vec3 way:{Vec3{1,1,0},Vec3{-1,1,0},Vec3{-1,-1,0},Vec3{1,-1,0}}) {
+            bool there{};
+            for(const auto& x:only(lock,red))there|=(x.position.x-point.x)*way.x>mark*.2f&&(x.position.y-point.y)*way.y>mark*.2f;
+            check(there,"a dart is missing");
+        }
+        // Small: "selection indicators feel a bit thin and large and ugly". No wider than a hand at arm's length, and
+        // as wide on screen at three metres; solid, not a hair's outline.
+        check(widest(look)<.07f*away/.9f,"the plain mark is as large as the old ring");
+        {
+            std::vector<Vertex> far;
+            const Vec3 there{0,1.4f,-3};
+            appendCue(far,{there,CueWay::None,false,1,.5f,true},viewer,.0005f);
+            float r{};
+            for(const auto& x:far)r=std::max(r,length(x.position-there));
+            near(r/length(viewer-there),widest(lock)/away,.004f);
+        }
+        check(widest(draw(CueWay::None,1,false,.01f))>widest(lock)*1.3f&&widest(draw(CueWay::None,1,false,pose*1.5f))<widest(lock),"the darts do not snap on");
+        // The arrow is a call's paper: it comes from outside him on the side the fist comes from, goes through his
+        // chest, and its head, all of it far to either side of its way, is on the other side.
+        const auto arrow=[&](CueWay way,Vec3 goes) {
+            const auto v=only(draw(way,1,false,at(4)),paper);
+            check(!v.empty(),"no arrow");
+            const Vec3 out=std::abs(goes.x)>.5f?Vec3{0,1,0}:Vec3{1,0,0};
+            float tail=1e9f,tip=-1e9f,through=1e9f,barbs{};
+            size_t wide{};
             for(const auto& x:v) {
-                const float r=length(x.position-point)/radius;
-                if(length(x.color-plate)>=.01f||x.alpha<.9f||r<.8f||x.position.y-point.y<radius*.3f)continue;
-                least=std::min(least,r);most=std::max(most,r);
+                const Vec3 p=x.position-point;
+                const float along=dot(p,goes),across=dot(p,out);
+                tail=std::min(tail,along);tip=std::max(tip,along);
+                through=std::min(through,length(p));
+                if(std::abs(across)>size*.3f&&along>-size*.6f){barbs+=along;++wide;}
             }
-            return most-least;
+            check(tail<-size*1.2f&&tip>size*.9f,"the arrow does not go through him");
+            check(through<size*.25f,"the arrow misses his chest");
+            check(wide&&barbs/static_cast<float>(wide)>size*.3f,"the arrow's head is not where it goes");
         };
-        // The finisher's call: larger, a yellow arrow, and its ring a burst's edge, in and out where a call's is round.
-        const auto finisher=draw(CueWay::Up,1,true);
-        check(count(finisher,yellow)>0&&count(finisher,red)>0&&count(finisher,cyan)==0&&count(finisher,paper)==0,"the finisher's call is not yellow in red");
-        check(widest(finisher)>widest(draw(CueWay::Up,1))*1.2f,"the finisher's call is no larger");
-        check(band(finisher,red,size*1.3f)>.2f&&band(draw(CueWay::Up,1),cyan,size)<.15f,"the finisher's ring is no burst");
-        check(count(finisher,red)>count(draw(CueWay::Up,.5f,true),red)&&count(draw(CueWay::Up,.5f,true),red)>count(draw(CueWay::Up,.2f,true),red),
-              "the finisher's ring does not run down");
+        arrow(CueWay::Right,{1,0,0});arrow(CueWay::Left,{-1,0,0});arrow(CueWay::Up,{0,1,0});arrow(CueWay::Down,{0,-1,0});
+        // Its name, in yellow, beside the arrow: under a hook; clear of his chest's middle.
+        const auto name=only(draw(CueWay::Right,1,false,at(4)),yellow);
+        check(!name.empty()&&middle(name).y<-size*.5f&&nearest(name)>size*.4f,"a hook's name is not under it");
+        check(!only(draw(CueWay::Up,1,false,at(4)),yellow).empty()&&middle(only(draw(CueWay::Up,1,false,at(4)),yellow)).x>size*.5f,
+              "an uppercut's name is not beside it");
+        // The fist, a red glove: at the arrow's tail, thrown along it, and on his chest with a burst; then again.
+        const auto glove=[&](int i){return middle(only(draw(CueWay::Right,1,false,at(i)),red));};
+        check(only(draw(CueWay::Right,1,false,at(2)),red).empty(),"the fist is there before the arrow has landed");
+        check(glove(3).x<-size*.9f,"the fist does not start at the arrow's tail");
+        bool on{},burst{};
+        float last=-1e9f;
+        for(int i=3;i<11;++i) {
+            const auto v=draw(CueWay::Right,1,false,at(i));
+            const float x=glove(i).x;
+            check(x>=last-size*.05f,"the fist goes back along the arrow");
+            last=x;
+            on|=std::abs(x)<size*.35f;
+            burst|=only(v,yellow).size()>name.size()+20;
+        }
+        check(on&&burst,"the fist does not land on his chest with a burst");
+        check(glove(12).x<-size*.9f,"the fist is not thrown again");
+        // The flow is about to end: the arrow blinks, two poses and two. Before that it does not. (By its tip: the
+        // fist, which goes no farther than his chest, has paper on its knuckles.)
+        const auto tip=[&](const std::vector<Vertex>& v,Vec3 plate) {
+            for(const auto& x:only(v,plate))if(x.position.y-point.y>size*.8f)return true;
+            return false;
+        };
+        const auto blinks=[&](float left) {
+            bool gone{},back{};
+            for(int i=3;i<9;++i)(tip(draw(CueWay::Up,left,false,at(i)),paper)?back:gone)=true;
+            return gone&&back;
+        };
+        check(blinks(.2f)&&!blinks(.5f),"the arrow does not blink as the flow ends, or always does");
+        // The finisher's call: larger, a yellow arrow on red.
+        const auto finisher=draw(CueWay::Up,1,true,at(4));
+        check(!tip(finisher,paper)&&tip(finisher,yellow)&&tip(finisher,red),"the finisher's call is not yellow on red");
+        check(widest(finisher)>widest(draw(CueWay::Up,1,false,at(4)))*1.1f,"the finisher's call is no larger");
         // A call lands on twos: a pose small, a pose past its size, both out of register; a pose short; then it holds.
-        const auto rest=draw(CueWay::Right,1);
-        const auto land=[&](int i){return draw(CueWay::Right,1,false,pose*(static_cast<float>(i)+.5f));};
-        check(widest(land(0))<widest(rest)*.4f&&widest(land(1))>widest(rest)*1.1f&&widest(land(2))<widest(rest),"a call does not pop in");
-        check(count(land(0),magenta)>0&&count(land(1),magenta)>0&&count(land(2),magenta)==0&&count(rest,magenta)==0,"a call's misprint on the wrong poses");
-        check(same(draw(CueWay::Right,1,false,.26f),draw(CueWay::Right,1,false,.32f)),"a pose is not held");
-        // Held, the arrow boils (the next place two poses later, a little way off) and the ring keeps still.
-        const auto middle=[&](const std::vector<Vertex>& v) {
-            Vec3 sum{};float n{};
-            for(const auto& x:v)if(length(x.color-paper)<.01f&&x.alpha>.9f){sum+=x.position;n+=1;}
-            return sum/std::max(n,1.f);
-        };
-        // (To his right: the arrow, with its drop, comes in from his left.)
-        const auto ring=[&](const std::vector<Vertex>& v) {
-            std::vector<Vertex> r;
-            for(const auto& x:v)if(length(x.color-cyan)<.01f&&length(x.position-point)>size*.8f&&x.position.x-point.x>size*.3f)r.push_back(x);
+        // By its arrow's tip: the fist comes after it has landed.
+        const auto rest=draw(CueWay::Right,1,false,at(3));
+        const auto reaches=[&](int i) {
+            float r{};
+            for(const auto& x:only(draw(CueWay::Right,1,false,at(i)),paper))r=std::max(r,x.position.x-point.x);
             return r;
         };
-        const auto a=land(6),b=land(7),c=land(8);
-        check(same(a,b),"a held place changed within its two poses");
-        const float moved=length(middle(c)-middle(a));
-        check(moved>size*.01f&&moved<size*.06f,"the arrow does not boil, or jumps");
-        check(!ring(a).empty()&&same(ring(a),ring(c)),"the ring does not keep still");
-        // Nothing called: a thin paper ring over him, a target and no more; it snaps on a pose wide.
-        const auto plain=draw(CueWay::None,1);
-        check(count(plain,paper)>0&&count(plain,cyan)+count(plain,magenta)+count(plain,yellow)+count(plain,red)==0,"the plain ring is not paper alone");
-        check(widest(plain)>size&&widest(plain)<size*1.1f,"the plain ring is not a hand wide");
-        for(const auto& x:plain)check(length(x.position-point)>size*.6f,"the plain ring covers him");
-        check(widest(draw(CueWay::None,1,false,.01f))>widest(plain)*1.1f&&widest(draw(CueWay::None,1,false,pose*1.5f))<widest(plain),"the plain ring does not snap on");
+        check(reaches(0)<reaches(3)*.6f&&reaches(1)>reaches(3)*1.05f&&reaches(2)<reaches(3),"a call does not pop in");
+        check(!only(draw(CueWay::Right,1,false,at(1)),magenta).empty()&&only(rest,magenta).empty(),"a call's misprint on the wrong poses");
+        check(same(draw(CueWay::Right,1,false,.26f),draw(CueWay::Right,1,false,.32f)),"a pose is not held");
+        // Held, the arrow boils: the next place two poses later, a little way off.
+        const auto boil=[&](int i) {
+            std::vector<Vertex> head;
+            for(const auto& x:only(draw(CueWay::Right,1,false,at(i)),paper))if(x.position.x-point.x>size*.5f)head.push_back(x);
+            return middle(head);
+        };
+        check(length(boil(6)-boil(7))<1e-5f&&length(boil(8)-boil(6))>size*.005f&&length(boil(8)-boil(6))<size*.08f,"the arrow does not boil, or jumps");
         check(draw(CueWay::Up,0).empty()&&draw(CueWay::Up,1,false,-1).empty(),"a mark with nothing to show");
-        // Locked onto him by a blow, the ring is bolder and has four ticks in from it; it snaps on as the lock does.
-        const auto locked=draw(CueWay::None,1,false,.52f,true);
-        float inner=1e9f;
-        for(const auto& x:locked)inner=std::min(inner,length(x.position-point));
-        check(count(locked,paper)>count(plain,paper)&&inner<size*.75f&&inner>size*.6f&&widest(locked)<size*1.1f,"a lock's ring has no ticks");
-        check(widest(draw(CueWay::None,1,false,.01f,true))>widest(locked)*1.1f,"a lock's ring does not snap on");
         // A called blow's burst is out of register: a cyan ghost and a magenta one.
         std::vector<Vertex> called,ordinary;
         appendImpact(called,{point,.5f,BlowKind::Heavy,1,.05f,true},viewer,.0005f);
         appendImpact(ordinary,{point,.5f,BlowKind::Heavy,1,.05f,false},viewer,.0005f);
-        check(count(called,cyan)>0&&count(called,magenta)>0&&count(ordinary,cyan)+count(ordinary,magenta)==0,"a called blow's burst is not out of register");
+        check(!only(called,cyan).empty()&&!only(called,magenta).empty()&&only(ordinary,cyan).empty()&&only(ordinary,magenta).empty(),"a called blow's burst is not out of register");
+    });
+    test("a called blow's sign: its arrow passes his chest where its fist stops, one round after another", [] {
+        using namespace blow_sign;
+        for(const CueWay way:{CueWay::Left,CueWay::Right,CueWay::Up,CueWay::Down}) {
+            const Point goes=wayOf(way);
+            const Place met=along(way,contact);
+            check(std::hypot(met.at.x,met.at.y)<.12f,"the fist does not stop on his chest");
+            check(met.way.x*goes.x+met.way.y*goes.y>.9f,"the fist does not go the called way there");
+            const Arrow a=arrow(way);
+            const auto forward=[&](Point p){return p.x*goes.x+p.y*goes.y;};
+            check(forward(a.points[0])<-1.2f&&forward(a.tip)>1,"the arrow does not go from outside him to beyond him");
+            for(size_t i=1;i<a.points.size();++i)check(forward(a.points[i])>forward(a.points[i-1])&&a.halves[i]>=a.halves[i-1],"the arrow turns back, or thins out");
+            check(forward(a.barbs[0])<forward(a.notch)+.2f&&forward(a.barbs[0])<forward(a.tip),"the barbs are not swept back");
+            check(*wordOf(way)!=0,"a call without a name");
+        }
+        check(*wordOf(CueWay::None)==0,"a name for no call");
+        // The fist waits, is thrown, meets him for longest, is gone, and starts over.
+        check(fist(0).shown&&!fist(0).hit&&fist(0).t==0&&fist(-1).shown&&!fist(-1).hit,"the fist does not wait at the tail");
+        float thrown{},met{},gone{},last{};
+        for(float t=0;t<Fist::seconds;t+=.001f) {
+            const auto f=fist(t);
+            check(f.t>=0&&f.t<=contact+1e-5f&&(!f.shown||f.t>=last-1e-5f),"the fist goes back, or past him");
+            last=f.t;
+            (!f.shown?gone:f.hit?met:thrown)+=.001f;
+        }
+        check(met>.25f&&thrown>.25f&&gone>.03f&&gone<.15f,"the fist's round is out of step");
+        near(fist(Fist::seconds+.2f).t,fist(.2f).t,1e-3f);
+        // The same on screen from arm's length to four and a half metres; the plain mark smaller than a call's.
+        near(sizeOf(.9f,true,false)*4,sizeOf(3.6f,true,false),1e-5f);
+        near(sizeOf(20,true,false),sizeOf(5,true,false),1e-5f);
+        check(sizeOf(1,false,false)<sizeOf(1,true,false)*.7f&&sizeOf(1,true,true)>sizeOf(1,true,false)*1.1f,"the signs' sizes");
+    });
+    test("a mark on an enemy is drawn this side of him, never nearer than half way", [] {
+        const Vec3 head{0,1.6f,0},heart{0,1.3f,-2};
+        const Vec3 at=inFront(heart,head);
+        near(length(at-heart),.24f);near(length(at-head),length(heart-head)-.24f,1e-4f);
+        near(length(inFront({0,1.6f,-.3f},head)-head),.15f,1e-4f);
+        check(length(inFront(head,head)-head)==0,"a mark in his head moved");
+        check(length(inFront(heart,head,0)-heart)==0&&length(inFront(heart,head,std::numeric_limits<float>::quiet_NaN())-heart)==0,"no depth moved it");
+    });
+    test("the glove stays on him while his blow lands, and through a strike's flight; the hand is back at once if it is far off", [] {
+        const float dt=1.f/90;
+        const Vec3 shoulder{.19f,1.36f,0};
+        const float arm=.63f;
+        // The hand back at the player's side, knuckles (the grip's -y) forward and down.
+        Pose hand{{.25f,1.05f,-.25f},Quat::around({1,0,0},1.f)};
+        const auto knuckles=[](Pose p){return p.orientation.rotate({0,-1,0});};
+        BlowHand glove;
+        check(length(glove.update(dt,hand,shoulder,arm).position-hand.position)==0&&glove.weight()==0,"a hand with no blow moved");
+        // A strike opened: over a few frames the glove is out at him, as far as the arm goes, knuckles his way.
+        const Vec3 heart{0,1.3f,-3};
+        Pose drawn;
+        for(int i=0;i<9;++i){glove.fly(heart);drawn=glove.update(dt,hand,shoulder,arm);}
+        near(glove.weight(),1);
+        const Vec3 way=normalized(heart-shoulder);
+        near(length(drawn.position-(shoulder+way*(arm*glove.config().arm))),0,.002f);
+        check(dot(knuckles(drawn),way)>.95f&&dot(knuckles(drawn),way)>dot(knuckles(hand),way),"the knuckles are not at him");
+        // The blow: the front of the fist a little way into his chest, and held while time stands still.
+        const Vec3 chest{0,1.32f,-.5f};
+        glove.land(chest,.2f);
+        for(int i=0;i<17;++i)drawn=glove.update(dt,hand,shoulder,arm);
+        const float met=length(chest-shoulder);
+        near(length(drawn.position-shoulder),met-glove.config().fist+glove.config().dent,.002f);
+        check(glove.weight()==1,"the glove left him before the stop was over");
+        // Then back to the hand, all the way.
+        float before=length(drawn.position-hand.position);
+        for(int i=0;i<30;++i) {
+            drawn=glove.update(dt,hand,shoulder,arm);
+            const float left=length(drawn.position-hand.position);
+            check(left<=before+1e-5f,"the glove went out again");
+            before=left;
+        }
+        check(before==0&&length(knuckles(drawn)-knuckles(hand))<1e-5f,"the glove did not come back to the hand");
+        // A flight that ends with no blow: back too.
+        for(int i=0;i<9;++i){glove.fly(heart);glove.update(dt,hand,shoulder,arm);}
+        for(int i=0;i<30;++i)drawn=glove.update(dt,hand,shoulder,arm);
+        check(length(drawn.position-hand.position)==0,"a strike without a blow kept the glove");
+        // Never longer than its limit, never farther from the hand than its limit, and nothing for nonsense.
+        glove.land(chest,50);
+        for(int i=0;i<60;++i)drawn=glove.update(dt,hand,shoulder,arm);
+        check(length(drawn.position-hand.position)==0,"a blow held the glove for good");
+        glove.land(chest,.2f);
+        Pose wide=hand;wide.position={1.6f,1.2f,.6f};
+        check(length(glove.update(dt,wide,shoulder,arm).position-wide.position)==0&&glove.weight()==0,"a hand far off lost its glove");
+        glove.land({std::numeric_limits<float>::quiet_NaN(),0,0},.2f);
+        glove.fly({std::numeric_limits<float>::infinity(),0,0});
+        check(length(glove.update(dt,hand,shoulder,arm).position-hand.position)==0,"a blow nowhere moved the glove");
     });
     test("flat screen command uses the native camera without requiring tracked eyes", [] {
         native_eyes::Command command;
@@ -13385,49 +14031,69 @@ int main() {
         check(widest(jab, point) > .05f && widest(jab, point) < .25f, "a jab is tiny, or fills the view");
         check(strongest(blow(BlowKind::Hit, 3, .72f)) < .2f && blow(BlowKind::Hit, 3, .76f).empty(),
               "the count does not fade out by the blow's end");
-        // The mark over him: four arcs; locked, more and bluer; a call, chevrons in cyan over the ring's
-        // segments in the line white, which run down a segment at a time; a finisher's amber in red.
-        constexpr float size = .1f * 1.5f / .9f;
+        // The mark on him (blow_sign.hpp): four darts in at his heart, open and in the line white for a look, filled
+        // cyan round a white diamond for a lock, neither as wide as he is.
         const auto mark = [&](CueWay way, float left, bool finishing = false, float age = .52f, bool locked = true) {
             std::vector<Vertex> v;
             appendCue(v, {point, way, finishing, left, age, locked}, viewer, pixel, UiStyle::tech);
             return v;
         };
         const auto look = mark(CueWay::None, 1, false, .52f, false), lock = mark(CueWay::None, 1);
-        check(flat(look, point, facing) && count(look, tech::line) > 0 && lock.size() > look.size(),
-              "a look's arcs, or a lock's pointers and dashes");
-        check(count(mark(CueWay::Up, 1), tech::line) > count(mark(CueWay::Up, .5f), tech::line) &&
-                  count(mark(CueWay::Up, .5f), tech::line) > count(mark(CueWay::Up, .2f), tech::line),
-              "the ring does not run down");
-        check(same(mark(CueWay::Up, .5f), mark(CueWay::Up, .49f)) && !same(mark(CueWay::Up, .5f), mark(CueWay::Up, .45f)),
-              "the ring does not run down a segment at a time");
-        // The chevrons: from outside the ring on the side the fist comes from to his middle.
-        const auto chevrons = [&](CueWay way, bool level) {
-            float least = 1e9f, most = -1e9f, sum{};
-            size_t n{};
-            for (const auto& x : mark(way, 1)) {
+        check(flat(look, point, facing) && count(look, tech::line) > 0 && count(look, tech::cyan) == 0,
+              "a look's darts are not in the line white");
+        check(flat(lock, point, facing) && count(lock, tech::cyan) > 0 && count(lock, tech::line) > 0,
+              "a lock's darts are not cyan round a white diamond");
+        check(widest(look, point) < .12f && widest(lock, point) < widest(look, point),
+              "the plain mark is large, or a lock does not close in");
+        check(same(mark(CueWay::None, 1), mark(CueWay::None, .2f)), "a mark that calls nothing shows the flow's time");
+        // A call: a cyan arrow swung through his chest the way the fist goes, narrow where the fist comes from and
+        // a broad head beyond him.
+        const float size = blow_sign::sizeOf(length(viewer - point), true, false);
+        for (const CueWay way : {CueWay::Left, CueWay::Right, CueWay::Up, CueWay::Down}) {
+            const blow_sign::Point forward = blow_sign::wayOf(way);
+            float from = 1e9f, to = -1e9f, tail[2]{1e9f, -1e9f}, head[2]{1e9f, -1e9f};
+            const auto called = mark(way, 1);
+            check(flat(called, point, facing), "a call is off its plane");
+            for (const auto& x : called) {
                 if (length(x.color - tech::cyan) >= .01f)
                     continue;
-                const float along = level ? x.position.x - point.x : x.position.y - point.y;
-                least = std::min(least, along);
-                most = std::max(most, along);
-                sum += along;
-                ++n;
+                // The viewer looks along -z, a little down: x is his right.
+                const float right = x.position.x - point.x, up = x.position.y - point.y;
+                const float along = (right * forward.x + up * forward.y) / size;
+                const float beside = (up * forward.x - right * forward.y) / size;
+                from = std::min(from, along);
+                to = std::max(to, along);
+                for (float* side : {along < -1.f ? tail : along > .45f ? head : nullptr})
+                    if (side) {
+                        side[0] = std::min(side[0], beside);
+                        side[1] = std::max(side[1], beside);
+                    }
             }
-            check(n > 0, "no chevrons");
-            return std::array<float, 3>{least, most, sum / static_cast<float>(std::max<size_t>(n, 1))};
+            check(from < -1.2f && to > .95f, "a call's arrow does not go through his chest");
+            check(head[1] - head[0] > .75f && head[1] - head[0] > (tail[1] - tail[0]) * 1.8f,
+                  "a call's arrow does not point the way the fist goes");
+        }
+        // A fist in the line white goes along it: at the tail, then on his chest.
+        const auto nearest = [&](float age) {
+            float r = 1e9f;
+            for (const auto& x : mark(CueWay::Up, 1, false, age))
+                if (length(x.color - tech::line) < .01f)
+                    r = std::min(r, length(x.position - point));
+            return r / size;
         };
-        const auto right = chevrons(CueWay::Right, true), left = chevrons(CueWay::Left, true);
-        check(right[0] < -1.1f * size && right[1] < .35f * size && right[2] < 0,
-              "a call to the right does not come in from the left to his middle");
-        check(left[1] > 1.1f * size && left[0] > -.35f * size && left[2] > 0,
-              "a call to the left does not come in from the right to his middle");
-        check(chevrons(CueWay::Up, false)[2] < 0 && chevrons(CueWay::Down, false)[2] > 0,
-              "up and down come in from the wrong side");
+        check(nearest(.25f) > .7f && nearest(.55f) < .2f, "the fist does not go from the arrow's tail to his chest");
+        // The flow's time nearly up: it blinks.
+        const auto weakest = [&](float time) {
+            float a = 1;
+            for (float age = .5f; age < 1; age += .02f)
+                a = std::min(a, strongest(mark(CueWay::Up, time, false, age)));
+            return a;
+        };
+        check(weakest(.2f) < .5f && weakest(.5f) > .8f, "a call does not blink as the flow ends, or blinks before");
         const auto finishing = mark(CueWay::Up, 1, true);
         check(count(finishing, tech::amber) > 0 && count(finishing, tech::red) > 0 && count(finishing, tech::cyan) == 0,
               "the finisher's call is not amber in red");
-        check(widest(finishing, point) > widest(mark(CueWay::Up, 1), point) * 1.2f, "the finisher's call is no larger");
+        check(widest(finishing, point) > widest(mark(CueWay::Up, 1), point) * 1.1f, "the finisher's call is no larger");
         check(widest(mark(CueWay::Up, 1, false, .01f), point) > widest(mark(CueWay::Up, 1), point) &&
                   strongest(mark(CueWay::Up, 1, false, .01f)) < strongest(mark(CueWay::Up, 1)),
               "a call does not snap on from wider, fading in");
@@ -13621,7 +14287,8 @@ int main() {
                           "a pose of a block mark is empty or off the plane");
             }
         });
-    test("tech Spider-Sense: wavy glowing lines in what to do, a ring of dashes closing, amber at its last notch", [] {
+    test("tech Spider-Sense: wavy glowing lines, a ring of dashes closing, a plate with what to do, amber at its last notch", [] {
+        namespace badge = sense_badge;
         const Vec3 viewer{0, 1.6f, 0}, headTop{0, 1.75f, -3};
         constexpr float pixel = .0005f;
         const auto draw = [&](SenseAnswer a, float left, float age = .52f, float broken = -1, bool timed = true) {
@@ -13635,28 +14302,40 @@ int main() {
                 n += length(x.color - colour) < .01f;
             return n;
         };
-        const auto centre = [](const std::vector<Vertex>& v) {
-            Vec3 c{};
-            for (const auto& x : v)
-                c += x.position;
-            return c / static_cast<float>(std::max<size_t>(v.size(), 1));
-        };
-        const auto widest = [](const std::vector<Vertex>& v, Vec3 from) {
+        // Where the printed one stands, and how far its ring and lines go over its middle: under it is the plate.
+        const float size = badge::sizeOf(length(viewer - headTop));
+        const Vec3 middle = badge::placeOf(headTop, size, viewer, {});
+        const auto over = [&](const std::vector<Vertex>& v) {
             float r{};
             for (const auto& x : v)
-                r = std::max(r, length(x.position - from));
+                if (x.position.y > middle.y)
+                    r = std::max(r, length(x.position - middle));
             return r;
+        };
+        // How far to its sides a colour goes at the plate's height.
+        const auto plate = [&](const std::vector<Vertex>& v, Vec3 colour) {
+            float x0{}, x1{};
+            for (const auto& x : v)
+                if (length(x.color - colour) < .01f && std::abs(x.position.y - middle.y - badge::slab * size) < .5f * size) {
+                    x0 = std::min(x0, x.position.x);
+                    x1 = std::max(x1, x.position.x);
+                }
+            return std::min(-x0, x1) / size;
         };
         check(count(draw(SenseAnswer::Counter, .5f), tech::cyan) > 0 && count(draw(SenseAnswer::Counter, .5f), tech::red) == 0,
               "a counter is not cyan");
         check(count(draw(SenseAnswer::Dodge, .5f), tech::red) > 0 && count(draw(SenseAnswer::Dodge, .5f), tech::cyan) == 0,
               "a dodge is not red");
         check(count(draw(SenseAnswer::Jump, .5f), tech::amber) > 0, "a jump is not amber");
-        const Vec3 middle = centre(draw(SenseAnswer::Counter, 1, .52f, -1, false));
-        check(middle.y > headTop.y + .1f && middle.y < headTop.y + .4f && std::abs(middle.x) < .05f,
-              "the mark is not over his head");
-        const float lines = widest(draw(SenseAnswer::Counter, 1, .52f, -1, false), middle);
-        const float full = widest(draw(SenseAnswer::Counter, 1), middle), half = widest(draw(SenseAnswer::Counter, .5f), middle);
+        // The plate in the answer's colour, as wide as its word; in the last notch amber, the line white for a jump.
+        check(plate(draw(SenseAnswer::Counter, .5f, .52f, -1, false), tech::cyan) > .9f &&
+                  plate(draw(SenseAnswer::Dodge, .5f, .52f, -1, false), tech::red) > .9f &&
+                  plate(draw(SenseAnswer::Jump, .5f, .52f, -1, false), tech::amber) > .7f,
+              "no plate with what to do, or not in its colour");
+        check(plate(draw(SenseAnswer::Dodge, .125f), tech::amber) > .9f && plate(draw(SenseAnswer::Jump, .125f), tech::line) > .7f,
+              "the plate does not change at the last notch");
+        const float lines = over(draw(SenseAnswer::Counter, 1, .52f, -1, false));
+        const float full = over(draw(SenseAnswer::Counter, 1)), half = over(draw(SenseAnswer::Counter, .5f));
         check(full > lines * 1.3f && half < full * .9f && half > lines, "the ring does not close on the blow");
         check(count(draw(SenseAnswer::Counter, .125f), tech::amber) > 0 && count(draw(SenseAnswer::Counter, .25f), tech::amber) == 0,
               "the last notch is not now");
@@ -13676,17 +14355,20 @@ int main() {
         float brokenMost{};
         for (const auto& x : broken)
             brokenMost = std::max(brokenMost, x.alpha);
-        check(!broken.empty() && brokenMost < .5f && widest(broken, middle) > lines,
-              "a counter does not throw it out, fading");
+        check(!broken.empty() && brokenMost < .5f && over(broken) > lines, "a counter does not throw it out, fading");
         check(draw(SenseAnswer::Counter, .5f, .5f, SenseView::brokenSeconds).empty(), "a broken mark stays");
         // A few degrees across at any distance.
         for (const float d : {1.5f, 4.f, 9.f}) {
             std::vector<Vertex> out;
             appendSense(out, {viewer + Vec3{0, .1f, -d}, SenseAnswer::Counter, 1, false, .52f, -1}, viewer, pixel,
                         UiStyle::tech);
-            const Vec3 c = centre(out);
-            const float degrees = 2 * std::atan(widest(out, c) / length(c - viewer)) * 180 / 3.14159265f;
-            check(degrees > 4 && degrees < 12, "the mark is too small or too big to read");
+            float side{}, away = 1e9f;
+            for (const auto& x : out) {
+                side = std::max(side, std::abs(x.position.x));
+                away = std::min(away, -x.position.z);
+            }
+            const float degrees = 2 * std::atan(side / away) * 180 / 3.14159265f;
+            check(degrees > 8 && degrees < 15, "the mark is too small or too big to read");
         }
         // In the sightline: where the printed one is, on his side, a metre off; its chevrons and the rim's arcs.
         const Pose head{{0, 1.6f, 0}, {}};
@@ -14145,6 +14827,9 @@ int main() {
         d.worded=d.web=true;
         check(unpack(pack(d))==d && (pack(d)>>30)==3,"a packed ask lost its marks");
         check((pack(Demand{padX,false,true,true})>>30)==0,"an ask with no marks has them");
+        Demand stick{0,true,true};
+        stick.worded=stick.gesture=true;
+        check(unpack(pack(stick))==stick && (pack(stick)>>30)==2,"a packed gesture is another ask");
         Demand sum{padA};
         sum|=d;
         check(sum.worded && sum.web && sum.buttons==(padA|padX),"two asks together lost a mark");
@@ -14156,13 +14841,91 @@ int main() {
         live.marker(1000,7,pack(Demand{static_cast<uint16_t>(padLeftShoulder|padRightShoulder),false,false,true}),false);
         live.available(1000,7,true);
         live.text(1000,3,pack(Demand{padY}),false);
-        const auto all=live.demand(1100),said=live.demand(1100,true);
+        using Of=LiveDemands::Of;
+        const auto all=live.demand(1100),said=live.demand(1100,Of::worded);
         check(all.buttons==(padLeftShoulder|padRightShoulder|padY) && all.rightTrigger && all.worded && all.web,
               "everything the game asks for");
         check(said==web,"the line's own ask is not alone");
         live.prompt(1200,14,0,true);
-        check(!live.demand(1300,true).any() && !live.demand(1300).worded && live.demand(1300).any(),
+        check(!live.demand(1300,Of::worded).any() && !live.demand(1300).worded && live.demand(1300).any(),
               "a hidden line still asks");
+    });
+    test("a line that names a gesture for the game's triggers leaves the triggers their web balls", [] {
+        using namespace prompt_buttons;
+        using Of=LiveDemands::Of;
+        // The table says which lines those are: the game's words name a trigger or a bumper alone, ours neither a
+        // trigger nor a grip.
+        int gestures=0;
+        for(const auto& e:vr_texts::all()){
+            Demand d;
+            check(vr_texts::asked(e.vr.data(),{},d),"an entry of the table asks for nothing");
+            const bool ours=e.vr.find("trigger")!=std::string_view::npos || e.vr.find("grip")!=std::string_view::npos;
+            check(!d.gesture || (!ours && d.worded && !d.web && d.sides()),"a line that names a trigger is a gesture's");
+            check(d.gesture || ours || !d.sides(),"a line takes a trigger its words do not name");
+            const auto game=forText(e.english);
+            check(!d.gesture || (game.buttons&(padLeftShoulder|padRightShoulder))!=(padLeftShoulder|padRightShoulder),
+                  "a gesture's line names LB + RB, which are X's");
+            gestures+=d.gesture;
+        }
+        check(gestures>=50,"the stick's and the gadget wheel's lines are not among them");
+        const auto line=[](std::string_view tag){
+            Demand d;
+            for(const auto& e:vr_texts::all())if(e.tag==tag)vr_texts::asked(e.vr.data(),{},d);
+            return d;
+        };
+        const Demand zip=line("TUT_LEDGEZIP"),wheel=line("TUT_WEAPONWHEEL"),lure=line("TUT_THROWLURE"),
+                     launch=line("TUT_WEBZIP_POINTLAUNCH");
+        check(zip.gesture && zip.leftTrigger && zip.rightTrigger && wheel.gesture &&
+                  wheel.buttons==(padLeftShoulder|padRightShoulder) && lure.sides() && !lure.gesture,
+              "the zip's, the wheel's or the lure's line");
+        // The line alone: nothing for the controls of the same names, all of it for the report and for the game's
+        // own screen, where the stick pushed up answers it.
+        LiveDemands live;
+        live.text(1000,3,pack(zip),false);
+        check(live.demand(1100)==zip && live.demand(1100,Of::worded)==zip && !live.demand(1100,Of::named).any(),
+              "the zip's line");
+        // Both web buttons on the vent and a yank are its LT + RT all the same.
+        check(pullsTriggers(live.demand(1100)) && !pullsTriggers(live.demand(1100,Of::named)) &&
+                  pullsTriggers(Demand{0,true,true}),"a pull at a vent is not its LT + RT");
+        check(!pullsTriggers({}) && !pullsTriggers(Demand{0,true}) && !pullsTriggers(wheel) &&
+                  !pullsTriggers(Demand{static_cast<uint16_t>(padLeftShoulder|padRightShoulder),true,true}),
+              "a pull at a door is not its LB + RB");
+        live.text(1200,3,pack(launch),false);
+        check(launch.buttons==padA && live.demand(1300,Of::named).buttons==padA &&
+                  !live.demand(1300,Of::named).sides() && live.demand(1300).gesture,"its A went with the triggers");
+        // A trash can's throw beside it is X's as ever, and a prompt that names a trigger itself has it.
+        live.prompt(1400,14,pack(Demand{static_cast<uint16_t>(padLeftShoulder|padRightShoulder),false,false,true}),false);
+        check(live.demand(1500,Of::named).buttons==(padA|padLeftShoulder|padRightShoulder) && live.demand(1500).gesture,
+              "the pair was taken for a bumper alone");
+        live.prompt(1600,15,pack(Demand{0,true}),false);
+        const auto named=live.demand(1700,Of::named);
+        check(named.leftTrigger && !named.rightTrigger && !live.demand(1700).gesture,"a trigger the game names itself");
+        // So while the line stands, a trigger is a web ball's; and while the game's own words name it, the game's.
+        for(const bool ownWords:{false,true}){
+            LiveDemands shown;
+            auto d=zip;
+            if(ownWords)d.worded=d.gesture=false;
+            shown.text(1000,3,pack(d),false);
+            game_pad::NamedPress press;
+            game_pad::NamedPress::Input in;
+            in.balls[1]=1;
+            const auto sent=press.update(.016f,true,in,shown.demand(1100,Of::named));
+            check((sent.rightTrigger==255)==ownWords && (press.claimed()!=0)==ownWords,"whose the trigger is");
+        }
+        // "Hold X to bring up the Gadget Select" leaves X to Spidy's wheel in VR play, where it was the game's LB and
+        // RB together; on the game's screen X is the one LB the game's own wheel opens with.
+        {
+            LiveDemands shown;
+            shown.text(1000,3,pack(wheel),false);
+            game_pad::NamedPress press;
+            game_pad::NamedPress::Input in;
+            in.buttons=buttonX;
+            check(press.update(.016f,true,in,shown.demand(1100,Of::named))==game_pad::State{} && !press.claimed(),
+                  "X was the game's while the line says it opens the wheel");
+            using W=game_pad::WordedPress;
+            const auto x=W::sends(W::controlX,shown.demand(1100,Of::worded),false);
+            check(x.buttons==padLeftShoulder && !x.leftTrigger && !x.rightTrigger,"X on the game's screen is not its LB");
+        }
     });
     test("a real controller holding something down with nobody using it is set aside, one in use is not", [] {
         using namespace game_pad;
@@ -14359,7 +15122,7 @@ int main() {
         // A hand at rest by the body, then thrown at `speed` (m/s) along `way` for `seconds`.
         const auto throwHand=[&](P& p,Demand d,Vec3 way,float speed,float seconds,bool airborne=false,bool busy=false,
                                  Vec3 from={.15f,-.35f,-.2f}){
-            P::Input in;in.tracked[0]=true;in.busy[0]=busy;in.airborne=airborne;
+            P::Input in;in.tracked[0]=true;in.busy[0]=busy;in.airborne=airborne;in.ahead={0,0,-1};
             Vec3 at=from;
             State most;
             for(float t=0;t<.2f;t+=dt){in.hands[0]=at;p.update(dt,true,in,d);}
@@ -14426,6 +15189,40 @@ int main() {
         // On the ground the same prompt's X is a fist's X as any other.
         P standing;
         check(throwHand(standing,strike,{0,0,-1},3.5f,.1f)==State{x},"on the ground the fist was not X");
+        // A guard put up in a hurry is no blow: it is not out from the breast. A jab from that guard is one, a
+        // blow up at a ledge and one down from a perch are.
+        P guard;
+        check(throwHand(guard,takedown,normalized(Vec3{-.1f,.45f,-.2f}),4.f,.125f,false,false,{.25f,-.65f,-.1f})==State{} &&
+                  !guard.blows(),"a guard put up was the game's X");
+        check(throwHand(guard,takedown,{0,0,-1},3.5f,.1f,false,false,{.15f,-.2f,-.3f})==State{x},
+              "a jab from the guard was not the game's X");
+        P over,under;
+        check(throwHand(over,takedown,{0,.95f,-.3f},3.5f,.15f)==State{x},"a blow up at a ledge was not the game's X");
+        check(throwHand(under,takedown,{0,-.8f,-.6f},3.5f,.15f)==State{x},"a blow down from a perch was not the game's X");
+        // Arms let fall out of a guard, or from the waist, reach 3 m/s as well, back to the sides.
+        P falls;
+        check(throwHand(falls,takedown,normalized(Vec3{.1f,-.47f,.2f}),3.2f,.17f,false,false,{.16f,-.28f,-.3f})==State{} &&
+                  throwHand(falls,takedown,{0,-1,0},3.2f,.14f,false,false,{.2f,-.3f,-.2f})==State{} && !falls.blows(),
+              "arms let fall were the game's X");
+        // In a fight one fist is Spidy's own blow, whatever the game's help line names ("Press X then A near an
+        // enemy to perform a Leap Off move" took 20 punches on December 31); the button is the line's still, and
+        // both fists down in the air are the Ground Strike.
+        const auto inFight=[&](Demand d,Vec3 way,bool airborne){
+            P p;P::Input in;in.fight=true;in.airborne=airborne;in.tracked[0]=true;
+            Vec3 at{.15f,-.35f,-.2f};State most;
+            for(float t=0;t<.2f;t+=dt){in.hands[0]=at;p.update(dt,true,in,d);}
+            for(float t=0;t<.1f-1e-4f;t+=dt){
+                at=at+way*(3.5f*dt);in.hands[0]=at;most.buttons|=p.update(dt,true,in,d).buttons;
+            }
+            check(!p.blows() && !(p.claimed()&P::fist),"a fight's fist was claimed");
+            return most;
+        };
+        for(const Demand d:{takedown,airLaunch,strike})
+            check(inFight(d,{0,0,-1},false)==State{} && inFight(d,{0,.8f,-.6f},false)==State{} &&
+                      inFight(d,{0,-1,0},true)==State{},"a fist in a fight was the game's X");
+        P line;P::Input pressed;pressed.fight=true;
+        line.update(dt,true,pressed,strike);pressed.buttons=buttonX;
+        check(line.update(dt,true,pressed,strike)==State{x},"X in a fight was not the line's");
         // An untracked hand throws nothing; out of play neither.
         P lost;
         P::Input untracked;untracked.hands[0]={0,0,-3};
@@ -15894,6 +16691,58 @@ int main() {
         swing.predictNativeStep(.01f,forSwing,world,player);
         check(swing.webs()[0].attached,"the press was lost to the swing");
     });
+    test("a web takes an enemy whose head shows over a parapet, and leaves one wholly behind it", [] {
+        // A gallery 5 m up, 20 m away; its parapet is 1.1 m tall.
+        struct Gallery : TestWorld {
+            float top=6.1f;
+            std::optional<RayHit> raycast(Vec3 o,Vec3 d,float distance) const override {
+                if(!(d.z<0))return {};
+                const float t=(o.z+20)/-d.z;const Vec3 p=o+d*t;
+                return t>0&&t<=distance&&p.y<top?std::optional<RayHit>(RayHit{p,{0,0,1},3,true}):std::nullopt;
+            }
+        } world;
+        const auto at=[](float height) { // the hand at the parapet, this high
+            auto in=forward();in.hands[0].trigger=0;
+            in.hands[0].aim.orientation=arc({0,0,-1},normalized(Vec3{0,height-1,-20}));
+            return in;
+        };
+        const Body player{{0,1,0},{},true};
+        GrabTargets targets;targets.add(7,{0,5.95f,-23},80,.45f,TargetKind::Character);
+        targets.items[0].head=.55f;
+        {
+            // Three metres behind it he is out of sight, and just over its top the hand points right past him.
+            WebGrab grab;
+            check(!grab.preview(at(6.3f).hands[0].aim,world,targets),"an enemy out of sight was offered");
+            const auto in=at(6.3f);
+            check(grab.claim(1.f/90,in,world,targets,player).hands[0].grip==1,"the press was lost to the swing");
+            check(grab.grabs()[0].phase==GrabPhase::None,"a web took an enemy out of sight");
+        }
+        // One metre behind it his chest and head show, and the web finds them although the parapet hides the rest.
+        targets.items[0].position.z=-21;
+        WebGrab grab;auto in=at(6.f);
+        grab.claim(1.f/90,in,world,targets,player);
+        check(grab.grabs()[0].target==7,"an enemy whose head shows was not taken");
+        std::vector<TargetCommand> out;
+        for(int i=0;i<120;++i)grab.step(1.f/120,world,targets,out);
+        check(grab.grabs()[0].phase==GrabPhase::Tethered,"the parapet cut a web to an enemy whose head shows");
+        world.top=7; // he ducks, or a shutter goes up
+        for(int i=0;i<48;++i)grab.step(1.f/120,world,targets,out);
+        check(grab.grabs()[0].phase==GrabPhase::None,"a web held on to an enemy it no longer gets to");
+    });
+    test("far away the aim takes what is a metre beside it, near by what its cone does", [] {
+        TestWorld world;world.enabled=false;
+        const auto taken=[&](Vec3 position,float radius,TargetKind kind) {
+            GrabTargets targets;targets.add(7,position,60,radius,kind);
+            return WebGrab{}.preview(forward().hands[0].aim,world,targets).has_value();
+        };
+        const auto prop=TargetKind::Object;
+        check(taken({.95f,1,-10},.4f,prop)&&!taken({1.3f,1,-10},.4f,prop),"the cone changed ten metres away");
+        check(taken({1.3f,1,-37},.4f,prop),"a target a metre beside the line was left");
+        check(!taken({2.2f,1,-37},.4f,prop),"a target two metres beside the line was taken");
+        // A person is taken head to knees, and a metre beside that.
+        check(taken({1.8f,1,-37},.45f,TargetKind::Character),"an enemy a metre beside the line was left");
+        check(!taken({2.8f,1,-37},.45f,TargetKind::Character),"an enemy two metres beside the line was taken");
+    });
     test("a press the swing keeps catches nothing, whatever the hand points at", [] {
         TestWorld world;world.anchor={0,20,-30};
         GrabTargets targets;targets.add(7,{0,1,-8});
@@ -16055,6 +16904,96 @@ int main() {
         const auto t=*targets.find(7);
         check(t.position.y<1-.8f*(grab.config().holdDistance+.4f)&&std::abs(t.position.z)<.35f,"the caught target did not hang below the hand");
     });
+    test("a yank waits for the weapon in an enemy's hands, and brings it instead of the enemy", [] {
+        TestWorld world;world.enabled=false;
+        const Body player{{0,1,0},{},true};
+        // An enemy 9 m off, webbed and yanked. His gun (8) is a thing of its own once the game lets it loose.
+        const auto yank=[&](WebGrab& grab,GrabTargets& targets,Input& in) {
+            targets.add(7,{0,1,-9},80,.45f,TargetKind::Character);
+            in=forward();in.hands[0].trigger=0;
+            grab.claim(1.f/90,in,world,targets,player);
+            check(!grab.wait(0)&&!grab.waiting(0),"a web that has not yanked waits");
+            for(int i=1;i<=9;++i){in.hands[0].gripRelativeToHead={0,0,.033f*i};grab.claim(1.f/90,in,world,targets,player);if(events(grab,GrabEventKind::Yank))break;}
+            check(grab.grabs()[0].phase==GrabPhase::Yanked,"no yank");
+            check(grab.wait(0)&&grab.waiting(0)&&!grab.waiting(1)&&!grab.wait(1)&&!grab.wait(2),"the yank does not wait");
+        };
+        std::vector<TargetCommand> out;
+        {
+            GrabTargets targets;WebGrab grab;Input in;yank(grab,targets,in);
+            // Longer than a yank that comes no closer is given: it is not one yet.
+            for(int s=0;s<72;++s){out.clear();grab.step(1.f/90,world,targets,out);check(out.empty(),"a waiting yank pulled");}
+            check(grab.grabs()[0].phase==GrabPhase::Yanked&&grab.grabs()[0].target==7,"the yank did not wait");
+            targets.add(8,{.3f,1.2f,-8.7f},6,.1f);
+            const auto gun=*targets.find(8);
+            // Off his hands on the arc that ends at the player's, faster than he would come himself.
+            const Vec3 off=grab.yankVelocity(0,gun,world,targets);
+            Vec3 at=gun.position,v=off;float nearest=1e9f;
+            for(int s=0;s<2000;++s){v.y-=9.81f*.001f;at+=v*.001f;nearest=std::min(nearest,length(at-Vec3{0,1,-.35f}));}
+            check(nearest<.15f,"the gun's arc misses the hand");
+            check(length(off)>length(grab.yankVelocity(0,*targets.find(7),world,targets))+.5f,"a gun flies no faster than a man");
+            auto nowhere=gun;nowhere.position.x=std::numeric_limits<float>::quiet_NaN();
+            check(!grab.retarget(0,nowhere)&&grab.waiting(0),"a gun that is nowhere was taken");
+            check(!grab.retarget(1,gun)&&grab.retarget(0,gun)&&!grab.waiting(0),"the yank did not take the gun");
+            check(grab.grabs()[0].target==8&&grab.grabs()[0].kind==TargetKind::Object,"the web is not on the gun");
+            out.clear();grab.step(1.f/90,world,targets,out);
+            check(out.size()==1&&out[0].id==8&&out[0].mode==TargetCommand::Mode::Launch&&length(out[0].velocity-off)<1e-3f,
+                  "the gun did not go on as it left his hands");
+            targets.apply(1.f/90,out);
+            bool caught{};
+            for(int frame=0;frame<270&&!caught;++frame) {
+                grab.claim(1.f/90,in,world,targets,player);
+                out.clear();grab.step(1.f/90,world,targets,out);targets.apply(1.f/90,out);
+                caught=events(grab,GrabEventKind::Catch)>0;
+            }
+            check(caught&&grab.grabs()[0].phase==GrabPhase::Held&&grab.grabs()[0].target==8,"the gun did not come to the hand");
+            check(length(targets.find(7)->position-Vec3{0,1,-9})<1e-6f,"the enemy came too");
+        }
+        {
+            // The game kept it: the yank is the enemy's after all.
+            GrabTargets targets;WebGrab grab;Input in;yank(grab,targets,in);
+            check(grab.resume(0)&&!grab.waiting(0)&&!grab.resume(0),"the yank did not go on");
+            out.clear();grab.step(1.f/90,world,targets,out);
+            check(out.size()==1&&out[0].id==7&&out[0].mode==TargetCommand::Mode::Launch&&out[0].velocity.z>3,"the enemy was not yanked");
+            check(!grab.wait(0),"a yank on its way waits");
+        }
+        {
+            // A flick of the wrist lets go of the web before the gun is loose: there is no hand to bring it to.
+            GrabTargets targets;WebGrab grab;Input in;yank(grab,targets,in);
+            in.hands[0].grip=0;grab.claim(1.f/90,in,world,targets,player);
+            check(grab.grabs()[0].phase==GrabPhase::None&&!grab.waiting(0),"a web let go of still waits");
+            targets.add(8,{.3f,1.2f,-8.7f},6,.1f);
+            check(!grab.retarget(0,*targets.find(8))&&!grab.resume(0),"a web let go of took the gun");
+        }
+    });
+    test("a weapon pulled out of an enemy's hands is in the player's about half a second later", [] {
+        TestWorld world;world.enabled=false;
+        const Body player{{0,1,0},{},true};
+        for(const float away:{3.f,8.f,14.f})for(const float rate:{45.f,80.f,120.f})for(const float pull:{.017f,.05f}) {
+            GrabTargets targets;WebGrab grab;
+            targets.add(7,{0,1,-away},80,.45f,TargetKind::Character);
+            auto in=forward();in.hands[0].trigger=0;
+            grab.claim(1.f/90,in,world,targets,player);
+            for(int i=1;i<=20;++i){in.hands[0].gripRelativeToHead={0,0,pull*i};grab.claim(1.f/90,in,world,targets,player);if(events(grab,GrabEventKind::Yank))break;}
+            check(grab.wait(0),"no yank");
+            targets.add(8,{.2f,1.25f,.3f-away},6,.1f);
+            // The game lets go of it with this velocity, and the web has it a step later.
+            targets.items[1].velocity=grab.yankVelocity(0,*targets.find(8),world,targets);
+            // A flight lasts .2 s at least, so one from close by needs less.
+            const float speed=length(targets.items[1].velocity);
+            check(speed>=std::min(16.f,(away-.7f)/.2f)&&speed<=39.1f,"it does not leave at a snatch's speed");
+            check(grab.retarget(0,*targets.find(8)),"the yank did not take the gun");
+            float time{},behind=-1e9f;bool caught{};
+            while(time<3&&!caught) {
+                grab.claim(1.f/rate,in,world,targets,player);
+                std::vector<TargetCommand> out;grab.step(1.f/rate,world,targets,out);targets.apply(1.f/rate,out);
+                caught=events(grab,GrabEventKind::Catch)>0;
+                time+=1.f/rate;behind=std::max(behind,targets.find(8)->position.z);
+            }
+            check(caught&&grab.grabs()[0].target==8,"the gun did not come to the hand");
+            check(time<.3f+away/16,"the gun took too long");
+            check(behind<.35f,"the gun flew past the hand");
+        }
+    });
     test("a long yank flies all the way to the hand; a snagged one stays on its web", [] {
         // On October 5 a fixed 1.5 s timeout ended a 43 m yank 8.5 m short of the hand.
         TestWorld world;world.enabled=false;
@@ -16079,6 +17018,92 @@ int main() {
         std::vector<TargetCommand> out;
         for(int s=0;s<360;++s){out.clear();other.step(1.f/360,world,pinned,out);} // commands ignored: it cannot move
         check(other.grabs()[0].phase==GrabPhase::Tethered,"a snagged yank never gave up");
+    });
+    test("a yanked prop goes through what stands beside its way until the hand has it, and no longer", [] {
+        // January 1: let through only its first 0.8 m, a trash can turned solid inside a bus stop's frame.
+        const auto yanked=[](Vec3 at,float mass,Vec3 hand,GrabTargets& targets,WebGrab& grab,Input& in,Body& player) {
+            targets.add(7,at,mass,.45f);player={{0,hand.y-.3f,0},{},true};
+            const Vec3 d=normalized(at-hand);const float n=std::sqrt(d.y*d.y+d.x*d.x+(1-d.z)*(1-d.z));
+            in.hands[0]={{hand,Quat{d.y/n,-d.x/n,0,(1-d.z)/n}},{0,0,0},true,0,1};
+            TestWorld world;world.enabled=false;
+            grab.claim(1.f/90,in,world,targets,player);
+            for(int i=1;i<=9;++i){in.hands[0].gripRelativeToHead=d*(-.033f*i);grab.claim(1.f/90,in,world,targets,player);if(events(grab,GrabEventKind::Yank))break;}
+            check(grab.grabs()[0].phase==GrabPhase::Yanked,"no yank");
+        };
+        TestWorld world;world.enabled=false;
+        for(const float far:{3.f,8.f,20.f}) {
+            GrabTargets targets;WebGrab grab;Input in;Body player;
+            yanked({0,.45f,-far},25,{0,1.3f,0},targets,grab,in,player);
+            bool caught{},solid{};int sent=0;std::vector<TargetCommand> out;
+            for(int frame=0;frame<300&&!caught;++frame) {
+                grab.claim(1.f/90,in,world,targets,player);
+                for(int s=0;s<4&&!caught;++s) {
+                    out.clear();grab.step(1.f/360,world,targets,out);targets.apply(1.f/360,out);
+                    caught=events(grab,GrabEventKind::Catch)>0;
+                    for(const auto& c:out){sent+=!caught;solid|=!caught&&!c.through;}
+                }
+            }
+            check(caught&&sent>10,"the yanked prop was not caught");
+            check(!solid,"a yanked prop turned solid on its way");
+            check(out.size()==1&&!out[0].through,"a caught prop still goes through things");
+            out.clear();grab.step(1.f/360,world,targets,out);
+            check(out.size()==1&&!out[0].through,"a held prop goes through things");
+        }
+        for(const float beside:{.12f,.3f,-.2f}) {
+            // A lamp post beside its way, .9 m before the hand: caught 1.3 m from the hand it stood in the can.
+            struct Post : TestWorld {
+                float x{};
+                std::optional<RayHit> raycast(Vec3 o,Vec3 d,float distance) const override {
+                    const float half=.08f,lo[2]={x-half,-.9f-half},hi[2]={x+half,-.9f+half},from[2]={o.x,o.z},along[2]={d.x,d.z};
+                    float enter=0,leave=distance;
+                    for(int a=0;a<2;++a) {
+                        if(std::abs(along[a])<1e-6f){if(from[a]<lo[a]||from[a]>hi[a])return {};continue;}
+                        float t0=(lo[a]-from[a])/along[a],t1=(hi[a]-from[a])/along[a];if(t0>t1)std::swap(t0,t1);
+                        enter=std::max(enter,t0);leave=std::min(leave,t1);
+                    }
+                    return enter<=leave?std::optional{RayHit{o+d*enter,{0,0,1},3,true}}:std::nullopt;
+                }
+                bool exists(std::uint64_t id) const override {return id==3;}
+            } street;
+            street.x=beside;
+            GrabTargets targets;WebGrab grab;Input in;Body player;
+            yanked({0,.45f,-6},25,{0,1.3f,0},targets,grab,in,player);
+            std::vector<TargetCommand> out;bool caught{};float solidAt=-1;
+            for(int frame=0;frame<180&&solidAt<0;++frame) {
+                grab.claim(1.f/90,in,street,targets,player);
+                // One step a frame, as in the game.
+                out.clear();grab.step(1.f/90,street,targets,out);
+                const auto p=targets.find(7)->position;
+                if(caught|=events(grab,GrabEventKind::Catch)>0;!out.empty()&&!out[0].through)solidAt=std::hypot(p.x-beside,p.z+.9f);
+                targets.apply(1.f/90,out);
+            }
+            check(caught&&solidAt>0,"the prop was not caught past the post");
+            check(solidAt>.45f-.02f,"the prop turned solid with the post still in it");
+        }
+        {
+            // Pinned: solid again at the latest as the yank gives up.
+            GrabTargets targets;WebGrab grab;Input in;Body player;
+            yanked({0,.45f,-3},25,{0,1.3f,0},targets,grab,in,player);
+            std::vector<TargetCommand> out;float through=0;
+            for(int s=0;s<720;++s){out.clear();grab.step(1.f/360,world,targets,out);for(const auto& c:out)through+=c.through?1/360.f:0;}
+            check(through>.2f&&through<.8f&&grab.grabs()[0].phase==GrabPhase::Tethered,"a yank that brings nothing keeps its prop unsolid");
+        }
+        {
+            // An arc the yank is too weak for falls short: what it falls on holds it.
+            GrabTargets targets;WebGrab grab;Input in;Body player;
+            yanked({0,.45f,-30},30,{0,33.3f,0},targets,grab,in,player);
+            std::vector<TargetCommand> out;grab.step(1.f/360,world,targets,out);
+            check(out.size()==1&&out[0].mode==TargetCommand::Mode::Launch&&!out[0].through,"a prop that falls short would fall through the street");
+        }
+        // Let go of, it is thrown as a solid thing.
+        GrabTargets targets;WebGrab grab;Input in;Body player;
+        yanked({0,.45f,-8},25,{0,1.3f,0},targets,grab,in,player);
+        for(int i=0;i<180;++i)settle(grab,targets,world,player,in,1.f/90);
+        check(grab.grabs()[0].phase==GrabPhase::Held,"not held");
+        for(int i=1;i<=6;++i){in.hands[0].gripRelativeToHead.z-=.05f;settle(grab,targets,world,player,in,1.f/90);}
+        in.hands[0].grip=0;grab.claim(1.f/90,in,world,targets,player);
+        std::vector<TargetCommand> out;grab.step(1.f/360,world,targets,out);
+        check(out.size()==1&&out[0].thrown&&!out[0].through,"a thrown prop goes through walls");
     });
     test("a yank launches no faster than its pull allows, a heavy target slower", [] {
         // October 6, 10:16 session: yanks launched props at 26-45 m/s, aimed
@@ -16385,7 +17410,159 @@ int main() {
         Vec3 p=targets.items[0].position,v=out[0].velocity;float closest=1e9f;
         for(int i=0;i<2000;++i){v.y-=9.81f/1000;p+=v/1000;closest=std::min(closest,length(p-targets.items[1].position));}
         check(closest<.15f,"the aimed throw missed");
-        near(length(out[0].velocity),length(Vec3{0,1,-12})*grab.config().throwMultiplier,.01f);
+        // 25 m off, it is sent faster than the arm did (19 m/s), as fast as a throw goes.
+        near(length(out[0].velocity),grab.config().maxThrowSpeed,.01f);
+    });
+    // A can hanging from the hand and an arm drawn back, which goes `way` in `seconds` (smoothly, fastest half
+    // way) and lets go `late` seconds after its fastest moment: the velocity the can leaves with, and where from.
+    struct ArmThrow {
+        Vec3 way{0,0,-.6f};
+        float seconds=.25f,late=0,mass=30;
+        Vec3 travel{};                // the player's own velocity
+        std::vector<GrabTarget> others; // who stands about
+        const World* world{};
+        Vec3 from{},velocity{};
+        Vec3 fly() {
+            TestWorld open;open.enabled=false;
+            const World& w=world?*world:open;
+            GrabTargets targets;targets.add(7,{.2f,1.2f,-.7f},mass);
+            WebGrab grab;Body player{{0,1,0},travel,true};
+            Vec3 at{};const Vec3 back{.2f,-.2f,.1f};
+            Input in;in.hands[0]={{},{},true,0,1};
+            auto tick=[&](Vec3 hand) {
+                at+=travel/90;player.position=at+Vec3{0,1,0};
+                in.hands[0].gripRelativeToHead=hand;in.hands[0].aim.position=at+Vec3{0,1.7f,0}+hand;
+                settle(grab,targets,w,player,in,1.f/90,60);
+            };
+            targets.items[0].velocity=travel;
+            tick(back);in.hands[0].trigger=1;
+            for(int i=0;i<450;++i)tick(back);
+            check(grab.grabs()[0].phase==GrabPhase::Held,"not held");
+            targets.items.insert(targets.items.end(),others.begin(),others.end());
+            for(int f=1;f<90;++f) {
+                const float t=f/90.f,u=std::min(1.f,t/seconds),k=u*u*u*(10-15*u+6*u*u);
+                if(t>=seconds/2+late)in.hands[0].grip=0;
+                from=targets.items[0].position;others.assign(targets.items.begin()+1,targets.items.end());
+                tick(back+way*k);
+                if(events(grab,GrabEventKind::Throw))return velocity=grab.events()[0].velocity;
+            }
+            check(false,"no throw");
+            return {};
+        }
+        // How near its flight comes to one of the others, who goes on as he did.
+        float passes(std::uint64_t id) const {
+            const auto& who=*std::find_if(others.begin(),others.end(),[&](const GrabTarget& t){return t.id==id;});
+            Vec3 p=from,v=velocity,q=who.position;float closest=1e9f;
+            for(int i=0;i<2000;++i){v.y-=9.81f/1000;p+=v/1000;q+=who.velocity/1000;closest=std::min(closest,length(p-q));}
+            return closest;
+        }
+    };
+    test("a throw goes as fast as the arm went, wherever near its fastest moment the hand lets go", [] {
+        // 4.5 m/s at its fastest. By the can's own motion it left at 4 to 10 m/s, from 25 degrees up to 12 down.
+        for(const float late:{-.02f,0.f,.03f,.07f,.11f}) {
+            ArmThrow arm{.late=late};
+            const Vec3 v=arm.fly();
+            check(length(v)>12&&length(v)<16,"a throw let go of a moment early or late lost its speed");
+            check(-v.z/length(v)>.96f,"the throw did not go where the arm threw it");
+            check(v.y>0&&v.y<.28f*length(v),"what hangs below the hand did not come up onto its line");
+        }
+        // It has whipped past the hand meanwhile, fast and to a side: still a throw, no sling.
+        {
+            TestWorld world;world.enabled=false;
+            GrabTargets targets;targets.add(7,{0,1,-1.3f});
+            WebGrab grab;Body player{{0,1,0},{},true};
+            auto in=forward();in.hands[0].trigger=0;grab.claim(1.f/90,in,world,targets,player);
+            in.hands[0].trigger=1;
+            for(int i=0;i<180;++i)settle(grab,targets,world,player,in,1.f/90);
+            check(grab.grabs()[0].phase==GrabPhase::Held,"not held");
+            for(int i=0;i<9;++i){in.hands[0].gripRelativeToHead.z-=4.f/90;in.hands[0].aim.position.z-=4.f/90;settle(grab,targets,world,player,in,1.f/90);}
+            for(int i=0;i<8;++i)settle(grab,targets,world,player,in,1.f/90);
+            targets.items[0].velocity={14,6,-4};
+            in.hands[0].grip=0;grab.claim(1.f/90,in,world,targets,player);
+            const Vec3 v=grab.events()[0].velocity;
+            check(std::abs(v.x)<.15f*length(v)&&v.z<-12,"a throw let go of late went where the can whipped");
+        }
+        // Long after, the arm at rest: only let go of.
+        ArmThrow rest{.late=.32f};
+        check(length(rest.fly())<4.5f,"a hand at rest threw");
+        // A gentler arm throws less far, a quiet one not at all.
+        ArmThrow gentle{.way={0,0,-.35f}},quiet{.way={0,0,-.12f}};
+        const float soft=length(gentle.fly()),still=length(quiet.fly());
+        check(soft>5&&soft<10,"a gentle throw was no gentle one");
+        check(still<2,"a quiet hand threw");
+        // Downward at the floor, and up onto a roof.
+        ArmThrow down{.way={0,-.45f,-.4f}},up{.way={0,.45f,-.4f}};
+        check(down.fly().y<-5&&up.fly().y>8,"a throw down or up did not go there");
+    });
+    test("a heavier target leaves the arm slower, and one the web cannot lift is not thrown by it", [] {
+        ArmThrow light{},heavy{.mass=100},anchor{.mass=235};
+        const float a=length(light.fly()),b=length(heavy.fly()),c=length(anchor.fly());
+        check(b<a*.8f&&b>8,"100 kg flew as fast as 30, or not at all");
+        check(c<4,"what the web can barely lift was thrown");
+    });
+    test("the player's own travel is no throw, and a throw while travelling keeps it", [] {
+        ArmThrow carried{.way={},.travel={20,0,0}};
+        const Vec3 let=carried.fly();
+        check(length(let-Vec3{20,0,0})<.6f,"carried along and let go of, it did not keep the player's velocity");
+        ArmThrow swinging{.travel={20,0,0}};
+        const Vec3 thrown=swinging.fly();
+        near(thrown.x,20,1.5f);check(thrown.z<-12&&thrown.z>-16,"a throw while travelling was not the arm's");
+    });
+    test("a target slung around the hand leaves with its own speed", [] {
+        TestWorld world;world.enabled=false;
+        GrabTargets targets;targets.add(7,{0,1,-1.3f});
+        WebGrab grab;Body player{{0,1,0},{},true};
+        auto in=forward();in.hands[0].trigger=0;grab.claim(1.f/90,in,world,targets,player);
+        in.hands[0].trigger=1;
+        for(int i=0;i<180;++i)settle(grab,targets,world,player,in,1.f/90);
+        check(grab.grabs()[0].phase==GrabPhase::Held,"not held");
+        // The hand circles at 2 m/s; the can goes 10 across it.
+        for(int i=0;i<9;++i){in.hands[0].gripRelativeToHead.x+=2.f/90;in.hands[0].aim.position.x+=2.f/90;targets.items[0].velocity={0,0,-10};settle(grab,targets,world,player,in,1.f/90);}
+        targets.items[0].velocity={0,0,-10};
+        in.hands[0].grip=0;grab.claim(1.f/90,in,world,targets,player);
+        check(events(grab,GrabEventKind::Throw)==1,"no throw");
+        const Vec3 v=grab.events()[0].velocity;
+        near(v.z,-10*grab.config().throwMultiplier,.1f);near(v.x,0,.1f);
+    });
+    test("a throw goes into the enemy it was meant for: the marked one sooner, a running one ahead", [] {
+        const GrabTarget ahead{9,TargetKind::Character,{.2f,1,-8},{},80,.4f};
+        GrabTarget beside{10,TargetKind::Character,{4,1,-8},{},80,.4f};
+        // 8 degrees off the one ahead, 18 off the other.
+        const Vec3 between{.6f*std::sin(.14f),0,-.6f*std::cos(.14f)};
+        ArmThrow plain{.way=between,.others={ahead,beside}};
+        plain.fly();check(plain.passes(9)<.2f,"a throw near an enemy missed him");
+        beside.marked=true;
+        ArmThrow marked{.way=between,.others={ahead,beside}};
+        marked.fly();check(marked.passes(10)<.2f,"a throw near the marked enemy went to another");
+        // Straight at the other one, it is his after all.
+        ArmThrow straight{.others={ahead,beside}};
+        straight.fly();check(straight.passes(9)<.2f,"a throw straight at an enemy went to the marked one");
+        // Well away from both, it goes where it was thrown.
+        ArmThrow away{.way={-.5f,0,-.3f},.others={ahead,beside}};
+        const Vec3 v=away.fly();check(v.x<0&&std::abs(v.x/v.z-.5f/.3f)<.4f,"a throw at nobody was bent");
+        // One running across at 4 m/s is met where he will be.
+        const GrabTarget runner{11,TargetKind::Character,{-3,1,-9},{4,0,0},80,.4f};
+        ArmThrow lead{.way={-.17f,0,-.57f},.others={runner}};
+        lead.fly();check(lead.passes(11)<.3f,"a throw at a running enemy went behind him");
+        // 16 m off it is sent faster, to be there in .8 s.
+        const GrabTarget far{12,TargetKind::Character,{.2f,1,-16},{},80,.4f};
+        ArmThrow reach{.others={far}};
+        near(length(reach.fly()),length(far.position-reach.from)/.8f,.05f);
+        check(reach.passes(12)<.2f,"a far throw missed");
+    });
+    test("a throw is not bent into an enemy behind a wall", [] {
+        // A wall 4 m ahead, 2 m wide.
+        struct : TestWorld {
+            std::optional<RayHit> raycast(Vec3 o,Vec3 d,float distance) const override {
+                const float t=d.z<-1e-4f?(-4-o.z)/d.z:-1;
+                if(t>0&&t<=distance&&std::abs((o+d*t).x)<1)return RayHit{o+d*t,{0,0,1},9,true};
+                return {};
+            }
+        } wall;
+        const GrabTarget hidden{9,TargetKind::Character,{0,1,-8},{},80,.4f},open{10,TargetKind::Character,{3.2f,1,-8},{},80,.4f};
+        ArmThrow arm{.way={.6f*std::sin(.18f),0,-.6f*std::cos(.18f)},.others={hidden,open},.world=&wall};
+        arm.fly();
+        check(arm.passes(10)<.2f,"the throw went for the enemy behind the wall");
     });
     test("aimed throws reach a target only within their cone, flatter arc first", [] {
         check(!aimThrow({},{0,0,-10},{10,0,-10},.2f,9.81f),"a target 45 degrees off was aimed at");
@@ -23579,6 +24756,339 @@ int main() {
         check(!v.pumpSprint && choose(Item::pumpSprint, 1, v) && withTabOnly({}, tabOnlyText(v)).pumpSprint,
               "PUMP TO SPRINT: off by default, kept as pump_sprint");
     });
+    // QUICK WALK (December 31): the hero's mover as the game steps it, 90 times a second, with the start and
+    // the slide its animations gave him that day, and the walk's answer to each step.
+    struct QuickWalkRun {
+        ground_walk::Walk walk;
+        ground_walk::Ask ask{{0, 0, 1}, 0, 0, false, ground_walk::heroJog, ground_walk::heroSprint};
+        ground_walk::Stance stance = ground_walk::Stance::stand;
+        Vec3 asked{}, went{};
+        float top = 5.65f, dt = 1 / 90.f;
+        bool ours{}, blocked{};
+        // The game: out of a stand on the second step, up to its speed by 5.6 m/s^2 and more, and a slide of
+        // .37 s after the stick has gone.
+        void step() {
+            const bool out = ask.pace > 0;
+            const Vec3 want = out ? ask.way * (ask.runs ? 9.95f : top) : Vec3{};
+            asked = asked + limited(want - asked, (out ? 7.f : 15.f) * dt);
+            Vec3 level = asked;
+            ours = walk.step(ask, stance, asked, went, dt, level);
+            went = blocked ? Vec3{} : ours ? level : asked;
+            if (stance != ground_walk::Stance::land)
+                stance = out ? ground_walk::Stance::run : ground_walk::Stance::stand;
+        }
+        // Until `done`, or two seconds; how long it took.
+        float until(const std::function<bool()>& done) {
+            float t = 0;
+            for (; t < 2 && !done(); t += dt)
+                step();
+            return t;
+        }
+        void hold(float seconds) {
+            for (float t = 0; t < seconds; t += dt)
+                step();
+        }
+    };
+    test("QUICK WALK: the stick's jog and stand in a sixth of a second, and the turns with it", [&] {
+        QuickWalkRun run;
+        run.hold(.5f);
+        check(!run.ours, "a stand with the stick at rest is the game's");
+        run.ask.pace = 1;
+        check(run.until([&] { return run.went.z > 5; }) < .17f, "a slow start");
+        run.hold(1.5f);
+        near(length(run.went), 5.65f, .06f);
+        run.ask.way = {1, 0, 0};
+        check(run.until([&] { return run.went.x > 5 && std::abs(run.went.z) < .5f; }) < .25f, "a slow corner");
+        run.hold(1);
+        run.ask.way = {-1, 0, 0};
+        check(run.until([&] { return run.went.x < -5; }) < .32f, "a slow turn round");
+        run.hold(1);
+        run.ask.pace = 0;
+        run.ask.way = {};
+        check(run.until([&] { return length(run.went) < .05f; }) < .13f, "a slide after the stick has gone");
+        // The game's own slide is kept out, and then he is the game's.
+        for (float t = 0; t < 1; t += run.dt) {
+            run.step();
+            check(length(run.went) < .05f, "the game's slide came through");
+        }
+        check(!run.ours && !run.walk.walking(), "a stand was not given back");
+    });
+    test("QUICK WALK: the stick's first third walks too, past the dead zone the game has", [&] {
+        using namespace ground_walk;
+        // The game's hero under a stick: off his stand past .37 of it, at once with the whole of it and after
+        // .15 s with less, and back to it under .37.
+        struct Hero {
+            GameStick stick;
+            bool stands = true;
+            float waited{}, sent{};
+            void step(float tilt, bool ours = true, float dt = 1 / 90.f) {
+                sent = stick.update(tilt, ours, stands, dt);
+                waited = sent > .37f && stands ? waited + dt : 0;
+                if (sent <= .37f)
+                    stands = true;
+                else if (waited > (sent >= .99f ? .02f : .15f))
+                    stands = false;
+            }
+            float off(float tilt) {
+                float t = 0;
+                for (; t < 1 && stands; t += 1 / 90.f)
+                    step(tilt);
+                return t;
+            }
+        };
+        for (const float rest : {0.f, .05f, .12f, .19f}) {
+            Hero h;
+            check(h.off(rest) >= 1 && h.sent == rest, "a stick at rest set him off");
+        }
+        for (const float tilt : {.21f, .3f, .38f, .6f, 1.f}) {
+            Hero h;
+            check(h.off(tilt) < .05f, "a slow start");
+            h.step(tilt);
+            check(h.sent == std::max(tilt, GameStick::walks), "the game has another stick than it needs");
+            // As far down as it may wander, and then he stands.
+            h.step(.16f);
+            check(!h.stands && h.sent == GameStick::walks, "he stopped over a thumb's trembling");
+            h.step(.14f);
+            check(h.stands && h.sent == .14f, "he walked on with the stick let go of");
+            h.step(.18f);
+            check(h.stands && h.sent == .18f, "and off again without a push");
+        }
+        // Where the walk is the game's own, so is the stick.
+        Hero h;
+        h.step(.3f, false);
+        check(h.sent == .3f, "the game's own walk was given another stick");
+        // He is kept where he is: no more than a moment of the whole stick.
+        GameStick kept;
+        float whole = 0;
+        for (float t = 0; t < 1; t += 1 / 90.f)
+            whole += kept.update(.3f, true, true, 1 / 90.f) >= 1 ? 1 / 90.f : 0.f;
+        check(whole > .2f && whole < .3f, "the whole stick was held on");
+        check(std::isnan(kept.update(std::nanf(""), true, true, 1 / 90.f)) && kept.update(.19f, true, true, .01f) == .19f,
+              "a broken stick");
+        // The slowest walk there is.
+        check(paceOf(GameStick::starts, .7f) * heroJog > .4f && paceOf(GameStick::starts, .95f) * heroJog < .8f,
+              "the first step is no slow one");
+    });
+    test("QUICK WALK: half a stick is a walk, a full one with the run button a sprint that eases off", [&] {
+        using namespace ground_walk;
+        near(paceOf(.05f, .95f), 0, 0);
+        check(paceOf(.95f, .95f) == 1 && paceOf(1, .7f) == 1 && paceOf(.7f, .7f) == 1, "no full jog");
+        check(paceOf(.5f, .95f) * heroJog > 1.8f && paceOf(.5f, .95f) * heroJog < 3, "half a stick is no walk");
+        check(runOf(.6f, .7f) == 0 && runOf(.95f, .7f) == 1 && runOf(1, .95f) == 1 && runOf(.9f, .95f) == 0 &&
+                  runOf(.825f, .7f) > .4f && runOf(.825f, .7f) < .6f,
+              "the sprint's share of the stick");
+        check(paceOf(std::nanf(""), .95f) == 0 && runOf(std::nanf(""), .7f) == 0, "a broken stick walks");
+        QuickWalkRun run;
+        run.ask.pace = run.ask.run = 1;
+        run.ask.runs = true;
+        check(run.until([&] { return run.went.z > 9; }) < .28f, "a slow sprint");
+        run.hold(2.5f);
+        near(run.went.z, 9.95f, .1f);
+        // A web fired: the run button goes, the stick stays.
+        run.ask.run = 0;
+        run.ask.runs = false;
+        float before = run.went.z;
+        for (float t = 0; t < .6f; t += run.dt, before = run.went.z) {
+            run.step();
+            check(before - run.went.z <= tuning.ease * run.dt + 1e-3f, "the sprint braked by itself");
+        }
+        near(run.went.z, 5.6f, .15f);
+        // The run button held under the sprint's part of the stick: the game sprints, and that is no jog of his.
+        run.ask.runs = true;
+        run.ask.pace = .97f;
+        run.hold(2);
+        near(run.walk.jog(), 5.6f, .1f);
+    });
+    test("QUICK WALK: a slower place, another hero and a wall in the way are the game's word", [&] {
+        using namespace ground_walk;
+        QuickWalkRun slow;
+        slow.ask.pace = 1;
+        slow.hold(1);
+        slow.top = 1.5f; // walking beside someone
+        slow.hold(3);
+        check(length(slow.went) < 1.6f && slow.walk.jog() < 1.6f, "faster than the game lets him walk");
+        slow.top = 5.65f;
+        slow.hold(2.5f);
+        near(length(slow.went), 5.65f, .1f);
+        QuickWalkRun other; // MJ: her speeds are not known
+        other.ask.jog = other.ask.sprint = 0;
+        other.top = 2.2f;
+        other.ask.pace = 1;
+        other.step();
+        other.step();
+        check(!other.ours, "a speed made up for another hero");
+        other.hold(1.5f);
+        check(other.ours && std::abs(length(other.went) - 2.2f) < .05f, "hers was not learned");
+        QuickWalkRun wall;
+        wall.ask.pace = 1;
+        wall.hold(1);
+        wall.blocked = true;
+        wall.hold(.3f);
+        wall.blocked = false;
+        wall.ask.way = {0, 0, -1};
+        wall.step();
+        wall.step();
+        check(wall.went.z < 0, "a turn from a wall began against the speed he never had");
+        // Broken numbers and steps too long are the game's.
+        Vec3 level{};
+        Walk walk;
+        const Ask ask{{0, 0, 1}, 1, 0, false, heroJog, heroSprint};
+        check(!walk.step(ask, Stance::run, {std::nanf(""), 0, 0}, {}, .01f, level) &&
+                  !walk.step(ask, Stance::run, {}, {}, 0, level) && !walk.step(ask, Stance::run, {}, {}, .3f, level) &&
+                  !walk.step({{0, 0, std::nanf("")}, 1}, Stance::run, {}, {}, .01f, level),
+              "a broken step was answered");
+    });
+    test("QUICK WALK: jumps, fights and webs are the game's steps; a landing goes on at the body's speed", [&] {
+        using namespace ground_walk;
+        QuickWalkRun run;
+        run.ask.pace = 1;
+        run.hold(1);
+        run.stance = Stance::other;
+        Vec3 level{};
+        check(!run.walk.step(run.ask, Stance::other, {0, 0, 3}, {0, 0, 3}, run.dt, level) && !run.walk.walking(),
+              "a jump's step was answered");
+        // Down from a swing at 14 m/s with the stick held: on from there, easing to the jog.
+        run.stance = Stance::land;
+        run.asked = {0, 0, 1.7f};
+        run.went = {0, 0, 14};
+        run.step();
+        check(run.ours && run.went.z > 13.5f, "the landing stopped him");
+        run.hold(.4f);
+        check(run.went.z > 7 && run.went.z < 9, "no easing off a fast landing");
+        run.hold(1);
+        near(run.went.z, 5.6f, .1f);
+        // And with the stick at rest: he comes to a stand.
+        run.walk.carried();
+        run.went = {0, 0, 8};
+        run.ask.pace = 0;
+        run.ask.way = {};
+        check(run.until([&] { return length(run.went) < .05f; }) < .25f, "a slide out of a landing");
+        // Out of the fastest swing he neither glides off the roof with the stick at rest (the review, January 1:
+        // 11 m at 30 m/s) nor runs on at the swing's speed with it held, and never brakes all at once.
+        for (const float speed : {14.f, 20.f, 30.f, 60.f}) {
+            QuickWalkRun rest, held;
+            float slid = 0, ran = 0;
+            for (auto* r : {&rest, &held}) {
+                r->stance = Stance::land;
+                r->asked = {0, 0, 1.7f};
+                r->went = {0, 0, speed};
+                r->ask.pace = r == &held ? 1.f : 0.f;
+                r->ask.way = r == &held ? Vec3{0, 0, 1} : Vec3{};
+            }
+            for (float t = 0; t < 1; t += rest.dt) {
+                const float before = rest.went.z;
+                rest.step();
+                check(before - rest.went.z < .2f * speed, "a landing stopped dead");
+                slid += rest.went.z * rest.dt;
+            }
+            check(length(rest.went) < .05f && slid < 3.1f, "a glide out of a fast landing");
+            for (float t = 0; t < 1.3f; t += held.dt) {
+                held.step();
+                ran += held.went.z * held.dt;
+            }
+            near(held.went.z, 5.6f, .6f);
+            check(ran < 5.6f * 1.3f + speed * .4f, "a swing's speed kept on foot");
+        }
+    });
+    test("QUICK WALK: put somewhere else he keeps no speed from it, and what the game moves him by is the game's", [&] {
+        using namespace ground_walk;
+        // A step that took him no further than it was to, or less (a wall): his own. Further: something put him there.
+        const Vec3 asked{0, 0, 2};
+        check(length(bodySpeed({0, 3, 14}, {0, -2, 14}, asked) - Vec3{0, 0, 14}) < 1e-5f &&
+                  length(bodySpeed({0, 0, 1}, {0, 0, 14}, asked) - Vec3{0, 0, 1}) < 1e-5f,
+              "his own speed was not believed");
+        check(length(bodySpeed({27, 0, 5}, {0, 0, 5}, asked) - asked) < 1e-5f &&
+                  length(bodySpeed({2700, 0, 0}, {0, 0, 30}, asked) - asked) < 1e-5f &&
+                  length(bodySpeed({std::nanf(""), 0, 0}, {0, 0, 30}, asked) - asked) < 1e-5f,
+              "a place he was put to was taken for a speed");
+        // The stick at rest. He stands, and the game walks him somewhere: from the first step that is the game's.
+        QuickWalkRun run;
+        run.hold(.3f);
+        Vec3 level{};
+        for (float t = 0; t < 3; t += run.dt)
+            check(!run.walk.step(run.ask, Stance::run, {0, 0, 2}, {0, 0, 2}, run.dt, level),
+                  "held in place against the game's own walk");
+        // The stick let go and the game's slide never ends: after a slide's time it is the game's, for good, until
+        // the stick is out again.
+        run = {};
+        run.ask.pace = 1;
+        run.hold(1);
+        run.ask.pace = 0;
+        run.ask.way = {};
+        int held = 0, given = 0;
+        for (float t = 0; t < 4; t += run.dt) {
+            const bool ours = run.walk.step(run.ask, Stance::run, {0, 0, 1.5f}, run.went, run.dt, level);
+            run.went = ours ? level : Vec3{0, 0, 1.5f};
+            held += ours;
+            given += !ours;
+            check(ours || t > .5f, "the slide came through at once");
+            check(!ours || given == 0, "taken back from the game with the stick at rest");
+        }
+        check(held * run.dt < 1.1f && given * run.dt > 2.8f, "held in place against the game for longer than a slide");
+        run.ask.pace = 1;
+        run.ask.way = {0, 0, 1};
+        run.step();
+        check(run.ours, "the stick did not take him back");
+    });
+    // The eyes over the feet: the height of the hero as he runs, 90 frames a second.
+    struct StepRun {
+        ground_walk::StepSmoother smooth;
+        float dt = 1 / 90.f, body = 12, view = 12, worst{}, most{}, over{};
+        void frame(float rise, bool ground = true) {
+            body += rise;
+            const float before = view;
+            const float lift = smooth.update(body, ground, dt);
+            view = body + lift;
+            worst = std::max(worst, std::abs(view - before));
+            most = std::max(most, std::abs(lift));
+            over = std::max(over, rise >= 0 ? lift : -lift);
+        }
+        void level(float seconds) {
+            for (float t = 0; t < seconds; t += dt)
+                frame(0);
+        }
+    };
+    test("QUICK WALK: a kerb goes to the eyes in a tenth of a second and not past it, a slope as it is", [] {
+        StepRun kerb;
+        kerb.level(1);
+        kerb.frame(.075f);
+        kerb.frame(.075f);
+        kerb.level(.1f);
+        check(kerb.worst < .02f, "the kerb jolted the eyes");
+        kerb.level(.4f);
+        check(std::abs(kerb.view - kerb.body) < .003f && kerb.over < .001f, "the eyes swung past the kerb");
+        StepRun ledge; // half a metre in .12 s, as the game takes one
+        ledge.level(1);
+        for (int i = 0; i < 11; ++i)
+            ledge.frame(.5f / 11);
+        check(ledge.most <= ground_walk::StepSmoother::most && ledge.worst < .046f, "a ledge jolted the eyes");
+        StepRun hill; // a rise of 30 in 100 at a jog
+        hill.level(1);
+        for (float t = 0; t < 1; t += hill.dt)
+            hill.frame(5.6f * .3f * hill.dt);
+        check(std::abs(hill.view - hill.body) < .01f, "the eyes stay behind on a slope");
+        hill.level(1);
+        check(std::abs(hill.view - hill.body) < .003f, "the eyes stay off after a slope");
+    });
+    test("QUICK WALK: no lift in the air, at a landing or from one place to another", [] {
+        StepRun jump;
+        jump.level(1);
+        jump.most = 0;
+        for (int i = 0; i < 40; ++i)
+            jump.frame(.05f - i * .0025f, false);
+        jump.frame(-.06f, true); // the frame that brings him down
+        jump.level(.5f);
+        check(jump.most < .001f, "a jump was smoothed");
+        jump.frame(40);
+        check(jump.view == jump.body, "a load was smoothed");
+        jump.level(.3f);
+        ground_walk::StepSmoother smooth;
+        smooth.update(3, true, .01f);
+        smooth.update(3, true, .01f);
+        check(smooth.update(std::nanf(""), true, .01f) == 0 && smooth.update(3.1f, true, .01f) == 0 &&
+                  smooth.update(3.2f, true, .4f) == 0,
+              "a broken height or a stalled frame lifted the eyes");
+    });
     // SWING LEGS (December 30). One swing from 55 degrees on a 20 m web, let go on the way up, and the fall
     // after it to the ground: what the swing's telemetry says of it, 90 times a second.
     struct SwungSample {
@@ -24726,6 +26236,34 @@ int main() {
         s.move({0,1.4f,-.65f},{0,1.4f,-.85f},5);
         check(s.out.size()==1,"a close-range punch did not land");
     });
+    test("punch: a fist that stops a hand's breadth short of the one it is meant for lands, and one far off does not", [] {
+        // December 31: thugs 0.9-1.1 m from the chest, the arm stretched out, 0.1 m of air left.
+        const auto lands=[](float assist,float stops){
+            Swing s;s.targets[0].assist=assist;
+            s.move({0,1.4f,-.1f},{0,1.4f,-stops},5);
+            for(int i=0;i<4;++i)s.at({0,1.4f,-stops});
+            return s.out.size();
+        };
+        check(lands(0,.52f)==0,"the test's fist reaches him by itself");
+        check(lands(.14f,.52f)==1,"a fist a hand's breadth short of the marked thug did not land");
+        check(lands(.14f,.4f)==0,"a fist two hands short landed");
+        // Its mark is on him, not out where the fist stopped.
+        Swing s;s.targets[0].assist=.14f;
+        s.move({0,1.4f,-.1f},{0,1.4f,-.6f},5);
+        check(s.out.size()==1,"no punch");
+        near(s.out[0].point.z,-.7f,.07f);
+    });
+    test("punch: a thug on the floor, or tumbling, is met where his body is", [] {
+        Swing s;
+        // On his back, head to the right, 0.2 m up; a hammer blow from above.
+        s.targets[0]={7,{0,0,-.8f},1.8f,.3f,.05f,true,{-.6f,.2f,-.8f},{.7f,.2f,-.8f}};
+        s.move({.4f,1.2f,-.7f},{.4f,.3f,-.8f},6);
+        check(s.out.size()==1&&s.out[0].direction.y<-.9f,"a blow down onto a thug on the floor missed");
+        near(s.out[0].point.y,.5f,.1f);
+        Swing over;over.targets=s.targets;
+        over.move({0,1.4f,-.1f},{0,1.4f,-1.f},6);
+        check(over.out.empty(),"a fist through the air over a thug on the floor hit him");
+    });
     test("punch: a capsule is met on its side and on its caps, and missed beside it", [] {
         const PunchTarget t{1,{0,0,0},1.8f,.3f};
         float share{};Vec3 point{};
@@ -24854,7 +26392,23 @@ int main() {
         near(f.feet.y,0,.02f);
         check(flown.seconds>.15f&&flown.seconds<.25f,"the flight took the wrong time");
         check(flown.fastest>20&&flown.fastest<=26*1.25f+.01f,"the flight went at the wrong speed");
+        // There the player comes to a stand before the game has him again, however fast he came.
+        check(f.strike.phase()==WebStrike::Phase::Hanging,"a strike that landed on the ground let the player run on");
+        float stood{};
+        while(f.strike.phase()==WebStrike::Phase::Hanging&&stood<2){
+            const auto s=f.strike.step(1.f/90,f.feet,true,nullptr);
+            check(!s.landed&&!s.missed&&length(s.velocity)==0,"the player did not stand still after the blow");
+            check(s.drive==(f.strike.phase()==WebStrike::Phase::Hanging),"the strike let go of a player who still stands");
+            stood+=1.f/90;
+        }
+        near(stood,.12f,.02f);
         check(f.strike.phase()==WebStrike::Phase::Idle,"a strike that landed on the ground went on");
+        // One that finds nobody any more stops nobody.
+        Fight gone;gone.rest();
+        check(gone.punch({0,0,-1},5).has_value(),"no strike");
+        gone.targets.clear();
+        const auto missed=gone.fly();
+        check(missed.missed&&!missed.landed&&gone.strike.phase()==WebStrike::Phase::Idle,"a strike at nobody held the player");
     });
     test("web strike: slow, short, wide, busy and drawn-back fists open none", [] {
         const auto opens=[](auto prepare,Vec3 way,float speed,bool free=true){Fight f;f.rest();prepare(f);return f.punch(way,speed,nullptr,free).has_value();};
@@ -25082,6 +26636,12 @@ int main() {
         check(!swing(7,left,{1,0,-.35f}),"a hook the other way opened a strike");
         // Drawn back from him it is no blow, whatever is called.
         check(!swing(7,left,{-1,0,.5f}),"a fist going away from him opened a strike");
+        // A blow down is called at a thug in the air over the player (December 31, 6:51: five of them went to
+        // nobody, the way down being away from him).
+        {
+            Fight f;f.targets[0]={7,{0,2.6f,-2},1.8f,.3f,true};f.wish={7,{0,-1,0}};f.rest();
+            check(f.punch({0,-1,-.2f},5).has_value(),"a blow down at a thug overhead, called, opened none");
+        }
         // An uppercut on a call up, a blow down on a call down.
         check(swing(7,{0,1,0},{0,1,-.45f}).has_value()&&swing(7,{0,-1,0},{0,-1,-.45f}).has_value(),"an uppercut or a blow down, called, opened none");
         // The fist that opened it is the strike's direction: what answers the call.
@@ -25091,6 +26651,100 @@ int main() {
         Cues cues;
         cues.call(2,false,false,0);
         check(cues.cue().way==CueWay::Left&&cues.answers(f.strike.direction(),Vec3{0,-.75f,-6}),"the strike's fist does not answer the call it was swung for");
+    });
+    test("web strike: a hook, an uppercut or a hammer blow at the marked thug close by strikes him, called or not", [] {
+        struct Swept { bool opened{}; float at{}; };
+        // The fist from `a` to `b` at `speed`, him `away` metres ahead.
+        const auto swing=[](Vec3 a,Vec3 b,float speed,float away=2.4f,std::uint64_t marked=7){
+            Fight f;f.targets[0].feet={0,0,-away};f.wish.target=marked;
+            f.rest();
+            Swept out;
+            const float whole=length(b-a);
+            const Vec3 way=normalized(b-a);
+            for(float s=0;s<=whole&&!out.opened;s+=speed/90)
+                if(f.sample(a+way*s,way*speed,true,0,nullptr)){out.opened=true;out.at=s/whole;}
+            return out;
+        };
+        // A right hook across the chest at arm's length, an uppercut from the hip, a blow down from the ear.
+        const auto hook=swing({.55f,1.35f,-.3f},{-.4f,1.4f,-.4f},5);
+        check(hook.opened&&hook.at>.2f&&hook.at<.8f,"a hook at a thug two metres off did not strike as it crossed him");
+        check(swing({.15f,.8f,-.3f},{.05f,1.7f,-.45f},5).opened,"an uppercut did not strike");
+        check(swing({.15f,1.9f,-.3f},{.05f,1,-.45f},5).opened,"a hammer blow did not strike");
+        // Slowly, across the room, at nobody marked, or drawn back it strikes nobody.
+        check(!swing({.55f,1.35f,-.3f},{-.4f,1.4f,-.4f},2.8f).opened,"a slow wave across him struck");
+        check(!swing({.55f,1.35f,-.3f},{-.4f,1.4f,-.4f},5,5).opened,"a hook at a thug across the room struck");
+        check(!swing({.55f,1.35f,-.3f},{-.4f,1.4f,-.4f},5,2.4f,0).opened,"a hook struck an unmarked thug");
+        check(!swing({.1f,1.35f,-.7f},{.15f,1.35f,.1f},5).opened,"an arm drawn back struck");
+        // An arm raised beside the head to shoot a web, or put out to the side, crosses nobody.
+        check(!swing({.4f,.9f,-.2f},{.55f,2,-.5f},4).opened,"an arm raised to swing away struck");
+        check(!swing({.35f,1.2f,-.3f},{.9f,1.5f,-.3f},4).opened,"an arm put out to the side struck");
+    });
+    test("web strike: a hand clenched as it punches is a fist, and its button no web's", [] {
+        // The button goes down with the arm on its way, 3 m from the marked thug.
+        Fight f;f.targets[0].feet={0,0,-3};f.wish.target=7;f.rest();
+        check(!f.strike.throwing(1),"a hand at rest throws a fist");
+        std::optional<WebStrike::Opening> opened;
+        for(int i=0;i<=9;++i){
+            if(i==2)f.web=1;
+            if(const auto o=f.sample(Vec3{.2f,1.4f,-.15f-5.f*i/90},{0,0,-5},true,0,nullptr);o&&!opened)opened=o;
+            check(i<1||f.strike.throwing(1),"a fist on its way to the marked thug is none");
+        }
+        check(opened&&opened->target==7,"a fist clenched on its way struck nobody");
+        // For a moment after it, too; then the button is the web's again.
+        f.rest(.1f);check(f.strike.throwing(1),"the button left the fist at once");
+        f.rest(.2f);check(!f.strike.throwing(1),"the button stayed the fist's");
+        // Far across the room, slow, or at nobody marked, it is a web shot as ever.
+        const auto shot=[](float away,float speed,std::uint64_t marked){
+            Fight g;g.targets[0].feet={0,0,-away};g.wish.target=marked;g.rest();g.web=1;
+            return g.punch({0,0,-1},speed).has_value();
+        };
+        check(shot(5,5,7)&&!shot(6.5f,5,7)&&!shot(3,2.8f,7)&&!shot(3,5,0),"a press took the wrong side of a fist and a web");
+        // The button as the webs see it.
+        WebPress b;
+        check(b.webs(.2f,true)==.2f&&b.webs(.5f,true)==.5f&&b.webs(1,true)==0&&b.fist(),"a fist's press reached the webs");
+        check(b.webs(1,false)==0&&b.webs(.5f,false)==0&&b.fist(),"the fist was a web's as it relaxed");
+        check(b.webs(.1f,false)==.1f&&!b.fist()&&b.webs(1,false)==1,"the next press did not");
+        check(b.webs(1,true)==1,"a web already out was taken from its button by a punch");
+        // A hand that rests half closed through its punch has pressed nothing: its next press shoots.
+        WebPress half;
+        check(half.webs(.5f,true)==.5f&&half.webs(.55f,true)==.55f&&half.webs(.5f,false)==.5f&&!half.fist()&&
+                  half.webs(1,false)==1,"a half closed hand lost its web to the punch before");
+    });
+    test("a web button pressed at a civilian shoots nothing until it is let go", [] {
+        WebPress b;
+        // A light touch is no press: his passing by a half closed hand takes nothing from it.
+        check(!b.presses(.5f)&&b.webs(.5f,false,true)==.5f&&b.presses(1),"a touch counted as a press");
+        check(b.webs(1,false,true)==0&&!b.fist()&&!b.presses(1),"a web went out at a civilian");
+        check(b.webs(1,false,false)==0&&b.webs(.5f,false,false)==0,"the web went out as the hand moved off him");
+        check(b.webs(.2f,false,true)==.2f&&b.webs(1,false,false)==1,"the next press shot nothing");
+        check(b.webs(1,false,true)==1,"a web already out was let go over a civilian");
+    });
+    test("web strike: nobody marked, a fist takes the thug near by it is thrown at, and none across the room", [] {
+        const auto punch=[](float away,Vec3 way,float reach=5){
+            Fight f;f.targets[0].feet={0,0,-away};f.wish.fight=true;f.wish.reach=reach;f.rest();
+            const auto o=f.punch(way,5);f.rest();
+            return std::pair{o.has_value(),f.strike.refused()[static_cast<size_t>(Refusal::unmarked)]};
+        };
+        check(punch(3,{0,0,-1}).first,"a fist thrown at a thug three metres off went to nobody");
+        const auto far=punch(7,{0,0,-1});
+        check(!far.first&&far.second==1,"a fist flew across the room to a thug nobody looked at");
+        const auto wide=punch(3,{1,0,-.6f});
+        check(!wide.first&&wide.second==1,"a fist beside an unmarked thug struck him");
+        check(punch(7,{0,0,-1},0).first,"without a look to mark by the fist picks at any distance");
+    });
+    test("web strike: its blow is as hard as the fist went at its fastest", [] {
+        Fight f;f.wish.target=7;f.rest();
+        // Thrown at 3 m/s and on to 7.
+        for(int i=0;i<4;++i)f.sample({.2f,1.4f,-.15f-.033f*i},{0,0,-3},true,0,nullptr);
+        check(f.strike.phase()==WebStrike::Phase::Flying,"no strike");
+        near(f.strike.fistSpeed(),3,.01f);
+        for(int i=0;i<4;++i){
+            f.sample({.2f,1.4f,-.28f-.07f*i},{0,0,-7.f+i*.1f},true,0,nullptr);
+            f.strike.step(1.f/90,f.feet,true,&f.targets[0]);
+        }
+        near(f.strike.fistSpeed(),7,.01f);
+        check(f.fly().landed,"no blow");
+        near(f.strike.fistSpeed(),7,.01f);
     });
     test("web strike: a punch along the hand's own web strikes the thug it holds, and him alone", [] {
         Fight f;f.rest(.5f,false);
@@ -25319,7 +26973,7 @@ int main() {
     test("free combat: settings default to called combat and preserve older packet layouts", [] {
         using namespace game_swing;
         Settings s;
-        check(s.version == 32 && s.bytes == 152 && s.combatVisuals == 1 &&
+        check(s.version == 33 && s.bytes == 156 && s.combatVisuals == 1 &&
                   offsetof(Settings, combatVisuals) == 56,
               "free combat broke the settings defaults or layout");
         s.combatVisuals = 0;
@@ -25366,7 +27020,7 @@ int main() {
         check(withTabOnly(Values{}, "single_hand_yank_percent=999\n").singleHandYankPercent == 300,
               "saved single-hand yank strength was not clamped");
         game_swing::Settings packet;
-        check(packet.version == 32 && packet.bytes == 152 && !packet.halfPunchDamage &&
+        check(packet.version == 33 && packet.bytes == 156 && !packet.halfPunchDamage &&
                   packet.singleHandYankPercent == 100 &&
                   offsetof(game_swing::Settings, halfPunchDamage) == 96 &&
                   offsetof(game_swing::Settings, singleHandYankPercent) == 100,
@@ -25419,45 +27073,77 @@ int main() {
         d.wall=static_cast<uint32_t>(Surface::wall); d.status=0;
         check(!momentumWallDrive(true,true,d),"an inactive module consumed movement");
     });
-    test("hit stop: the game's time stops for a blow and eases back, longer for a finisher", [] {
+    test("hit stop: once he reacts to the blow the game's time stops, and eases back, longer for a finisher", [] {
         HitStop stop;
         near(stop.timeScale(),1);
         check(!stop.active(),"a stop before any blow");
+        // It runs on for as long as his reaction takes to begin: stopped at once he stood there unmoved.
         stop.hit(1,false);
-        near(stop.timeScale(),.1f);
+        check(stop.active(),"no stop for a blow");
+        near(stop.timeScale(),1);
+        stop.update(.06f);
+        near(stop.timeScale(),1);
+        stop.update(.02f);
+        near(stop.timeScale(),.06f);
         stop.update(.09f);
-        near(stop.timeScale(),.1f);
+        near(stop.timeScale(),.06f);
         stop.update(.03f);
-        check(stop.timeScale()>.1f&&stop.timeScale()<.5f,"the stop did not ease back");
+        check(stop.timeScale()>.06f&&stop.timeScale()<.5f,"the stop did not ease back");
         float before=stop.timeScale();
         for(int i=0;i<14;++i){stop.update(.01f);check(stop.timeScale()>=before,"time went back down");before=stop.timeScale();}
         near(stop.timeScale(),1);
         check(!stop.active(),"the stop went on");
-        // A jab's is a third as long.
+        // A jab's is less than half as long.
         stop.hit(0,false);
-        stop.update(.035f);
-        check(stop.timeScale()>.1f,"a jab stopped time as long as a full blow");
+        stop.update(.1f);
+        near(stop.timeScale(),.06f);
+        stop.update(.02f);
+        check(stop.timeScale()>.06f,"a jab stopped time as long as a full blow");
+        stop.reset();
+        // How long the fist stays on him: from the blow to the end of its stop.
+        near(stop.stopped(0,false),.115f);
+        near(stop.stopped(1,false),.18f);
+        near(stop.stopped(.3f,true),.42f);
+        near(stop.stopped(std::numeric_limits<float>::quiet_NaN(),false),.115f);
+        // One that sends him flying stops time sooner: he is gone from the fist at once.
+        near(stop.stopped(1,false,true),.14f);
+        near(stop.stopped(1,true,true),.38f);
+        stop.hit(1,false,true);
+        stop.update(.02f);
+        near(stop.timeScale(),1);
+        stop.update(.02f);
+        near(stop.timeScale(),.06f);
+        stop.update(.09f);
+        near(stop.timeScale(),.06f);
+        stop.reset();
+        stop.hit(1,false);
+        stop.update(.05f);
+        near(stop.timeScale(),1);
         stop.reset();
         // A finisher: longer, less deep; a jab landed in it does not cut it short.
         stop.hit(.3f,true);
-        near(stop.timeScale(),.2f);
-        stop.update(.2f);
+        stop.update(.1f);
+        near(stop.timeScale(),.16f);
+        stop.update(.15f);
         stop.hit(0,false);
         stop.update(.15f);
-        near(stop.timeScale(),.2f);
+        near(stop.timeScale(),.16f);
         stop.update(.3f);
         near(stop.timeScale(),1);
         // A hard blow as a jab's stop ends takes over.
         stop.hit(0,false);
-        stop.update(.02f);
+        stop.update(.09f);
         stop.hit(1,false);
-        stop.update(.05f);
-        near(stop.timeScale(),.1f);
+        stop.update(.1f);
+        near(stop.timeScale(),.06f);
         stop.reset();
         near(stop.timeScale(),1);
         bool refused{};
         try{HitStopTuning t;t.scale=0;HitStop bad(t);}catch(const std::invalid_argument&){refused=true;}
         check(refused,"a stop that halts the game accepted");
+        refused=false;
+        try{HitStopTuning t;t.lead=-1;HitStop bad(t);}catch(const std::invalid_argument&){refused=true;}
+        check(refused,"a stop from before the blow accepted");
     });
     test("web strike: a dive - the player's own flight on course for the marked enemy - flies him there, the blow his speed's", [] {
         const PunchConfig punch;
@@ -25783,7 +27469,7 @@ int main() {
                                6,
                            "level[6] is the brute's web-block sound");
          });
-    test("impact burst is printed on twos: a star small and then whole, its lines thrown clear, the flow's count lettered over it, then nothing", [] {
+    test("impact burst is printed on twos: a star whole with the blow and then open round the fist, its lines thrown clear, the flow's count lettered over it, then nothing", [] {
         const Vec3 viewer{0,1.6f,0},at{0,1.4f,-.7f};
         const float pose=1.f/12;
         const auto draw=[&](float age,BlowKind kind=BlowKind::Hit,int count=1,float strength=.5f){
@@ -25809,13 +27495,16 @@ int main() {
                 if(length(a[i].position-b[i].position)>0||length(a[i].color-b[i].color)>0||a[i].alpha!=b[i].alpha)return false;
             return true;
         };
-        // A jab: a yellow star around paper, keyed in ink, small and then whole; then its paper lines, clear of the middle.
+        // A jab: a yellow star around paper, keyed in ink, whole at once and then a little wider; then its paper lines, clear of the middle.
         const auto first=draw(pose*.5f),second=draw(pose*1.5f),third=draw(pose*2.5f);
         check(!first.empty()&&first.size()%3==0,"no burst");
         const Vec3 facing=normalized(viewer-at);
         for(const auto& v:first)check(finite(v.position)&&v.alpha>=0&&v.alpha<=1&&std::abs(dot(v.position-at,facing))<1e-3f,"a burst vertex off its plane");
         check(count(first,yellow)>0&&count(first,paper)>0&&count(first,ink)>0&&count(first,red)==0,"a jab's star is not yellow around paper, keyed in ink");
-        check(widest(second)>widest(first)*1.15f,"the star does not grow");
+        check(widest(first)>impactReach(BlowKind::Hit,.5f)*.55f,"the star is not whole with the blow");
+        check(widest(second)>widest(first)*1.1f,"the star does not grow");
+        // Open on its last pose: the fist that stays on him is in the middle of it.
+        for(const auto& v:second)check(length(v.position-at)>widest(second)*.3f,"the star covers the fist");
         check(widest(third)>widest(second)&&widest(third)<.35f,"the lines are not thrown past the star, or too far");
         check(count(third,yellow)==0&&count(third,paper)>0&&count(third,ink)>0,"a jab's lines are not paper keyed in ink");
         for(const auto& v:third)check(length(v.position-at)>.11f*.6f,"a line across the middle");
@@ -25828,7 +27517,7 @@ int main() {
         check(!draw(pose*3.5f,BlowKind::Heavy).empty()&&draw(pose*4.5f,BlowKind::Heavy).empty(),"a harder blow's lines do not last two poses");
         // A finisher's is wider and longer: a third star, three poses of lines.
         const auto finisher=draw(pose*1.5f,BlowKind::Finisher);
-        check(count(finisher,red)>0&&widest(finisher)>widest(heavy)*1.1f&&widest(finisher)<.2f,"a finisher's burst is no bigger, fills the view, or is not red");
+        check(count(finisher,red)>0&&widest(finisher)>widest(heavy)*1.1f&&widest(finisher)<.23f,"a finisher's burst is no bigger, fills the view, or is not red");
         check(count(draw(pose*2.5f,BlowKind::Finisher),red)>0&&!draw(pose*4.5f,BlowKind::Finisher).empty()&&draw(pose*5.5f,BlowKind::Finisher).empty(),
               "a finisher's burst is no longer");
         // The count shows from the second blow on, above the blow, and outlasts the burst.
@@ -25837,11 +27526,12 @@ int main() {
         for(const auto& v:counted)check(v.position.y>1.4f,"the count is not above the blow");
         check(draw(pose*5.5f,BlowKind::Hit,1).empty(),"a first blow shows a count");
         check(draw(.76f,BlowKind::Hit,3).empty(),"the count stayed");
-        // Its lettering (above a light jab's star) lands small, then past its size and out of register; holds;
+        // Its lettering (outside a light jab's star) lands small, then past its size and out of register; holds;
         // and leaves in two poses, large and out of register, then small. Nothing of it fades.
         const auto lettering=[&](int i){
             std::vector<Vertex> v;
-            for(const auto& x:draw(pose*(static_cast<float>(i)+.5f),BlowKind::Hit,3,0))if(x.position.y>1.465f)v.push_back(x);
+            for(const auto& x:draw(pose*(static_cast<float>(i)+.5f),BlowKind::Hit,3,0))
+                if(x.position.y>at.y&&length(x.position-at)>.1f)v.push_back(x);
             return v;
         };
         const auto wide=[&](const std::vector<Vertex>& v){
@@ -26357,7 +28047,12 @@ int main() {
         check(all[91].item == Item::pumpSprint && std::strcmp(all[91].title, "PUMP TO SPRINT") == 0 &&
                   all[91].choices.empty() && all[91].place == Place::tab && !Values{}.pumpSprint,
               "PUMP TO SPRINT: a switch, off by default, after SWING LEGS");
-        constexpr size_t firstRealistic = 92;
+        check(all[92].item == Item::quickWalk && std::strcmp(all[92].title, "QUICK WALK") == 0 &&
+                  all[92].choices.empty() && all[92].place == Place::tab && Values{}.quickWalk &&
+                  defaultChoice(Item::quickWalk) == 1 && !withTabOnly({}, "quick_walk=0\n").quickWalk &&
+                  withTabOnly({}, "").quickWalk,
+              "QUICK WALK: a switch, on by default, after PUMP TO SPRINT, kept as quick_walk");
+        constexpr size_t firstRealistic = 94; // after WEAPON PULL
         check(all.size() == firstRealistic + std::size(realistic), "the realistic flips' rows are not the last");
         for (size_t i = 0; i < std::size(realistic); ++i)
             check(all[firstRealistic + i].item == realistic[i], "the realistic flips' rows out of order");
@@ -26413,19 +28108,20 @@ int main() {
                       !withTabOnly({}, "flip_reprojection=0\n").flipReprojection,
                   "spidy_vr.ini keeps FLIP REPROJECTION as flip_reprojection");
         }
-        // STEADY HUD, after EYE AIM: a switch in the tab, off by default to compare, kept in
-        // spidy_vr.ini.
+        // STEADY HUD, after EYE AIM: a switch in the tab, on by default, kept in spidy_vr.ini under a key
+        // of its own: files from before have steady_hud=0, their default then, which changes nothing now.
         check(all[60].item == Item::steadyHud && std::strcmp(all[60].title, "STEADY HUD") == 0 &&
                   all[60].choices.empty() && all[60].place == Place::tab,
               "STEADY HUD: a switch in the tab, after EYE AIM");
         {
             Values v;
-            check(!v.steadyHud && defaultChoice(Item::steadyHud) == 0, "steady HUD on by default");
-            check(choose(Item::steadyHud, 1, v) && v.steadyHud && choice(Item::steadyHud, v) == 1,
-                  "the switch did not turn it on");
-            check(tabOnlyText(v).find("steady_hud=1\n") != std::string::npos &&
-                      withTabOnly({}, "steady_hud=1\n").steadyHud && !withTabOnly({}, "steady_hud=0\n").steadyHud,
-                  "spidy_vr.ini keeps STEADY HUD as steady_hud");
+            check(v.steadyHud && defaultChoice(Item::steadyHud) == 1, "steady HUD off by default");
+            check(choose(Item::steadyHud, 0, v) && !v.steadyHud && choice(Item::steadyHud, v) == 0,
+                  "the switch did not turn it off");
+            check(tabOnlyText(v).find("hud_layer=0\n") != std::string::npos &&
+                      withTabOnly(v, "hud_layer=1\n").steadyHud && !withTabOnly({}, "hud_layer=0\n").steadyHud &&
+                      withTabOnly({}, "steady_hud=0\n").steadyHud,
+                  "spidy_vr.ini keeps STEADY HUD as hud_layer");
         }
         // NATIVE RUN, after STEADY HUD and before the realistic flips: a switch in the tab, off by
         // default (the stick jogs as before), kept in spidy_vr.ini as native_run.
@@ -26576,7 +28272,7 @@ int main() {
                                                          : Place::tab),
                   "a row in the wrong place");
         }
-        check(std::count_if(all.begin(), all.end(), [](const Row& r) { return r.place == Place::tab; }) == 97,
+        check(std::count_if(all.begin(), all.end(), [](const Row& r) { return r.place == Place::tab; }) == 99,
               "the tab's own rows");
         check(all[1].item == Item::webStyle && std::strcmp(all[1].title, "WEB STYLE") == 0 &&
                   all[1].choices.size() == 2 && std::strcmp(all[1].choices[0], "REALISTIC") == 0 &&
@@ -26905,6 +28601,36 @@ int main() {
         check(std::strstr(words(v).second, "STEP"), "a standing player may step aside");
         v.seated = true;
         check(std::strstr(words(v).second, "B") && !std::strstr(words(v).second, "STEP"), "a seated player told to step");
+        // The marks it speaks of are the ones drawn: the warnings' own words, and no ring round an enemy.
+        check(std::strstr(words(v).first, sense_badge::wordOf(SenseAnswer::Dodge)), "the dodge's badge has another word");
+        v.step = Step::counter;
+        check(std::strstr(words(v).first, sense_badge::wordOf(SenseAnswer::Counter)), "the counter's badge has another word");
+        v.step = Step::strike;
+        check(!std::strstr(words(v).first, "RING") && !std::strstr(words(v).second, "RING"), "the mark was a ring once");
+        // A line that ends in "VR PAGE, ROW" names a row that is on that page of the Settings (COMBAT VISUALS moved
+        // to VR DISPLAY on December 31, and the last panel still sent players to VR MOVEMENT).
+        int sent = 0;
+        for (int step = 0; step <= static_cast<int>(Step::done); ++step)
+            for (int set = 0; set < 32; ++set) {
+                v.step = static_cast<Step>(step);
+                v.triggerWebs = set & 1, v.seated = set & 2, v.combatVisuals = set & 4, v.tech = set & 8,
+                v.flips = set & 16;
+                const Words w = words(v);
+                for (const std::string_view line : {std::string_view(w.first), std::string_view(w.second),
+                                                    std::string_view(w.foot)}) {
+                    const auto page = line.find(": VR "), comma = line.find(", ");
+                    if (page == line.npos || comma == line.npos || comma < page)
+                        continue;
+                    bool there = false;
+                    for (const auto& screen : vr_settings::screens())
+                        if (line.substr(page + 2, comma - page - 2) == screen.tabTitle)
+                            for (const auto item : screen.items)
+                                there |= line.substr(comma + 2) == vr_settings::rowFor(item)->title;
+                    check(there, w.first);
+                    ++sent;
+                }
+            }
+        check(sent > 0, "no line names a page any more");
         // Under the middle of the view, facing it; it stays while the head looks a little aside.
         Place place;
         const Pose at = place.update({viewer, {}}, 1.f / 90);
@@ -27012,7 +28738,7 @@ int main() {
               "spidy_vr.ini does not keep WEB LINES as web_lines");
         game_swing::Settings s;
         check(!s.webLines && offsetof(game_swing::Settings, webLines) == game_swing::settingsBytesV30 &&
-                  s.version == 32 && s.bytes == sizeof(game_swing::Settings),
+                  s.version == 33 && s.bytes == sizeof(game_swing::Settings),
               "web lines on in a new packet, or not appended");
         s.webLines = 1;
         check(game_swing::validSettings(s), "a packet with web lines refused");
@@ -27046,6 +28772,39 @@ int main() {
         s.version = 22;
         s.bytes = game_swing::settingsBytesV22;
         check(game_swing::validSettings(s), "a version 22 packet (no web tie) refused");
+    });
+    test("WEAPON PULL: on by default, a switch kept as weapon_pull, sent in swing settings version 33", [] {
+        using namespace vr_settings;
+        const auto& all = rows();
+        check(all[93].item == Item::weaponPull && std::strcmp(all[93].title, "WEAPON PULL") == 0 &&
+                  all[93].choices.empty() && all[93].place == Place::tab,
+              "WEAPON PULL: a switch in the tab, after QUICK WALK");
+        Values v;
+        check(v.weaponPull && defaultChoice(Item::weaponPull) == 1 && withTabOnly({}, "").weaponPull,
+              "the weapon pull off by default");
+        check(choose(Item::weaponPull, 0, v) && !v.weaponPull && choice(Item::weaponPull, v) == 0, "not switched off");
+        check(tabOnlyText(v).find("weapon_pull=0\n") != std::string::npos &&
+                  !withTabOnly({}, "weapon_pull=0\n").weaponPull && withTabOnly(v, "weapon_pull=1\n").weaponPull,
+              "spidy_vr.ini does not keep WEAPON PULL as weapon_pull");
+        // Beside WEB TIE on the webs' page.
+        const auto page = screens()[static_cast<size_t>(Category::webs)].items;
+        const auto at = std::find(page.begin(), page.end(), Item::weaponPull);
+        check(at != page.end() && at + 1 != page.end() && *(at + 1) == Item::webTie, "not on the webs' page");
+        // An older sender knows nothing of it: a yank takes the enemy, as it did.
+        game_swing::Settings s;
+        check(!s.weaponPull && s.version == 33 && s.bytes == sizeof(game_swing::Settings) &&
+                  offsetof(game_swing::Settings, weaponPull) == game_swing::settingsBytesV32,
+              "the weapon pull on in a new packet, or not appended");
+        s.weaponPull = 1;
+        check(game_swing::validSettings(s), "a packet with the weapon pull refused");
+        s.weaponPull = 2;
+        check(!game_swing::validSettings(s), "an invalid weapon pull switch accepted");
+        s = {};
+        s.version = 32;
+        s.bytes = game_swing::settingsBytesV32;
+        check(game_swing::validSettings(s), "a version 32 packet (no weapon pull) refused");
+        s.bytes = sizeof(game_swing::Settings);
+        check(!game_swing::validSettings(s), "version 32 at version 33's size accepted");
     });
     test("PC MEDIA: off by default, a switch after BLOW SOUNDS kept as pc_media", [] {
         using namespace vr_settings;
@@ -27199,7 +28958,7 @@ int main() {
                   "smart_anchor=0\nelastic_web=0\nsoft_release=0\nswing_assist=0\n"
                   "slingshot_speed=0\nrecording_smoothing=0\n"
                   "two_hand_zip=0\nrope_steering=0\nweb_range_m=100\nweb_speed=0\n"
-                  "flip_reprojection=0\nsteady_hud=0\nreel_haptics=0\nswing_haptics=0\n"
+                  "flip_reprojection=0\nhud_layer=1\nreel_haptics=0\nswing_haptics=0\n"
                   "pc_media=0\nsingle_hand_yank_percent=100\nweb_tie=0\nnative_run=0\nair_slingshot=0\nweb_"
                   "angle_"
                   "degrees=0\nwrist_shooters=0\n"
@@ -27208,7 +28967,7 @@ int main() {
                   "blend=100\nweb_landing_smooth=0\nweb_landing_impact_speed=24\nsteady_states=0\ncombat_"
                   "responsive=0\nspidy_run_jump=1\nforearm_aim_limit=180\npalm_shooters=0\nweb_lines=0\nair_"
                   "fists=1\ncomfort_vignette=0\nstand_on_walls=1\ncombat_lesson=0\nswing_legs=0\npump_sprint=0\n"
-                  "menu_costume=1\nphone_in_game=1\n",
+                  "quick_walk=1\nweapon_pull=1\nmenu_costume=1\nphone_in_game=1\n",
               "the defaults' text");
         Values changed = defaults;
         changed.recordingFov = 140;
@@ -29303,6 +31062,15 @@ int main() {
         check(classOf(civilian) >> 8 == game_targets::civilian, "a civilian was not one");
         check(classOf(bird) >> 8 == game_targets::neutral, "a bird was not neutral");
         check(classOf(prop) == throwable, "a throwable was not one");
+        // A weapon out of its holder's hands, by the game's own class for it or the one that derives from.
+        const std::unique_ptr<Component> gun(new DroppedWeaponGame), bat(new DroppedWeapon);
+        for (const auto* loose : {&gun, &bat}) {
+            // Its traits' bits: above them its name is one the guard's census keeps.
+            constexpr uint32_t traits = 2 * game_targets::weapon - 1;
+            const auto bits = classOf(*loose);
+            check((bits & throwable) && (bits >> 8 & traits) == game_targets::weapon && !(bits & bot),
+                  "a weapon on the floor was no prop, or no weapon");
+        }
         check(classOf(tracker) >> 8 == game_targets::webbable, "the webbing tracker was missed");
         // No class makes a device: a gun turret is one by the webbing tracker on its actor, not by its name.
         const std::unique_ptr<Component> turret(new EnemyTurret);
@@ -29311,6 +31079,200 @@ int main() {
         static const uintptr_t plain[2]{};
         check(!game_targets::classOf(base, reinterpret_cast<uintptr_t>(&plain[1])),
               "data was taken for a class");
+    });
+    test("friend or foe: the game's own table says whom the hands may aim at, not the class", [] {
+        // The game's image as far as its table of sides: only the pages written to are there.
+        constexpr uintptr_t stances = 0x7c6e490, targetData = 0x4f89f28, simpleAllegiance = 0x4f89dc0;
+        constexpr unsigned long reserve = 0x2000, commit = 0x1000, noAccess = 1, readWrite = 4, release = 0x8000;
+        const auto base = reinterpret_cast<uintptr_t>(VirtualAlloc(nullptr, 0x7c70000, reserve, noAccess));
+        check(base && VirtualAlloc(reinterpret_cast<void*>(base + 0x7c6e000), 0x2000, commit, readWrite),
+              "no room for the game's table");
+        const auto put = [](uintptr_t at, const auto& value) {
+            std::memcpy(reinterpret_cast<void*>(at), &value, sizeof(value));
+        };
+        // The hero's row, as read in the first mission: he is 1, the police 9, street thugs 13, Fisk's men 14.
+        constexpr int neutral = 0, hero = 1, friends = 4, police = 9, sable = 11, thug = 13, fisk = 14;
+        const auto sees = [&](int side, int stance) { put(base + stances + (32 + side) * 4, stance); };
+        for (const int side : {thug, fisk})
+            sees(side, 2);
+        for (const int side : {friends, police})
+            sees(side, 1);
+        std::vector<uint8_t> component(0x80), actor(0x40);
+        const auto at = reinterpret_cast<uintptr_t>(component.data());
+        const uint64_t record = reinterpret_cast<uint64_t>(actor.data());
+        const auto on = [&](int side) { put(at + 0x48, side); };
+        put(at, base + targetData);
+        put(at + 8, record);
+        game_targets::Candidate c;
+        c.kind = game_targets::Kind::bot;
+        c.record = record;
+        c.traits = game_targets::thug | game_targets::webbable;
+        c.allegiance = at;
+        using game_targets::Stance;
+        // The hero no friend of himself: no table, or not the one this build knows. As before it, the class decides.
+        on(police);
+        check(game_targets::stanceOf(base, c) == Stance::unknown && game_targets::fighting(base, c),
+              "a table that is none was believed");
+        sees(hero, 1);
+        check(game_targets::stanceOf(base, c) == Stance::friendly && !game_targets::fighting(base, c),
+              "a police officer of the thugs' class is someone to fight");
+        for (const int side : {neutral, sable, friends}) {
+            on(side);
+            check(!game_targets::fighting(base, c), "somebody on nobody's side is someone to fight");
+        }
+        for (const int side : {thug, fisk}) {
+            on(side);
+            check(game_targets::stanceOf(base, c) == Stance::hostile && game_targets::fighting(base, c),
+                  "an enemy by the game's own table is nobody to fight");
+        }
+        // The story turns Sable's agents on him: read anew each time.
+        on(sable);
+        sees(sable, 2);
+        check(game_targets::fighting(base, c), "agents who turned on the hero are still spared");
+        // Its other class says it the same way; a side past the table, another actor's component or none says nothing.
+        put(at, base + simpleAllegiance);
+        on(police);
+        check(game_targets::stanceOf(base, c) == Stance::friendly, "the plain allegiance was not read");
+        on(40);
+        check(game_targets::stanceOf(base, c) == Stance::unknown, "a side past the table was looked up");
+        on(police);
+        put(at + 8, record + 0xc0);
+        check(game_targets::stanceOf(base, c) == Stance::unknown, "another actor's side was read as his");
+        put(at + 8, record);
+        put(at, base + simpleAllegiance + 8);
+        check(game_targets::stanceOf(base, c) == Stance::unknown, "another component was read as his side");
+        c.allegiance = 0;
+        check(game_targets::stanceOf(base, c) == Stance::unknown && game_targets::fighting(base, c),
+              "a bot without a side is nobody to fight");
+        // What the scan makes of it: the officer is no enemy, but somebody the hands must not aim at; a bird is neither.
+        check(game_targets::enemy(c) && !game_targets::bystander(c), "a thug is a bystander");
+        c.traits |= game_targets::peaceful;
+        check(!game_targets::enemy(c) && game_targets::bystander(c), "an officer is an enemy, or nobody");
+        c.traits = game_targets::civilian;
+        check(!game_targets::enemy(c) && game_targets::bystander(c), "a civilian is an enemy, or nobody");
+        c.traits = game_targets::neutral | game_targets::peaceful;
+        check(!game_targets::enemy(c) && !game_targets::bystander(c), "a bird is a bystander");
+        c.kind = game_targets::Kind::pedestrian;
+        c.traits = 0;
+        check(!game_targets::enemy(c) && game_targets::bystander(c), "a person in the street is an enemy, or nobody");
+        c.kind = game_targets::Kind::throwable;
+        check(!game_targets::bystander(c), "a trash can is a bystander");
+        c.kind = game_targets::Kind::device;
+        check(game_targets::standing(c), "a turret does not stand");
+        c.traits = game_targets::peaceful;
+        check(!game_targets::standing(c), "a turret of the hero's side is a target");
+        VirtualFree(reinterpret_cast<void*>(base), 0, release);
+    });
+    test("an aim at a bystander: his body is met where it is, standing, kneeling or lying", [] {
+        const Vec3 hand{0, 1.3f, 0};
+        const auto toward = [&](Vec3 at) { return at - hand; };
+        const auto upright = Bystander::standing({0, 0, -5});
+        // His chest, his head and his shins, from a hand at the height of his chest.
+        for (const Vec3 at : {Vec3{0, 1.3f, -5}, Vec3{.1f, 1.7f, -5}, Vec3{-.1f, .3f, -5}}) {
+            const auto met = meets(upright, hand, toward(at), 30);
+            check(met && std::abs(*met - length(toward(at))) < .35f, "a person was missed, or met elsewhere");
+        }
+        check(!meets(upright, hand, toward({.5f, 1.3f, -5}), 30), "an aim beside him met him");
+        check(!meets(upright, hand, toward({0, 2.3f, -5}), 30), "an aim over his head met him");
+        check(!meets(upright, hand, {0, 0, 1}, 30), "an aim away from him met him");
+        check(!meets(upright, hand, {0, 0, -1}, 4), "he was met past the aim's end");
+        // An officer on one knee behind a barricade: over his head the way is free, and through where he would stand.
+        const Bystander kneeling{{0, 0, -5}, {0, .5f, -5}, {0, .85f, -4.9f}, {0, 1.15f, -4.8f}};
+        check(meets(kneeling, hand, toward({0, .9f, -5}), 30) && !meets(kneeling, hand, toward({0, 1.6f, -5}), 30),
+              "a kneeling man was met as if he stood");
+        // One who lies there, along the aim and across it.
+        const Bystander lying{{0, 0, -5}, {.9f, .1f, -5}, {1.3f, .1f, -5}, {1.7f, .1f, -5}};
+        check(meets(lying, hand, toward({1.5f, .1f, -5}), 30) && !meets(lying, hand, toward({0, 1.2f, -5}), 30),
+              "a lying man was met as if he stood");
+        const Bystander along{{0, 1.3f, -3}, {0, 1.3f, -4}, {0, 1.3f, -4.4f}, {0, 1.3f, -4.8f}};
+        const auto met = meets(along, hand, {0, 0, -1}, 30);
+        check(met && *met < 3.05f, "a body along the aim was not met at its near end");
+        check(!meets(upright, hand, {}, 30) && !meets(upright, hand, {0, 0, -1}, 0), "no aim met somebody");
+    });
+    test("an armed enemy: the weapon his helper names, where it is, while he holds it", [] {
+        // The game's image as far as its actor table: only the pages written to are there.
+        constexpr uintptr_t records = 0x7a44380, count = 0x7a4439c, helperClass = 0x3870f18;
+        constexpr unsigned long reserve = 0x2000, commit = 0x1000, noAccess = 1, readWrite = 4, release = 0x8000;
+        const auto base = reinterpret_cast<uintptr_t>(VirtualAlloc(nullptr, 0x7a46000, reserve, noAccess));
+        check(base && VirtualAlloc(reinterpret_cast<void*>(base + 0x7a44000), 0x1000, commit, readWrite),
+              "no room for the game's tables");
+        const auto put = [](uintptr_t at, const auto& value) {
+            std::memcpy(reinterpret_cast<void*>(at), &value, sizeof(value));
+        };
+        std::vector<uint8_t> table(0xc0 * 4), enemy(0x100), gun(0x100), helper(0x80);
+        const auto at = [](std::vector<uint8_t>& in) { return reinterpret_cast<uintptr_t>(in.data()); };
+        put(base + records, at(table));
+        put(base + count, 4u);
+        const auto record = [&](unsigned index, uint16_t generation, std::vector<uint8_t>& actor, Vec3 place) {
+            put(at(table) + index * 0xc0, at(actor));
+            put(at(table) + index * 0xc0 + 0x10, generation);
+            put(at(actor) + 0x30, place);
+        };
+        record(1, 5, enemy, {10, 0, -4});
+        record(2, 9, gun, {10.3f, 1.2f, -4.2f});
+        const auto hold = [&](uint32_t handle) { put(at(helper) + 0x48, handle); };
+        put(at(helper), base + helperClass);
+        put(at(helper) + 8, at(table) + 0xc0);
+        hold(9u << 20 | 2);
+        game_targets::Candidate c;
+        c.kind = game_targets::Kind::bot;
+        c.record = at(table) + 0xc0;
+        c.weaponHelper = at(helper);
+        Vec3 place{};
+        check(game_targets::armed(base, c, place) && length(place - Vec3{10.3f, 1.2f, -4.2f}) < 1e-4f,
+              "a gun in his hands was not seen, or not where it is");
+        const auto unarmed = [&](const char* why) {
+            place = {1, 2, 3};
+            check(!game_targets::armed(base, c, place) && length(place - Vec3{1, 2, 3}) == 0, why);
+        };
+        put(at(helper) + 0x4d, uint8_t{1});
+        unarmed("a gun he dropped is still in his hands");
+        put(at(helper) + 0x4d, uint8_t{0});
+        put(at(helper) + 0x4f, uint8_t{1});
+        unarmed("a weapon he never drops can be pulled");
+        put(at(helper) + 0x4f, uint8_t{0});
+        hold(8u << 20 | 2);
+        unarmed("another thing's place in the table was taken for his gun");
+        hold(9u << 20 | 7);
+        unarmed("a handle past the table was followed");
+        hold(0);
+        unarmed("no weapon at all is a weapon");
+        hold(9u << 20 | 2);
+        put(at(gun) + 0x30, Vec3{30, 1, -4});
+        unarmed("a gun across the street is in his hands");
+        put(at(gun) + 0x30, Vec3{10.3f, 1.2f, -4.2f});
+        put(at(helper) + 8, at(table));
+        unarmed("another bot's helper was read as his");
+        put(at(helper) + 8, at(table) + 0xc0);
+        put(at(helper), base + helperClass + 8);
+        unarmed("another component was read as the helper");
+        put(at(helper), base + helperClass);
+        c.weaponHelper = 0;
+        unarmed("a bot without a helper is armed");
+        c.weaponHelper = at(helper);
+        check(game_targets::armed(base, c, place), "his gun was lost on the way");
+        // One who fights with a baton in his hands, by its manager: taken away, it is nobody's.
+        std::vector<uint8_t> melee(0x80);
+        put(at(melee), base + 0x385daf0);
+        put(at(melee) + 8, at(table) + 0xc0);
+        put(at(melee) + 0x48, 9u << 20 | 2);
+        check(!game_targets::disarmed(base, c), "one without a baton's manager lost his baton");
+        c.melee = at(melee);
+        check(!game_targets::disarmed(base, c), "a baton in his hands is gone");
+        put(at(melee) + 0x48, 0u);
+        check(game_targets::disarmed(base, c), "a baton taken from him is in his hands");
+        put(at(melee) + 0x48, 8u << 20 | 2);
+        check(game_targets::disarmed(base, c), "another thing's place in the table was taken for his baton");
+        put(at(melee) + 8, at(table));
+        check(!game_targets::disarmed(base, c), "another bot's manager was read as his");
+        put(at(melee) + 8, at(table) + 0xc0);
+        put(at(melee), base + 0x385daf0 + 8);
+        check(!game_targets::disarmed(base, c), "another component was read as the manager");
+        put(at(melee), base + 0x385daf0);
+        c.kind = game_targets::Kind::throwable;
+        check(!game_targets::disarmed(base, c), "a prop lost its baton");
+        unarmed("a prop is armed");
+        VirtualFree(reinterpret_cast<void*>(base), 0, release);
     });
     test("a thug waiting for his wave or knocked out is nobody to fight", [] {
         const auto base = reinterpret_cast<uintptr_t>(&__ImageBase);
@@ -29567,18 +31529,41 @@ int main() {
         // The eyes stay as rendered: the overlay's views must match the image.
         check(shown.eyes == f.eyes && length(fr::eyesMiddle(shown) - middle) < 1e-3f, "the eyes were turned");
     });
-    test("the steadier-HUD probe snapshots now and then and reads back only 8-bit colour", [] {
+    test("the HUD's panel is looked at now and then, a few rows of it, and only 8-bit colour", [] {
         using namespace spidy::hud_capture;
-        check(snapshotDue(100, 0, false), "no first snapshot");
-        check(!snapshotDue(100 + snapshotMs - 1, 100, true) && snapshotDue(100 + snapshotMs, 100, true),
-              "snapshots not every few seconds");
-        {
-            // An empty panel is told from one with a little on it (the stale-texture reports: all alpha 0).
-            std::vector<uint8_t> panel(64 * 4 * 12, 0);
-            check(!anyAlpha(panel.data(), 64, 12, 64 * 4), "an empty panel had alpha");
-            panel[(3 * 64 + 10) * 4 + 3] = 255; // row 3, column 10: on the grid
-            check(anyAlpha(panel.data(), 64, 12, 64 * 4), "a panel with a mark was empty");
+        check(due(100, 0, lookMs, false), "no first look");
+        check(!due(100 + lookMs - 1, 100, lookMs, true) && due(100 + lookMs, 100, lookMs, true),
+              "looks not every second");
+        // A look costs the same in every window, and the rows taken span the whole panel.
+        for (const uint32_t height : {64u, 90u, 91u, 720u, 1080u, 1440u, 1600u, 2160u, 4320u}) {
+            for (const uint32_t most : {lookRows, pictureRows}) {
+                const auto apart = rowsApart(height, most), rows = rowsTaken(height, apart);
+                check(rows && rows <= most && (rows - 1) * apart < height && rows * apart >= height,
+                      "rows outside the panel, or not all of it looked at");
+                check(height <= most ? apart == 1 && rows == height : rows > most / 2, "more or fewer rows than it takes");
+            }
         }
+        check(rowsApart(1080, lookRows) == 12 && rowsApart(2160, lookRows) == 24, "a text line may be missed");
+        {
+            // An empty panel is told from one with a little on it (the stale-texture reports: all alpha 0). The
+            // rows may lie further apart than they are long, as the GPU hands them back.
+            constexpr uint32_t pitch = 64 * 4 + 32;
+            std::vector<uint8_t> panel(pitch * 12, 0);
+            for (uint32_t y = 0; y < 12; ++y)
+                std::fill_n(panel.begin() + y * pitch + 64 * 4, 32, uint8_t{255}); // between the rows: not looked at
+            check(covered(panel.data(), 64, 12, pitch) == 0, "an empty panel was covered");
+            panel[3 * pitch + 12 * 4 + 3] = 1; // row 3, column 12: one pixel of those looked at
+            near(covered(panel.data(), 64, 12, pitch), 1.f / (12 * 16), 1e-6f);
+            std::fill(panel.begin(), panel.end(), uint8_t{255});
+            check(covered(panel.data(), 64, 12, pitch) == 1 && covered(panel.data(), 0, 12, pitch) == 0,
+                  "a full panel was not, or none had something on it");
+        }
+        // Alive by a barrier or by a drawing, whichever came last. While the layer shows, only the drawings go
+        // on (December 31: judged by barriers alone the HUD blinked away for .28 s every 2.5 s).
+        check(!stale(5000, 5000 - staleMs, 0) && stale(5001, 5000 - staleMs, 0), "stale by its barriers too early");
+        check(!stale(60000, 1000, 59990) && !stale(60000, 59990, 1000), "a panel still drawn was given up");
+        check(stale(60000, 1000, 60000 - staleMs - 1), "a panel no longer drawn was kept");
+        check(!stale(60000, 60005, 0) && !stale(60000, 0, 60005), "a sign newer than the clock's reading");
         bool swap{};
         check(readableBytes(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, swap) == 4 && !swap, "RGBA not read");
         check(readableBytes(DXGI_FORMAT_B8G8R8A8_UNORM, swap) == 4 && swap, "BGRA not swapped");
@@ -29629,6 +31614,51 @@ int main() {
                                     1920, 1080)
                        .valid,
               "a layer without a panel");
+    });
+    // The window shows one eye and the layer is not in it: it is laid on where that eye sees it (the review,
+    // January 1: with STEADY HUD on, whoever recorded the window had no HUD).
+    test("steady HUD: the window finds the layer where the eye sees it", [] {
+        const Vec3 head{.3f, 1.7f, -.4f};
+        const Quat facing = Quat::yaw(.5f) * Quat::around({1, 0, 0}, -.2f);
+        const auto q = steady_hud::quad(head, facing, native_hud::halfWidth(2), 2, 1920, 1080);
+        // An eye beside the head's middle, turned a little further than the panel is, with a lens like a Quest 3's.
+        const Pose eye{head + Quat::yaw(.7f).rotate({-.032f, 0, 0}),
+                       Quat::yaw(.7f) * Quat::around({1, 0, 0}, .1f) * Quat::around({0, 0, 1}, .05f)};
+        const std::array<float, 4> lens{-1.3723f, .8385f, .9657f, -1.4284f};
+        const auto on = steady_hud::onEye(q, eye, lens);
+        check(on.valid, "the eye sees no layer");
+        const auto at = [&](const steady_hud::OnEye& o, float u, float v) {
+            const auto of = [&](const std::array<float, 3>& row) { return row[0] * u + row[1] * v + row[2]; };
+            return std::array<float, 3>{of(o.across) / of(o.depth), of(o.down) / of(o.depth), of(o.depth)};
+        };
+        // Places of the texture, through the room and the eye's lens onto its picture, and back.
+        const Vec3 right = q.pose.orientation.rotate({1, 0, 0}), up = q.pose.orientation.rotate({0, 1, 0});
+        for (const auto [u, v] : {std::pair{0.f, 0.f}, {1.f, 0.f}, {0.f, 1.f}, {1.f, 1.f}, {.5f, .5f}, {.2f, .7f}}) {
+            const Vec3 place = q.pose.position + right * ((u - .5f) * q.width) + up * ((.5f - v) * q.height);
+            const Vec3 seen = eye.orientation.conjugate().rotate(place - eye.position);
+            check(seen.z < 0, "the panel is not ahead of this eye");
+            const float x = (seen.x / -seen.z - lens[0]) / (lens[1] - lens[0]),
+                        y = (lens[2] - seen.y / -seen.z) / (lens[2] - lens[3]);
+            const auto found = at(on, x, y);
+            check(found[2] > 0, "a place ahead taken for one behind");
+            near(found[0], u, 1e-3f);
+            near(found[1], v, 1e-3f);
+        }
+        // Looking the other way the panel is behind: no place of the picture has it.
+        const Pose away{eye.position, eye.orientation * Quat::yaw(3.14159265f)};
+        const auto behind = steady_hud::onEye(q, away, lens);
+        for (float u = 0; u <= 1; u += .125f)
+            for (float v = 0; v <= 1; v += .125f) {
+                const auto found = at(behind, u, v);
+                check(!behind.valid || found[2] <= 0 || found[0] < 0 || found[0] > 1 || found[1] < 0 || found[1] > 1,
+                      "a panel behind the eye shown");
+            }
+        // From behind the panel, or without one, or through no lens: nothing.
+        const Pose beyond{q.pose.position + q.pose.orientation.rotate({0, 0, -1}), eye.orientation};
+        check(!steady_hud::onEye(q, beyond, lens).valid && !steady_hud::onEye({}, eye, lens).valid &&
+                  !steady_hud::onEye(q, eye, {0, 0, 0, 0}).valid &&
+                  !steady_hud::onEye(q, {{std::numeric_limits<float>::quiet_NaN(), 0, 0}, {}}, lens).valid,
+              "a layer that is not to be seen has a place");
     });
     test("steady HUD: a copy shows only while the game's pairs keep coming", [] {
         using steady_hud::holdMs;

@@ -13,6 +13,14 @@ using namespace spidy;
 using namespace spidy::game_targets;
 namespace {
 constexpr uintptr_t registryTable = 0x7a44320, registryCount = 0x7a44340;
+// The actor records actor handles index, and the class that has a bot's weapon.
+constexpr uintptr_t actorRecords = 0x7a44380, actorRecordCount = 0x7a4439c, weaponDropHelper = 0x3870f18;
+// And the one that has a hand-to-hand weapon (BotMeleeWeaponManager).
+constexpr uintptr_t meleeWeaponManager = 0x385daf0;
+// The two classes that say whose side an actor is on, the game's table of
+// what each side is to each other one, and the hero's own side (stanceOf).
+constexpr uintptr_t targetData = 0x4f89f28, simpleAllegiance = 0x4f89dc0, stances = 0x7c6e490;
+constexpr uint32_t sides = 32, heroSide = 1;
 bool read(uintptr_t p, void* out, size_t n) {
     __try {
         if (p < 0x10000)
@@ -49,12 +57,12 @@ constexpr uint32_t trait(Trait t) {
 // moves him (bit 0: no kind is 0).
 constexpr uint32_t heldState = 1u << 0, downState = 1u << 5, healthClass = 1u << 6, botHealthClass = 1u << 7;
 // The game's webbed-up state (game_targets::cocooned). No kind or trait has
-// the top bit: the traits end at bit 24.
+// the top bit: the classes' traits end at bit 25 (peaceful is no class's).
 constexpr uint32_t webbedState = 1u << 31;
 // The game's own stuck-to-a-surface state (game_targets::wallStuck), a down one.
 constexpr uint32_t wallStuckState = 1u << 30, stateBits = webbedState | wallStuckState;
 // Enemy types: the class's own name tells of combat (tellsCombat): its name is kept for the guard's census.
-// Above every trait (trait(guardEngaged), the highest, is bit 24) and below the two state bits.
+// Above every trait (trait(weapon), the highest, is bit 25) and below the two state bits.
 constexpr uint32_t combatClass = 1u << 29;
 // The class's own name is a Behavior one (guards::isBehavior): its name is kept for the guard's census too.
 constexpr uint32_t behaviorClass = 1u << 28;
@@ -97,6 +105,7 @@ uint32_t guardBits(const char* decorated) {
 }
 constexpr Rule rules[] = {
     {".?AVThrowableHelper@@", marker(Kind::throwable)},
+    {".?AVDroppedWeapon@@", marker(Kind::throwable) | trait(weapon)},
     {".?AVBotMoverManager@@", marker(Kind::bot)},
     {".?AVPedestrianMover@@", marker(Kind::pedestrian)},
     {".?AVHoverMoverManager@@", trait(hover)},
@@ -249,7 +258,7 @@ bool game_targets::scan(uintptr_t base, uint32_t kinds, std::vector<Candidate>& 
     int32_t count{};
     if (!table || !read(base + registryCount, &count, 4) || count <= 0 || count > 0x100000)
         return false;
-    std::unordered_map<uint64_t, uint64_t> physics, machines, healths;
+    std::unordered_map<uint64_t, uint64_t> physics, machines, healths, helpers, melees, allegiances;
     std::unordered_map<uint64_t, uint32_t> traits;
     // The component the game webs an actor up with, by its actor.
     struct Tracker {
@@ -297,6 +306,16 @@ bool game_targets::scan(uintptr_t base, uint32_t kinds, std::vector<Candidate>& 
         }
         if (head.vtable - base >= size)
             continue;
+        // Read as a class too: the guard's census keeps its name.
+        if (head.vtable == base + weaponDropHelper)
+            helpers[head.record] = entry.address;
+        if (head.vtable == base + meleeWeaponManager)
+            melees[head.record] = entry.address;
+        // As the game looks for them (2114d70): the TargetData goes first.
+        if (head.vtable == base + targetData)
+            allegiances[head.record] = entry.address;
+        else if (head.vtable == base + simpleAllegiance)
+            allegiances.emplace(head.record, entry.address);
         const uint32_t bits = lookup(base, head.vtable);
         // The census's names (classesLock keeps them until the scan's end, where they are joined).
         if (bits & combatClass)
@@ -335,6 +354,17 @@ bool game_targets::scan(uintptr_t base, uint32_t kinds, std::vector<Candidate>& 
             c.traits = t->second;
         if (const auto h = healths.find(c.record); h != healths.end())
             c.health = h->second;
+        if (const auto w = helpers.find(c.record); w != helpers.end())
+            c.weaponHelper = w->second;
+        if (const auto w = melees.find(c.record); w != melees.end())
+            c.melee = w->second;
+        if (const auto a = allegiances.find(c.record); a != allegiances.end())
+            c.allegiance = a->second;
+        if (c.kind == Kind::bot || c.kind == Kind::device) {
+            const auto stance = stanceOf(base, c);
+            if (stance == Stance::friendly || (stance == Stance::neutral && c.kind == Kind::bot))
+                c.traits |= peaceful;
+        }
     }
     // The bots' combat classes, joined, for the guard's census line (a name once each), and their Behavior
     // classes.
@@ -483,6 +513,20 @@ bool game_targets::inPlay(const Candidate& c) {
     uint8_t stated{};
     return !c.machine || (read(c.machine + 0x80, &stated, 1) && stated && pointer(c.machine + 0x70));
 }
+Stance game_targets::stanceOf(uintptr_t base, const Candidate& c) {
+    const auto its = pointer(c.allegiance);
+    uint32_t side{}, own{}, stance{};
+    if (!c.allegiance || (its != base + targetData && its != base + simpleAllegiance) ||
+        pointer(c.allegiance + 8) != c.record || !read(c.allegiance + 0x48, &side, 4) || side >= sides ||
+        !read(base + stances + (heroSide * sides + heroSide) * 4ull, &own, 4) || own != 1 ||
+        !read(base + stances + (heroSide * sides + side) * 4ull, &stance, 4) || stance > 2)
+        return Stance::unknown;
+    return static_cast<Stance>(stance);
+}
+bool game_targets::bystander(const Candidate& c) {
+    return c.kind == Kind::pedestrian ||
+           (c.kind == Kind::bot && !enemy(c) && !(c.traits & neutral) && inPlay(c));
+}
 bool game_targets::up(uintptr_t base, const Candidate& c) {
     float points{};
     if (c.kind != Kind::bot || !inPlay(c) || (health(c, points) && points <= 0))
@@ -524,9 +568,51 @@ bool game_targets::inRunningState(uintptr_t base, const Candidate& c) {
     std::string name;
     return stateName(base, c, name) && guards::runningState(name);
 }
+namespace {
+// The actor a handle names (its object, which has its place), 0 for one that is gone.
+uintptr_t actorOf(uintptr_t base, uint32_t handle) {
+    const uint32_t index = handle & 0xfffff, generation = handle >> 20 & 0x7ff;
+    const auto records = pointer(base + actorRecords);
+    uint32_t count{};
+    uint16_t own{};
+    return generation && records && read(base + actorRecordCount, &count, 4) && index < count &&
+                   read(records + index * 0xc0ull + 0x10, &own, 2) && own == generation
+               ? pointer(records + index * 0xc0ull)
+               : 0;
+}
+} // namespace
+bool game_targets::armed(uintptr_t base, const Candidate& c, Vec3& at) {
+    // No hand is this far from its body's place (metres); a giant's is.
+    constexpr float reach = 3;
+    // WeaponDropHelper +0x48: the weapon's actor handle; the helper goes with
+    // the drop; dropped already; unknown; never dropped.
+    struct Held {
+        uint32_t weapon;
+        uint8_t goes, dropped, other, never;
+    } held{};
+    if (c.kind != Kind::bot || !c.weaponHelper || pointer(c.weaponHelper) != base + weaponDropHelper ||
+        pointer(c.weaponHelper + 8) != c.record || !read(c.weaponHelper + 0x48, &held, sizeof(held)) ||
+        held.dropped || held.never)
+        return false;
+    float weapon[16]{};
+    Vec3 feet{};
+    if (!read(actorOf(base, held.weapon), weapon, sizeof(weapon)) || !position(c, feet))
+        return false;
+    const Vec3 place{weapon[12], weapon[13], weapon[14]};
+    if (!finite(place) || length(place - feet) > (std::max)(reach, c.size.high * 1.5f))
+        return false;
+    at = place;
+    return true;
+}
+bool game_targets::disarmed(uintptr_t base, const Candidate& c) {
+    // +0x48: the weapon's actor handle. Taking it away clears it (4b5fc0).
+    uint32_t weapon{};
+    return c.kind == Kind::bot && c.melee && pointer(c.melee) == base + meleeWeaponManager &&
+           pointer(c.melee + 8) == c.record && read(c.melee + 0x48, &weapon, 4) && !actorOf(base, weapon);
+}
 bool game_targets::standing(const Candidate& c) {
     float points{};
-    return c.kind == Kind::device && !(health(c, points) && points <= 0);
+    return c.kind == Kind::device && !(c.traits & peaceful) && !(health(c, points) && points <= 0);
 }
 bool game_targets::sizeOf(uintptr_t base, uint64_t moverManager, Size& out) {
     struct Body {
@@ -583,6 +669,55 @@ bool game_targets::position(const Candidate& c, Vec3& out) {
     out = {m[12], m[13], m[14]};
     return finite(out) && length(out) < 1e6f;
 }
+namespace {
+// The game's hash of a joint's name: CRC-32 (reflected, 0xedb88320), seeded
+// with the polynomial and not inverted at its end.
+constexpr uint32_t jointHash(const char* name) {
+    uint32_t hash = 0xedb88320u;
+    for (; *name; ++name) {
+        hash ^= static_cast<uint8_t>(*name);
+        for (int bit = 0; bit < 8; ++bit)
+            hash = hash & 1 ? hash >> 1 ^ 0xedb88320u : hash >> 1;
+    }
+    return hash;
+}
+static_assert(jointHash("head") == 0x37519912u);
+} // namespace
+bool game_targets::joints(const Candidate& c, Joints& out) {
+    constexpr uint32_t names[3]{jointHash("pelvis"), jointHash("chest"), jointHash("head")};
+    constexpr unsigned most = 512;
+    // No body is this far from its actor's place (metres).
+    constexpr float reach = 6;
+    struct Joint {
+        uint64_t other;
+        uint32_t name, pad;
+    } table[most];
+    float world[16]{};
+    const auto actor = pointer(c.record);
+    const auto skeleton = pointer(pointer(actor + 0x88) + 0x200), pose = pointer(actor + 0xd8);
+    uint16_t count{};
+    if (c.kind != Kind::bot || !actor || !skeleton || !pose || !read(actor, world, sizeof(world)) ||
+        !read(skeleton + 2, &count, sizeof(count)) || count < 3 || count > most ||
+        !read(pointer(skeleton + 8), table, count * sizeof(Joint)))
+        return false;
+    Vec3 found[3]{};
+    unsigned have{};
+    for (unsigned i = 0; i < count && have != 7; ++i)
+        for (unsigned n = 0; n < 3; ++n)
+            if (table[i].name == names[n] && !(have >> n & 1)) {
+                Vec3 at{};
+                if (!read(pose + i * 64ull + 48, &at, sizeof(at)) || !finite(at) || length(at) > reach)
+                    return false;
+                found[n] = Vec3{at.x * world[0] + at.y * world[4] + at.z * world[8] + world[12],
+                                at.x * world[1] + at.y * world[5] + at.z * world[9] + world[13],
+                                at.x * world[2] + at.y * world[6] + at.z * world[10] + world[14]};
+                have |= 1u << n;
+            }
+    if (have != 7 || !finite(found[0]) || !finite(found[1]) || !finite(found[2]))
+        return false;
+    out = {found[0], found[1], found[2]};
+    return true;
+}
 bool game_targets::health(const Candidate& c, float& out) {
     float points{};
     if (!c.health || !read(c.health + 0x88, &points, sizeof(points)) || !std::isfinite(points))
@@ -638,9 +773,12 @@ void Watch::stop() {
     if (thread_.joinable())
         thread_.join();
 }
-uint64_t Watch::current(std::vector<Candidate>& out) const {
+uint64_t Watch::current(std::vector<Candidate>& out, uint32_t kinds) const {
     std::lock_guard lock(lock_);
-    out = list_;
+    out.clear();
+    for (const auto& c : list_)
+        if (kinds >> static_cast<unsigned>(c.kind) & 1)
+            out.push_back(c);
     return scans_;
 }
 void Watch::run() {

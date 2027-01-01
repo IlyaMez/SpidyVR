@@ -23,14 +23,19 @@ using Rebuild = void (*)(void*, void*);
 using RebuildAsset = void (*)(void*, void*, uintptr_t);
 using ModelOverride = uintptr_t (*)(void*);
 using SetVelocity = void (*)(void*, uint32_t, const float*, int);
+using SetProperties = void (*)(void*, uint32_t, uint16_t);
+using SetFilter = void (*)(void*, uint32_t, uint32_t, int);
 using SetMatrix = void (*)(void*, const float*, void*);
+using AttachBodies = void (*)(void*, uint32_t, const uint32_t*, int, int);
 using RequestState = bool (*)(void*, void*, void*);
 using MakeParams = void* (*)(void*);
 using StateType = void* (*)();
 constexpr uintptr_t preCollideRva = 0x2e54300, setFreebodyRva = 0x1810530, setModeRva = 0x1835780,
                     rebuildRva = 0x1830930, rebuildAssetRva = 0x1834b70, modelOverrideRva = 0x1776050,
-                    setVelocityRva = 0x2e48b80, setSpinRva = 0x2e48830, setMatrixRva = 0x191c0e0,
-                    requestStateRva = 0x20e51c0, flungParamsRva = 0x556040, flungTypeRva = 0x300440;
+                    setVelocityRva = 0x2e48b80, setSpinRva = 0x2e48830, setPositionRva = 0x2e49cb0,
+                    setPropertiesRva = 0x2e49630, setFilterRva = 0x2e489f0, setMatrixRva = 0x191c0e0,
+                    requestStateRva = 0x20e51c0, flungParamsRva = 0x556040, flungTypeRva = 0x300440,
+                    attachRva = 0x2e4f970;
 constexpr uintptr_t worldGlobal = 0x78939e8, physicsGlobal = 0x609a570, recordTable = 0x1ea98,
                     physicsComponent = 0x3d0a460, actorTable = 0x7a436e8, actorCount = 0x7a43704,
                     registryTable = 0x7a44320, registryCount = 0x7a44340, stateMachine = 0x4f843d0,
@@ -55,9 +60,28 @@ using AddStatus = void (*)(void*, float, int32_t, float, float);
 constexpr uintptr_t findInTableRva = 0x16799a0, findInListRva = 0x167ab40, attackResponses = 0x6c74b40,
                     attackResponsesName = 0x3836df0;
 using FindComponent = uintptr_t (*)(void*, const void*);
-constexpr uint16_t debris = 3; // the mode the game's own throws use
+// A bot's weapon (native_bodies::disarm): the game's drop, the class of the
+// helper it is a method of, the types of the components it needs - the
+// weapon's own, the two managers that hold weapons (it asks the one for the
+// weapon's kind without looking whether the bot has it) - and of the two the
+// weapon has once it is loose.
+constexpr uintptr_t dropWeaponRva = 0x5bb3d0, weaponDropHelper = 0x3870f18, botWeapon = 0x6cb8df0,
+                    gunManager = 0x6cfffa0, meleeManager = 0x6cb8ff0, droppedWeapon = 0x6d00090,
+                    physicsType = 0x7813150;
+using DropWeapon = void (*)(void*, const Vec3*, bool);
+// The mode the game's own throws use, and that of a loose body it puts back in
+// its place (a checkpoint, a challenge tried again).
+constexpr uint16_t debris = 3, putBack = 0;
+// The mode of the game's debris that meets nothing. A body's mode is also the
+// type in its collision filter (+0x6c, bits 12 to 15), and the table at the
+// filter's +0x30 says which types meet: debris meets what is fixed.
+constexpr uint32_t meetsNothing = 4;
 constexpr int activate = 0;    // hknpActivationMode::ACTIVATE
+constexpr int rebuildMass = 0; // hknpWorld::attachBodies: the joined motion's mass is made anew
 constexpr unsigned maxSystemBodies = 16;
+// How far a prop only just freed is lifted off its floor (liftOff), and the
+// most of what it has sunk since that is given back with it.
+constexpr float offFloor = .08f, mostSunk = .3f;
 // A freed prop stays watched this long after the web last moved it.
 constexpr uint64_t followMs = 30000;
 // A prop let go of is kept in real time until it has lain still this long
@@ -66,6 +90,9 @@ constexpr uint64_t followMs = 30000;
 constexpr float restSeconds = .3f, restSpeed = .3f, restSpin = 1, maxFlight = 20;
 // No body Spidy moves goes faster than this.
 constexpr float maxSpeed = 45;
+// Havok's own motion properties for a body that moves (hknpMotionPropertiesId's
+// preset): the world's gravity, no damping, 200 m/s at most.
+constexpr uint16_t ordinaryMotion = 1;
 PreCollide original{};
 void* hook{};
 bool hooked{};
@@ -109,6 +136,18 @@ constexpr unsigned damageSlots = 16;
 PendingDamage pendingDamage[damageSlots];
 unsigned pendingDamages{};
 uint64_t nextTicket{}, issuedTicket{};
+// Weapons asked out of their holders' hands: `result` as disarmed() gives it.
+struct Disarm {
+    uint64_t ticket{}, record{}, helper{};
+    Vec3 velocity{};
+    int result{};
+    Weapon weapon{};
+};
+Disarm disarms[4];
+uint64_t nextDisarm{};
+// The game's drop, and Havok's joining of bodies, are the code this build
+// knows (start()).
+bool dropKnown{}, attachKnown{};
 // A prop the web freed: its root body as the latest step found it.
 struct Followed {
     uint64_t actor{}, component{}, until{};
@@ -124,13 +163,44 @@ struct Followed {
     // after the web, until it rests. Seconds flying free, and lying still.
     bool owned{};
     float flying{}, resting{};
+    // Freed by Spidy and not yet lifted off the floor it stood on (liftOff),
+    // and how high its primary body stood on it.
+    bool standing{};
+    float height{};
+    // A bit for each of its bodies that goes through everything (pass), and the
+    // type each had before.
+    uint32_t passed{};
+    uint8_t types[maxSystemBodies]{};
     // Steps the rebuilt prop has rested since the game started moving its
     // instance after its body. The game takes the offset between the two
     // once, at its first sync: moved before then, the prop was drawn 5 m
     // from where its body was held.
     uint32_t settled{};
+    // The body its others are joined to (join).
+    uint32_t joined{};
 };
 Followed followed[16];
+// The prop's place among them, a new one where it has none (lock held).
+Followed& followedOf(uint64_t actor, uint64_t component, uint64_t now) {
+    Followed* f{};
+    for (auto& candidate : followed)
+        if (candidate.actor == actor)
+            f = &candidate;
+    for (auto& candidate : followed)
+        if (!f && !candidate.actor)
+            f = &candidate;
+    if (!f) { // the longest unmoved gives way
+        f = &followed[0];
+        for (auto& candidate : followed)
+            if (candidate.until < f->until)
+                f = &candidate;
+        *f = {};
+    }
+    if (!f->actor)
+        *f = {actor, component};
+    f->until = now + followMs;
+    return *f;
+}
 Counters totals{};
 // Real time per physics step, smoothed over a few steps; the world's time in
 // it (real time at the game's time scale: its own slow motions, and Spidy's);
@@ -211,6 +281,17 @@ uintptr_t resolved(uint32_t handle) {
                ? pointer(entries + index * 16ull)
                : 0;
 }
+// The actor record a handle names, as the game resolves one (15a0560); 0 when
+// it names none now.
+uintptr_t recordOf(uint32_t handle) {
+    const auto records = pointer(base + actorRecords);
+    const auto record = records + (handle & 0xfffff) * 0xc0ull;
+    const uint32_t generation = handle >> 20 & 0x7ff;
+    return generation && records && (handle & 0xfffff) < value<uint32_t>(base + actorRecordCount) &&
+                   value<uint16_t>(record + 0x10) == generation
+               ? record
+               : 0;
+}
 uintptr_t componentOf(uintptr_t record, uintptr_t type) {
     const bool hashed = value<uint16_t>(record + 0x88) != 0;
     __try {
@@ -285,6 +366,42 @@ bool registered(uintptr_t component, uintptr_t vtable, uintptr_t record) {
     return component && resolved(value<uint32_t>(component + 0x14)) == component &&
            pointer(component) == base + vtable && pointer(component + 8) == record;
 }
+// Takes his weapon out of a bot's hands (native_bodies::disarm).
+bool disarmNow(const Disarm& d, Weapon& out) {
+    // Dropped already, or one he never drops.
+    if (!actorHandle(d.record) || !registered(d.helper, weaponDropHelper, d.record) ||
+        value<uint8_t>(d.helper + 0x4d) || value<uint8_t>(d.helper + 0x4f))
+        return false;
+    const auto weapon = recordOf(value<uint32_t>(d.helper + 0x48));
+    const auto held = weapon ? componentOf(weapon, botWeapon) : 0;
+    // The weapon's config: its kind (1 to 7 and 12 are guns, 4b5900).
+    const auto config = held ? pointer(pointer(held + 0x40) + 0x10) : 0;
+    if (!config)
+        return false;
+    const auto kind = value<uint32_t>(config + 0x2e8);
+    const bool gun = (kind >= 1 && kind <= 7) || kind == 12;
+    if (!componentOf(d.record, gun ? gunManager : meleeManager))
+        return false;
+    // Real velocity to physics time, as everything here.
+    const Vec3 velocity = limited(d.velocity, maxSpeed) / scale;
+    // The bot's arms are told of it at once, not a quarter of a second later,
+    // as when the game's own blasts disarm him.
+    const uint8_t now = 1;
+    write(d.helper + 0x61, &now, 1);
+    __try {
+        reinterpret_cast<DropWeapon>(base + dropWeaponRva)(reinterpret_cast<void*>(d.helper), &velocity,
+                                                           false);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    out.record = weapon;
+    out.actor = pointer(weapon);
+    out.component = componentOf(weapon, droppedWeapon);
+    out.vtable = pointer(out.component);
+    out.handle = value<uint32_t>(out.component + 0x14);
+    out.physics = componentOf(weapon, physicsType);
+    return out.actor && out.component && out.physics && resolved(out.handle) == out.component;
+}
 // The actor's PhysicsComponent, still registered on it.
 bool liveComponent(uintptr_t component, uintptr_t actor) {
     const auto record = pointer(component + 8);
@@ -327,6 +444,15 @@ Vec3 gravityOf(uintptr_t world, uintptr_t motion) {
     if (entries && properties != 0xffff)
         read(entries + properties * 0x70ull + 8, &factor, sizeof(factor));
     return std::isfinite(factor) && finite(g) ? g * factor : Vec3{};
+}
+// The fastest a step leaves a motion with these properties, in physics time
+// (hknpMotionProperties +0x10).
+float topSpeed(uintptr_t world, uint16_t properties) {
+    const auto entries = pointer(pointer(world + 0xa20) + 0x30);
+    float top = maxSpeed * 20;
+    if (entries && properties != 0xffff)
+        read(entries + properties * 0x70ull + 0x10, &top, sizeof(top));
+    return top;
 }
 // A motion's angular velocity about world axes: it keeps it about its body's
 // axes (+0x50), turned by its orientation (+0x10, x y z w), as
@@ -375,22 +501,151 @@ Body rootBody(uintptr_t world, uintptr_t actor, const Body& primary) {
     const auto b = body(world, value<uint32_t>(pointer(system + 0x28) + root * 4ull));
     return b.valid ? b : primary;
 }
-// As the game's own throw: free, then debris. Then build it again in that
-// mode, so it gets the keyframe record its instance follows by. All three are
-// record changes the next flush applies, before the next step.
-void freeProp(Followed& f, uint32_t handle) {
+// As the game's own throw: free, then debris: record changes the next flush
+// applies, before the next step. A static prop is then built again in that
+// mode, which gives it the keyframe record its instance follows by. One that
+// has its record (`follows`: the throwables inside buildings, which wait as
+// bodies their actors move) must not be: the flush drops that record before it
+// builds, and with it takes the mode back to that of a body its actor moves.
+// Until December 31 every throwable in the first mission's building stayed
+// where it was, whatever pulled at it.
+void freeProp(Followed& f, uint32_t handle, bool follows) {
     const auto physics = reinterpret_cast<void*>(records());
     reinterpret_cast<SetFreebody>(base + setFreebodyRva)(reinterpret_cast<void*>(f.component));
     reinterpret_cast<SetMode>(base + setModeRva)(physics, handle, debris, -1);
+    f.freed = true;
+    ++totals.frees;
+    if (follows)
+        return;
     const auto actor = reinterpret_cast<void*>(f.actor);
     if (value<int16_t>(f.actor + 0xb6) < 0)
         reinterpret_cast<Rebuild>(base + rebuildRva)(physics, actor);
     else
         reinterpret_cast<RebuildAsset>(base + rebuildAssetRva)(
             physics, actor, reinterpret_cast<ModelOverride>(base + modelOverrideRva)(actor));
-    f.freed = true;
-    ++totals.frees;
     ++totals.rebuilds;
+}
+// Makes the bodies of a prop one. The city's trash cans are two: the can and
+// the ring round its top, each free to go its own way, and the game draws the
+// whole of it from the ring. Let go of, a can went into the street up to its
+// ring, the only part of it the street held, while its other body flew off
+// unseen and lay about for things to bump into (January 1). Joined
+// (hknpWorld::attachBodies), they share one motion, with the mass and the
+// centre of both; and the game takes them out of the world as it does any.
+void join(uintptr_t world, uintptr_t actor, const Body& drawn) {
+    const auto system = pointer(actor + 0xe0);
+    const auto count = value<uint32_t>(system + 0x30);
+    uint32_t ids[maxSystemBodies]{}, others[maxSystemBodies]{};
+    int found{};
+    if (!attachKnown || !system || count < 2 || count > maxSystemBodies ||
+        !read(pointer(system + 0x28), ids, count * 4ull))
+        return;
+    for (uint32_t i = 0; i < count; ++i)
+        if (const auto b = body(world, ids[i]); dynamic(b) && b.id != drawn.id && b.motion != drawn.motion)
+            others[found++] = b.id;
+    if (!found)
+        return;
+    reinterpret_cast<AttachBodies>(base + attachRva)(reinterpret_cast<void*>(world), drawn.id, others, found,
+                                                     rebuildMass);
+    ++totals.joined;
+}
+Vec3 placeOf(uintptr_t world, const Body& b) {
+    Vec3 place{};
+    read(pointer(world + 0x28) + (b.id & 0xffffff) * 0xc0ull + 0x30, &place, sizeof(place));
+    return place;
+}
+// A prop just freed, off what it stands on. The game stands its props at the
+// very height of the floor, whose collision is a sheet
+// without thickness: a prop's base is as often a hair under that sheet as over
+// it, and then Havok holds it there from the wrong side, pushing it back down at
+// every step whatever velocity it is given. Of the trash cans in the first
+// mission's building some flew to the hand while others of the same model never
+// moved; one that had stayed through a dozen yanks came as soon as it was raised
+// by 6 cm (December 31). Every body by the same height, each motion once.
+//
+// A prop only just freed is not moved before the game has taken it over
+// (settled, below): it is kept hanging where it stands that long, `up` 0. Left to
+// itself it fell through that sheet in those steps, and the lift came too late.
+void liftOff(uintptr_t world, uintptr_t actor, uint32_t motionCount, float up, float dt) {
+    const auto system = pointer(actor + 0xe0);
+    const auto count = std::min(value<uint32_t>(system + 0x30), maxSystemBodies);
+    uint32_t ids[maxSystemBodies]{}, moved[maxSystemBodies]{};
+    unsigned done{};
+    if (!system || !count || !read(pointer(system + 0x28), ids, count * 4ull))
+        return;
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto b = body(world, ids[i]);
+        if (!dynamic(b) || b.motion >= motionCount ||
+            std::find(moved, moved + done, b.motion) != moved + done)
+            continue;
+        moved[done++] = b.motion;
+        const Vec3 at = placeOf(world, b);
+        // Against the gravity this step will add.
+        const Vec3 hang =
+            up > 0 ? Vec3{} : gravityOf(world, pointer(world + 0x148) + b.motion * 0x80ull) * -dt;
+        if (!finite(at) || !finite(hang))
+            continue;
+        alignas(16) const float place[4] = {at.x, at.y + up, at.z, 0};
+        alignas(16) const float still[4] = {hang.x, hang.y, hang.z, 0}, none[4]{};
+        const auto w = reinterpret_cast<void*>(world);
+        if (up > 0)
+            reinterpret_cast<SetVelocity>(base + setPositionRva)(w, b.id, place, activate);
+        reinterpret_cast<SetVelocity>(base + setVelocityRva)(w, b.id, still, activate);
+        reinterpret_cast<SetVelocity>(base + setSpinRva)(w, b.id, none, activate);
+    }
+}
+// Lets a prop through everything while a yank brings it (TargetCommand::through),
+// or ends that. Props stand against walls and pillars as loosely as on floors,
+// and those are sheets too: a trash can in the first mission's lobby stands a
+// hand's breadth inside a pillar, and yank after yank left it there (December
+// 31). Let through for the first .8 m only, one yanked past a bus stop turned
+// solid inside its frame, and hung there (January 1).
+void pass(uintptr_t world, Followed& f, bool through) {
+    const auto system = pointer(f.actor + 0xe0);
+    const auto count = std::min(value<uint32_t>(system + 0x30), maxSystemBodies);
+    uint32_t ids[maxSystemBodies]{}, waiting{};
+    if (!system || !count || !read(pointer(system + 0x28), ids, count * 4ull))
+        return;
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto b = body(world, ids[i]);
+        const auto filter = value<uint32_t>(pointer(world + 0x28) + (b.id & 0xffffff) * 0xc0ull + 0x6c);
+        const uint32_t type = filter >> 12 & 15, bit = 1u << i;
+        const bool passing = type == meetsNothing && f.passed & bit;
+        // One that is not loose just now has its type back once it is.
+        if (!dynamic(b))
+            waiting |= passing ? bit : 0u;
+        if (!dynamic(b) || !(through ? type == debris || type == putBack : passing))
+            continue;
+        if (through)
+            f.types[i] = static_cast<uint8_t>(type);
+        f.passed |= bit;
+        reinterpret_cast<SetFilter>(base + setFilterRva)(
+            reinterpret_cast<void*>(world), b.id,
+            (filter & 0xffff0fff) | (through ? meetsNothing : f.types[i]) << 12, 0);
+    }
+    if (!through)
+        f.passed = waiting;
+}
+// Props some yank still brings through everything (pass).
+bool passing() {
+    AcquireSRWLockShared(&lock);
+    const bool any = std::any_of(std::begin(followed), std::end(followed),
+                                 [](const Followed& f) { return f.actor && f.passed; });
+    ReleaseSRWLockShared(&lock);
+    return any;
+}
+// The last step before the hook goes (stop): those are solid again, or one would fall through the street for good.
+std::atomic<bool> closing{};
+void endPasses(uintptr_t world) {
+    if (value<uint32_t>(world + 0x9f8) != 1)
+        return;
+    AcquireSRWLockExclusive(&lock);
+    for (auto& f : followed)
+        if (uint32_t handle{}; f.actor && f.passed && liveActor(f.actor, handle))
+            pass(world, f, false);
+        else
+            f.passed = 0;
+    ReleaseSRWLockExclusive(&lock);
 }
 // The machine's driver (layer 1) when it is the local driver of BotStateFlung.
 uintptr_t flight(uintptr_t machine) {
@@ -483,6 +738,28 @@ void apply(uintptr_t world, const void* input) {
         issuedTicket = std::max(issuedTicket, last);
         ReleaseSRWLockExclusive(&lock);
     }
+    // The weapons too: gameplay's, and the game's own code.
+    for (auto& slot : disarms) {
+        AcquireSRWLockShared(&lock);
+        const Disarm asked = slot;
+        ReleaseSRWLockShared(&lock);
+        if (!asked.ticket || asked.result)
+            continue;
+        Weapon weapon{};
+        const bool loose = disarmNow(asked, weapon);
+        AcquireSRWLockExclusive(&lock);
+        if (slot.ticket == asked.ticket) {
+            slot.weapon = weapon;
+            slot.result = loose ? 1 : 2;
+        }
+        // The game has freed it already, and its body is its own a step later:
+        // nothing here is left to free. Freed and built again as a static prop
+        // is (freeProp), it lost its keyframe record, and hung in the air where
+        // the hand had held it (December 31).
+        if (loose)
+            followedOf(weapon.actor, weapon.physics, GetTickCount64()).freed = true;
+        ReleaseSRWLockExclusive(&lock);
+    }
     float dt{};
     if (!read(reinterpret_cast<uintptr_t>(input), &dt, sizeof(dt)) || !std::isfinite(dt) || dt <= 0 ||
         dt > .2f)
@@ -559,8 +836,11 @@ void apply(uintptr_t world, const void* input) {
                 slot = &s;
         auto primary = body(world, value<uint32_t>(f.actor + 0xe8));
         if (!f.freed && !dynamic(primary)) {
-            if (slot && liveComponent(f.component, f.actor))
-                freeProp(f, handle);
+            if (slot && liveComponent(f.component, f.actor)) {
+                f.standing = true;
+                f.height = placeOf(world, primary).y;
+                freeProp(f, handle, keyframed(primary));
+            }
             f.step = 0;
             continue;
         }
@@ -584,6 +864,11 @@ void apply(uintptr_t world, const void* input) {
         }
         // The snapshot: the body the game draws it from, before this step.
         const auto drawn = rootBody(world, f.actor, primary);
+        if (dynamic(drawn) && f.joined != drawn.id) {
+            join(world, f.actor, drawn);
+            f.joined = drawn.id;
+            primary = body(world, primary.id);
+        }
         f.dynamic = dynamic(drawn) && drawn.motion < motionCount;
         f.driven = false;
         // Still until the game's first syncs are done, unless the game never
@@ -591,15 +876,24 @@ void apply(uintptr_t world, const void* input) {
         const bool ready = !keyframed(primary) || f.settled > 3;
         if (f.dynamic) {
             const auto motion = motions + drawn.motion * 0x80ull;
+            const bool web = slot && ready && (slot->controlling || slot->launching);
             Vec3 velocity{};
-            read(motion, &f.centre, sizeof(Vec3));
             read(motion + 0x40, &velocity, sizeof(Vec3));
-            f.gravity = gravityOf(world, motion);
+            if (f.standing) {
+                const float sunk = f.height - placeOf(world, primary).y;
+                const float back = std::isfinite(sunk) ? std::clamp(sunk, 0.f, mostSunk) : 0;
+                liftOff(world, f.actor, motionCount, ready ? offFloor + back : 0, dt);
+                f.standing = !ready;
+                velocity = {};
+            }
+            read(motion, &f.centre, sizeof(Vec3));
             // Its real velocity: in the time of the step that gave it.
             f.measured = velocity * previousScale;
-            const bool web = slot && ready && (slot->controlling || slot->launching);
+            f.gravity = gravityOf(world, motion);
             f.owned |= web;
             const TargetCommand* law = !web ? nullptr : slot->launching ? &slot->launch : &slot->control;
+            if (const bool through = law && law->through; through || f.passed)
+                pass(world, f, through);
             const Vec3 next = limited(law ? advance(*law, f.centre, f.measured, worldStep, f.gravity)
                                           : f.measured + f.gravity * worldStep,
                                       maxSpeed);
@@ -623,6 +917,14 @@ void apply(uintptr_t world, const void* input) {
                             continue;
                         moved[done++] = b.motion;
                         const auto m = motions + b.motion * 0x80ull;
+                        // The game gives a weapon that is dropped motion
+                        // properties of its own, which let it go no faster
+                        // than 3 m/s in physics time: 9 at 90 frames a second,
+                        // whatever a yank or a throw asked for.
+                        if (topSpeed(world, value<uint16_t>(m + 0x38)) * scale < maxSpeed &&
+                            topSpeed(world, ordinaryMotion) * scale >= maxSpeed)
+                            reinterpret_cast<SetProperties>(base + setPropertiesRva)(
+                                reinterpret_cast<void*>(world), b.id, ordinaryMotion);
                         Vec3 v{};
                         read(m + 0x40, &v, sizeof(v));
                         // Real velocity to physics time; the step then adds
@@ -662,14 +964,14 @@ void apply(uintptr_t world, const void* input) {
                 }
             } else {
                 // The game's own physics, in its own time.
-                f.next = (velocity + f.gravity * dt) * scale;
+                f.next = f.standing ? Vec3{} : (velocity + f.gravity * dt) * scale;
             }
         }
         f.dt = dt;
         f.real = worldStep;
         f.step = totals.steps;
         // Long still and asleep: no longer watched.
-        if (!f.owned && now >= f.until && !(primary.flags & 8))
+        if (!f.owned && !f.passed && now >= f.until && !(primary.flags & 8))
             f = {};
     }
     totals.flying = flying;
@@ -685,8 +987,12 @@ void preCollide(void* world, const void* input) {
         }
     } guard;
     const auto address = reinterpret_cast<uintptr_t>(world);
-    if (enabled && address && address == pointer(base + worldGlobal))
-        apply(address, input);
+    if (address && address == pointer(base + worldGlobal)) {
+        if (enabled)
+            apply(address, input);
+        else if (closing)
+            endPasses(address);
+    }
     original(world, input);
 }
 // The state log (native_bodies.hpp). Optional: without its hook the rest runs.
@@ -777,6 +1083,12 @@ uint32_t native_bodies::start(uintptr_t gameBase) {
                                     0x83, 0xec, 0x20, 0x8b}) ||
             !entry(setSpinRva, {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83,
                                 0xec, 0x40, 0x8b}) ||
+            !entry(setPositionRva, {0x4c, 0x8b, 0xdc, 0x49, 0x89, 0x5b, 0x18, 0x55, 0x56, 0x57, 0x48, 0x83,
+                                    0xec, 0x70, 0x41, 0x0f}) ||
+            !entry(setPropertiesRva, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48,
+                                      0x83, 0xec, 0x20, 0x48}) ||
+            !entry(setFilterRva, {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48,
+                                  0x83, 0xec, 0x30, 0x8b}) ||
             !entry(setMatrixRva, {0x40, 0x53, 0x48, 0x83, 0xec, 0x40, 0x0f, 0x10, 0x02, 0x33, 0xc0, 0x4c,
                                   0x8b, 0xca, 0x0f, 0x10}) ||
             !entry(requestStateRva, {0x40, 0x55, 0x56, 0x57, 0x48, 0x81, 0xec, 0x70, 0x02, 0x00, 0x00, 0x49,
@@ -798,6 +1110,11 @@ uint32_t native_bodies::start(uintptr_t gameBase) {
             result = 8001;
             break;
         }
+        // Without it the webs work as they did before they took weapons.
+        dropKnown = entry(dropWeaponRva, {0x40, 0x53, 0x56, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x48, 0x81,
+                                          0xec, 0x80, 0x00, 0x00, 0x00});
+        attachKnown = entry(attachRva, {0x44, 0x89, 0x4c, 0x24, 0x20, 0x4c, 0x89, 0x44, 0x24, 0x18, 0x55,
+                                        0x53, 0x56, 0x57, 0x41, 0x54});
         if (!hooked) {
             const auto s = MH_Initialize();
             if (s != MH_OK && s != MH_ERROR_ALREADY_INITIALIZED) {
@@ -821,10 +1138,20 @@ uint32_t native_bodies::start(uintptr_t gameBase) {
         for (auto& k : sticks)
             k = {};
         stickTotals = {};
-        for (auto& f : followed)
-            f = {};
+        for (auto& f : followed) {
+            // One the last stop could not make solid again (the game was paused): the first step does.
+            Followed kept;
+            if (f.actor && f.passed) {
+                kept = {f.actor, f.component, 0, true};
+                kept.passed = f.passed;
+                std::copy(std::begin(f.types), std::end(f.types), std::begin(kept.types));
+            }
+            f = kept;
+        }
         pendingDamages = 0;
         issuedTicket = nextTicket;
+        for (auto& d : disarms)
+            d = {};
         totals = {};
         realStep = worldStep = 0;
         scale = previousScale = 1;
@@ -847,6 +1174,12 @@ uint32_t native_bodies::stop() {
     AcquireSRWLockExclusive(&lifecycle);
     enabled = false;
     uint32_t result{};
+    if (hooked && passing()) {
+        closing = true;
+        for (const auto last = GetTickCount64() + 200; passing() && GetTickCount64() < last;)
+            Sleep(2);
+        closing = false;
+    }
     if (hooked)
         if (const auto s = MH_DisableHook(hook); s != MH_OK && s != MH_ERROR_DISABLED)
             result = 8400 + s;
@@ -892,23 +1225,7 @@ bool native_bodies::drive(uint64_t actor, uint64_t component, const TargetComman
         }
     }
     // Watched from now on: freed at the next step, and its body followed.
-    Followed* f{};
-    for (auto& candidate : followed)
-        if (candidate.actor == actor)
-            f = &candidate;
-    for (auto& candidate : followed)
-        if (!f && !candidate.actor)
-            f = &candidate;
-    if (!f) { // the longest unmoved gives way
-        f = &followed[0];
-        for (auto& candidate : followed)
-            if (candidate.until < f->until)
-                f = &candidate;
-        *f = {};
-    }
-    if (!f->actor)
-        *f = {actor, component};
-    f->until = now + followMs;
+    followedOf(actor, component, now);
     ReleaseSRWLockExclusive(&lock);
     return slot != nullptr;
 }
@@ -994,6 +1311,33 @@ uint64_t native_bodies::damageIssued() {
     const auto out = issuedTicket;
     ReleaseSRWLockShared(&lock);
     return out;
+}
+uint64_t native_bodies::disarm(uint64_t record, uint64_t helper, Vec3 velocity) {
+    if (!enabled || !dropKnown || !record || !helper || !finite(velocity))
+        return 0;
+    AcquireSRWLockExclusive(&lock);
+    Disarm* slot{};
+    for (auto& d : disarms)
+        if ((!d.ticket || d.result) && (!slot || d.ticket < slot->ticket))
+            slot = &d;
+    uint64_t ticket{};
+    if (slot) {
+        ticket = ++nextDisarm;
+        *slot = {ticket, record, helper, velocity};
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return ticket;
+}
+int native_bodies::disarmed(uint64_t ticket, Weapon& out) {
+    AcquireSRWLockShared(&lock);
+    int result = 2;
+    for (const auto& d : disarms)
+        if (ticket && d.ticket == ticket) {
+            result = d.result;
+            out = d.weapon;
+        }
+    ReleaseSRWLockShared(&lock);
+    return result;
 }
 bool native_bodies::flung(uint64_t machine) {
     const auto state = pointer(machine + 0x70);

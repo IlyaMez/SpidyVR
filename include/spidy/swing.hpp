@@ -104,8 +104,9 @@ struct SwingConfig {
     // begins the game reports the body standing once more for a step (in the
     // game, October 10). A wall, not a kerb or a car: it is there mountHeight
     // above the body too. In the air the stick takes a wall within mountReach
-    // the same way, with no speed into it.
-    float mountReach = 1.3f, mountSeconds = .1f, mountHold = .5f, mountHeight = 1.2f;
+    // the same way, with no speed into it. Nor a lamp post or a pillar, which
+    // a walk just goes round: the wall goes on mountWidth to one side at least.
+    float mountReach = 1.3f, mountSeconds = .1f, mountHold = .5f, mountHeight = 1.2f, mountWidth = .35f;
     // Hand climbing (Swing::allowHandClimb): a squeeze with the palm at the
     // wall holds it only where the hand points at the wall - its aim meets
     // the wall's face within gripAim of the palm, where a web it shot would

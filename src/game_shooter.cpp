@@ -3,6 +3,7 @@
 // thread, and what they do where they land (game_shooter.hpp).
 #include "spidy/game_shooter.hpp"
 #include "spidy/game_focus.hpp"
+#include "spidy/game_grab.hpp"
 #include "spidy/game_guard.hpp"
 #include "spidy/game_sound.hpp"
 #include "spidy/game_warp.hpp"
@@ -1184,7 +1185,9 @@ void game_shooter::update(float seconds, const Input& in, uint32_t busy, uint64_
                     shot = shooter.aim(i, aim, {}, world, gaze);
             }
             ++requested;
-            if (!enqueue({shot, record, feet, GetTickCount64()}))
+            // No ball at a civilian or an officer (bystander.hpp).
+            if ((!shot.target && game_grab::bystander(shot.origin, shot.aimPoint - shot.origin, world)) ||
+                !enqueue({shot, record, feet, GetTickCount64()}))
                 ++dropped;
         }
     }

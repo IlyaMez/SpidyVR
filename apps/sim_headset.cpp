@@ -35,6 +35,7 @@
 #include <openxr/openxr_loader_negotiation.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -42,6 +43,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -273,8 +275,36 @@ bool where(const Space& space, Pose& out) {
     }
 }
 
-// What Spidy handed in for an eye, as a file: "SPIM", width, height, DXGI format, then the rows, four bytes a pixel.
-HRESULT savePicture(const XrSwapchainSubImage& image, const std::string& file) {
+// What Spidy handed in for an eye on its way to a file. The GPU copies it while the frame goes on, and a thread of
+// its own writes the file: waited for in the frame, each picture took over a tenth of a second, and after a break
+// that long Spidy's webs let go (WebGrab::claim), so no fight and no pull could be looked at.
+struct Copy {
+    ComPtr<ID3D12Resource> readback;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    UINT64 bytes{}, copied{}; // the buffer's size; pictureFence's value once the picture is in it
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
+    uint32_t width{}, height{}, format{};
+    std::string file;
+};
+struct Picture {
+    uint32_t asked{}, shrink{};
+    HRESULT result{};
+    std::vector<Copy> copies;
+};
+constexpr size_t mostPictures = 6; // at once; one more waits for a later frame
+std::mutex picturesLock;
+std::condition_variable picturesChanged;
+std::deque<Picture> pictures;
+std::vector<Copy> spareCopies;
+size_t picturesWaiting{};
+bool picturesEnd{};
+// Not a std::thread: one still running when the game quits would end it with an error.
+std::thread* pictureWriter{};
+ComPtr<ID3D12Fence> pictureFence;
+UINT64 pictureValue{};
+
+HRESULT copyPicture(const XrSwapchainSubImage& image, Copy& copy) {
     auto* chain = object<Swapchain>(image.swapchain);
     if (!chain || !device || !queue || chain->last >= chain->images.size())
         return E_INVALIDARG;
@@ -283,35 +313,53 @@ HRESULT savePicture(const XrSwapchainSubImage& image, const std::string& file) {
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
     UINT64 bytes{};
     device->GetCopyableFootprints(&desc, 0, 1, 0, &layout, nullptr, nullptr, &bytes);
-    D3D12_HEAP_PROPERTIES heap{};
-    heap.Type = D3D12_HEAP_TYPE_READBACK;
-    D3D12_RESOURCE_DESC buffer{};
-    buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    buffer.Width = bytes;
-    buffer.Height = buffer.DepthOrArraySize = buffer.MipLevels = 1;
-    buffer.SampleDesc.Count = 1;
-    buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    ComPtr<ID3D12Resource> readback;
-    ComPtr<ID3D12CommandAllocator> allocator;
-    ComPtr<ID3D12GraphicsCommandList> list;
-    ComPtr<ID3D12Fence> fence;
-    HRESULT hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_COPY_DEST,
-                                                 nullptr, IID_PPV_ARGS(&readback));
-    if (SUCCEEDED(hr))
-        hr = device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
-    if (SUCCEEDED(hr))
-        hr = device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list));
-    if (SUCCEEDED(hr))
-        hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
+    {
+        std::lock_guard lock(picturesLock);
+        const auto spare = std::find_if(spareCopies.begin(), spareCopies.end(),
+                                        [&](const Copy& c) { return c.bytes == bytes; });
+        if (spare != spareCopies.end()) {
+            copy = std::move(*spare);
+            spareCopies.erase(spare);
+        }
+    }
+    HRESULT hr = S_OK;
+    if (!pictureFence)
+        hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&pictureFence));
+    if (SUCCEEDED(hr) && copy.list) {
+        if (SUCCEEDED(hr = copy.allocator->Reset()))
+            hr = copy.list->Reset(copy.allocator.Get(), nullptr);
+    } else if (SUCCEEDED(hr)) {
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC buffer{};
+        buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        buffer.Width = bytes;
+        buffer.Height = buffer.DepthOrArraySize = buffer.MipLevels = 1;
+        buffer.SampleDesc.Count = 1;
+        buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_COPY_DEST,
+                                             nullptr, IID_PPV_ARGS(&copy.readback));
+        if (SUCCEEDED(hr))
+            hr = device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&copy.allocator));
+        if (SUCCEEDED(hr))
+            hr = device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, copy.allocator.Get(), nullptr,
+                                           IID_PPV_ARGS(&copy.list));
+    }
     if (FAILED(hr))
         return hr;
+    copy.bytes = bytes;
+    copy.layout = layout;
+    copy.width = static_cast<uint32_t>(desc.Width);
+    copy.height = desc.Height;
+    copy.format = static_cast<uint32_t>(desc.Format);
+    auto& list = copy.list;
     // Swapchain images are handed over as render targets, and go back the same way.
     D3D12_RESOURCE_BARRIER barrier{};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     barrier.Transition = {source, 0, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE};
     list->ResourceBarrier(1, &barrier);
     D3D12_TEXTURE_COPY_LOCATION to{}, from{};
-    to.pResource = readback.Get();
+    to.pResource = copy.readback.Get();
     to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     to.PlacedFootprint = layout;
     from.pResource = source;
@@ -323,37 +371,94 @@ HRESULT savePicture(const XrSwapchainSubImage& image, const std::string& file) {
         return hr;
     ID3D12CommandList* lists[] = {list.Get()};
     queue->ExecuteCommandLists(1, lists);
+    copy.copied = ++pictureValue;
+    return queue->Signal(pictureFence.Get(), copy.copied);
+}
+// The file: "SPIM", width, height, DXGI format, then the rows, four bytes a pixel.
+HRESULT savePicture(Copy& copy, uint32_t shrink) {
     HANDLE done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!done)
         return E_OUTOFMEMORY;
-    hr = queue->Signal(fence.Get(), 1);
-    if (SUCCEEDED(hr))
-        hr = fence->SetEventOnCompletion(1, done);
+    HRESULT hr = pictureFence->SetEventOnCompletion(copy.copied, done);
     if (SUCCEEDED(hr) && WaitForSingleObject(done, 5000) != WAIT_OBJECT_0)
         hr = HRESULT_FROM_WIN32(WAIT_TIMEOUT);
     CloseHandle(done);
     if (FAILED(hr)) {
         // The GPU may still write to it.
-        readback.Detach();
-        allocator.Detach();
-        list.Detach();
+        copy.readback.Detach();
+        copy.allocator.Detach();
+        copy.list.Detach();
+        copy = {};
         return hr;
     }
-    uint8_t* data{};
-    if (FAILED(hr = readback->Map(0, nullptr, reinterpret_cast<void**>(&data))))
+    const uint8_t* data{};
+    if (FAILED(hr = copy.readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&data)))))
         return hr;
+    const uint32_t side = std::clamp(shrink, 1u, 16u), width = copy.width / side, height = copy.height / side;
+    const size_t pitch = copy.layout.Footprint.RowPitch;
+    std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
+    std::vector<uint32_t> sums(static_cast<size_t>(width) * 4);
+    for (uint32_t row = 0; row < height; ++row) {
+        uint8_t* to = pixels.data() + static_cast<size_t>(row) * width * 4;
+        if (side == 1) {
+            std::memcpy(to, data + row * pitch, static_cast<size_t>(width) * 4);
+            continue;
+        }
+        std::fill(sums.begin(), sums.end(), 0);
+        for (uint32_t line = 0; line < side; ++line) {
+            const uint8_t* from = data + (static_cast<size_t>(row) * side + line) * pitch;
+            for (uint32_t x = 0; x < width; ++x)
+                for (uint32_t n = 0; n < side; ++n, from += 4)
+                    for (uint32_t c = 0; c < 4; ++c)
+                        sums[x * 4ull + c] += from[c];
+        }
+        for (size_t i = 0; i < sums.size(); ++i)
+            to[i] = static_cast<uint8_t>((sums[i] + side * side / 2) / (side * side));
+    }
+    copy.readback->Unmap(0, nullptr);
     FILE* out{};
-    if (fopen_s(&out, file.c_str(), "wb") == 0 && out) {
-        const uint32_t header[] = {0x4D495053, static_cast<uint32_t>(desc.Width), desc.Height,
-                                   static_cast<uint32_t>(desc.Format)};
-        fwrite(header, sizeof(header), 1, out);
-        for (UINT row = 0; row < desc.Height; ++row)
-            fwrite(data + static_cast<size_t>(row) * layout.Footprint.RowPitch, 4, static_cast<size_t>(desc.Width), out);
-        fclose(out);
-    } else
-        hr = E_ACCESSDENIED;
-    readback->Unmap(0, nullptr);
-    return hr;
+    if (fopen_s(&out, copy.file.c_str(), "wb") || !out)
+        return E_ACCESSDENIED;
+    const uint32_t header[] = {0x4D495053, width, height, copy.format};
+    const bool written = fwrite(header, sizeof(header), 1, out) == 1 &&
+                         fwrite(pixels.data(), 1, pixels.size(), out) == pixels.size();
+    return fclose(out) == 0 && written ? S_OK : E_FAIL;
+}
+void writePictures() {
+    for (std::unique_lock lock(picturesLock);;) {
+        picturesChanged.wait(lock, [] { return picturesEnd || !pictures.empty(); });
+        if (pictures.empty())
+            return;
+        Picture next = std::move(pictures.front());
+        pictures.pop_front();
+        lock.unlock();
+        for (auto& copy : next.copies)
+            if (SUCCEEDED(next.result))
+                next.result = savePicture(copy, next.shrink);
+        shared->output.pictureResult = FAILED(next.result) ? static_cast<uint32_t>(next.result) : 0;
+        shared->output.picturesDone = next.asked;
+        lock.lock();
+        --picturesWaiting;
+        for (auto& copy : next.copies)
+            if (copy.list)
+                spareCopies.push_back(std::move(copy));
+    }
+}
+// Every picture taken is written, and nothing of the session's is left.
+void endPictures() {
+    {
+        std::lock_guard lock(picturesLock);
+        picturesEnd = true;
+    }
+    picturesChanged.notify_all();
+    if (pictureWriter) {
+        pictureWriter->join();
+        delete std::exchange(pictureWriter, nullptr);
+    }
+    spareCopies.clear();
+    pictureFence.Reset();
+    pictureValue = 0;
+    picturesEnd = false;
 }
 
 template <class T> XrResult list(const std::vector<T>& values, uint32_t capacity, uint32_t* count, T* out) {
@@ -397,6 +502,7 @@ XRAPI_ATTR XrResult XRAPI_CALL destroySession(XrSession) {
     sessionState = XR_SESSION_STATE_UNKNOWN;
     if (shared)
         shared->output.state = 0;
+    endPictures();
     spaces.clear();
     swapchains.clear();
     device.Reset();
@@ -501,7 +607,7 @@ XRAPI_ATTR XrResult XRAPI_CALL createSession(XrInstance, const XrSessionCreateIn
     picturesSeen = shared->input.pictures;
     shared->output = {};
     shared->output.sessions = 1;
-    shared->output.picturesDone = picturesSeen;
+    shared->output.picturesDone = shared->output.picturesTaken = picturesSeen;
     synced = shared->input;
     controllersSeen = synced.controllers;
     *out = sessionHandle;
@@ -838,7 +944,7 @@ XRAPI_ATTR XrResult XRAPI_CALL endFrame(XrSession, const XrFrameEndInfo* info) {
     Lock lock(mutex);
     auto& out = shared->output;
     uint32_t layers = 0;
-    XrSwapchainSubImage eyes[2]{};
+    XrSwapchainSubImage eyes[2]{}, hud{};
     for (uint32_t i = 0; i < info->layerCount; ++i) {
         const auto* layer = info->layers[i];
         if (layer->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
@@ -848,13 +954,22 @@ XRAPI_ATTR XrResult XRAPI_CALL endFrame(XrSession, const XrFrameEndInfo* info) {
                 eyes[eye] = p.views[eye].subImage;
             Pose base;
             where(*object<Space>(p.space), base);
-            out.leftView = pose7(pose(spidy::compose(base, pose(p.views[0].pose))));
-            const auto& f = p.views[0].fov;
-            out.fov[0] = f.angleLeft, out.fov[1] = f.angleRight, out.fov[2] = f.angleUp, out.fov[3] = f.angleDown;
+            for (uint32_t eye = 0; eye < 2 && eye < p.viewCount; ++eye) {
+                (eye ? out.rightView : out.leftView) = pose7(pose(spidy::compose(base, pose(p.views[eye].pose))));
+                const auto& f = p.views[eye].fov;
+                float* fov = eye ? out.rightFov : out.fov;
+                fov[0] = f.angleLeft, fov[1] = f.angleRight, fov[2] = f.angleUp, fov[3] = f.angleDown;
+            }
         } else if (layer->type == XR_TYPE_COMPOSITION_LAYER_QUAD) {
             const auto& q = *reinterpret_cast<const XrCompositionLayerQuad*>(layer);
             if (layers & sim::layerProjection) {
                 layers |= sim::layerHud;
+                hud = q.subImage;
+                Pose base;
+                where(*object<Space>(q.space), base);
+                out.hud = pose7(pose(spidy::compose(base, pose(q.pose))));
+                out.hudSize[0] = q.size.width;
+                out.hudSize[1] = q.size.height;
                 continue;
             }
             layers |= sim::layerScreen;
@@ -870,17 +985,39 @@ XRAPI_ATTR XrResult XRAPI_CALL endFrame(XrSession, const XrFrameEndInfo* info) {
     ++out.frames;
     out.submitted += info->layerCount != 0;
     out.layers = layers;
+    bool room = false;
     if (shared->input.pictures != picturesSeen && info->layerCount) {
-        const uint32_t asked = shared->input.pictures;
+        std::lock_guard pictureLock(picturesLock);
+        if ((room = picturesWaiting < mostPictures))
+            ++picturesWaiting;
+    }
+    if (room) {
+        Picture next;
+        next.asked = shared->input.pictures;
+        next.shrink = shared->input.pictureShrink;
         char file[sizeof(shared->input.picturePath)];
         std::memcpy(file, shared->input.picturePath, sizeof(file));
         file[sizeof(file) - 1] = 0;
-        HRESULT hr = S_OK;
-        for (unsigned eye = 0; eye < 2 && SUCCEEDED(hr); ++eye)
-            hr = savePicture(eyes[eye], std::string(file) + (eye ? ".1" : ".0"));
-        picturesSeen = asked;
-        out.pictureResult = FAILED(hr) ? static_cast<uint32_t>(hr) : 0;
-        out.picturesDone = asked;
+        const auto take = [&](const XrSwapchainSubImage& image, const char* end) {
+            Copy copy;
+            if (SUCCEEDED(next.result) && SUCCEEDED(next.result = copyPicture(image, copy))) {
+                copy.file = std::string(file) + end;
+                next.copies.push_back(std::move(copy));
+            }
+        };
+        take(eyes[0], ".0");
+        take(eyes[1], ".1");
+        if (hud.swapchain)
+            take(hud, ".2");
+        picturesSeen = next.asked;
+        out.picturesTaken = next.asked;
+        {
+            std::lock_guard pictureLock(picturesLock);
+            pictures.push_back(std::move(next));
+        }
+        if (!pictureWriter)
+            pictureWriter = new std::thread(writePictures);
+        picturesChanged.notify_all();
     }
     return XR_SUCCESS;
 }

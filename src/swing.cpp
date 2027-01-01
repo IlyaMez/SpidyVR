@@ -75,7 +75,7 @@ Swing::Swing(SwingConfig c) : config_(c) {
     if (c.wallStep > 1)
         throw std::invalid_argument("Invalid wall step");
     if (!std::isfinite(c.mountReach) || c.mountReach < 0 || c.mountReach > 10 || !(c.mountSeconds >= 0) ||
-        !(c.mountHold >= 0) || !std::isfinite(c.mountHeight))
+        !(c.mountHold >= 0) || !std::isfinite(c.mountHeight) || !(c.mountWidth >= 0) || c.mountWidth > 5)
         throw std::invalid_argument("Invalid wall mount");
     if (!std::isfinite(c.handHeight) || c.bendRope > c.minRope || c.strandReach > 1)
         throw std::invalid_argument("Invalid physical web");
@@ -418,7 +418,13 @@ void Swing::senseWall(float dt, const Input& in, const WorldQueries& world) {
         if (wall) {
             const auto above =
                 wallAlong(at + Vec3{0, config_.mountHeight, 0}, -wall->normal, config_.mountReach + .5f);
-            if (!above || dot(above->normal, wall->normal) < .9f)
+            // The same face there, not a wall some way behind a post.
+            const auto goesOn = [&](float side) {
+                const Vec3 aside = normalized(cross({0, 1, 0}, wall->normal)) * (side * config_.mountWidth);
+                const auto next = wallAlong(at + aside, -wall->normal, config_.mountReach + .5f);
+                return next && std::abs(dot(next->point - wall->point, wall->normal)) < .35f;
+            };
+            if (!above || dot(above->normal, wall->normal) < .9f || (!goesOn(1) && !goesOn(-1)))
                 wall.reset();
         }
         mount_ = wall ? mount_ + dt : 0;

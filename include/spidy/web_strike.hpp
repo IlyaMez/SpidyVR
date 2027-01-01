@@ -43,8 +43,24 @@ struct FightTarget {
     float height = 1.8f, radius = .3f;
     // Off his feet in a flight (launched, flung, thrown): a blow juggles him.
     bool airborne{};
+    // Where his body is, from the joints of his skeleton (game_targets::joints),
+    // when they can be read (posed). A thug who crouches, lies on the floor or
+    // tumbles through the air is not where one standing at his feet would be:
+    // in the session of December 31 his mark stood in the empty air over a thug
+    // on the floor, and a third of a metre above one who crouched.
+    bool posed{};
+    Vec3 pelvis{}, chest{}, head{};
+    // The middle of his body, and his chest: where his mark sits and where a
+    // fist aims.
     Vec3 middle() const {
-        return feet + Vec3{0, height * .5f, 0};
+        return posed ? pelvis : feet + Vec3{0, height * .5f, 0};
+    }
+    Vec3 heart() const {
+        return posed ? chest : feet + Vec3{0, height * .72f, 0};
+    }
+    // He lies on the ground, or gets up from it.
+    bool down() const {
+        return posed && !airborne && std::max(chest.y, head.y) - feet.y < height * .4f;
     }
 };
 // One hand in one input sample.
@@ -78,6 +94,9 @@ struct StrikeWish {
     // Enemies fight near the player though none is offered as a target (no
     // mark: he looks at nobody). A swing then counts as Refusal::unmarked.
     bool fight{};
+    // Nobody marked (he looks at nobody): a fist takes the enemy it is thrown
+    // at within this distance. 0: within maxDistance.
+    float reach{};
 };
 // Why a fist swung in a fight opened no strike, for the session's report and
 // the combat lesson: one for each swing, as it ends, the furthest it came.
@@ -133,11 +152,30 @@ struct WebStrikeConfig {
     float aim = .8f, heldAim = .4f;
     // At the enemy the player has marked (StrikeWish): thrown his way within
     // 60 degrees. And a fist that travels the way the flow calls (within
-    // calledAim of it, a cosine) need only not go away from him.
-    float markedAim = .5f, calledAim = .5f, calledToward = .15f;
+    // calledAim of it, a cosine) need only not be drawn back from him: level,
+    // no more than calledBack away. A fist thrown calledToward him or better
+    // was meant for him (Refusal).
+    float markedAim = .5f, calledAim = .5f, calledBack = .3f, calledToward = .15f;
+    // Swung at the marked enemy close by, called or not: a hook, an uppercut
+    // or a hammer blow opens the strike as the fist crosses the line from the
+    // player to him, within swingCross of it, at swingSpeed or more and after
+    // swingTravel of the way. He is within swingReach. An arm raised or put
+    // out to aim a web goes away from that line, or beside it. (December 31:
+    // 12 of the 54 punches that came to nothing went across.)
+    float swingSpeed = 3.2f, swingReach = 3.2f, swingCross = .28f, swingTravel = .16f;
     // He is this far from the player's chest at least (nearer, the fist
-    // reaches him by itself) and at most, with nothing fixed in between.
-    float minDistance = 1.3f, maxDistance = 10, chest = 1.2f;
+    // reaches him by itself: PunchTarget::assist) and at most, with nothing
+    // fixed in between. Until December 31 the least was 1.3 m, and a thug a
+    // metre off was out of the reach of both.
+    float minDistance = 1.1f, maxDistance = 10, chest = 1.2f;
+    // The web button goes down as a fist closes, too. A fist thrown at the
+    // marked enemy this fast and this near is a fist, whatever its button
+    // did a moment ago (throwing()): in that session 22 punches went nowhere
+    // because the hand had just been clenched, and not one had shot a web.
+    float fistSpeed = 3.2f, fistReach = 5.5f;
+    // After such a swing its hand's button goes on being the fist's for this
+    // long: many close it as the arm is stretched out.
+    float fistHold = .15f;
     // A hand whose web let go of something (a throw's follow-through, the
     // end of a swing) opens none for this long; one that opened a strike or
     // landed a punch opens the next once it slowed below rearmSpeed.
@@ -158,6 +196,11 @@ struct WebStrikeConfig {
     // further blow there starts it again, for maxHang in all between two
     // landings.
     float hang = .45f, maxHang = 3;
+    // After one on the ground he stands still for this long. Given back to the
+    // game at the flight's speed he ran on for two metres, through the enemy he
+    // had just struck: neither the blow's burst nor the glove on the chest was
+    // ever in view (December 31: "punching doesnt feel juicy").
+    float stand = .12f;
     // The blow a strike lands is the opening fist's, no weaker than this
     // (PunchEvent::strength): the flight is behind it.
     float minStrength = .5f;
@@ -239,6 +282,11 @@ class WebStrike {
     void hangOn(bool grounded, float seconds = 0);
     // This hand landed a punch: its swing opens no strike.
     void spent(int hand);
+    // This hand is throwing a fist at the marked enemy, or did a moment ago:
+    // its web button going down now closes the fist and shoots no web.
+    bool throwing(int hand) const {
+        return hand >= 0 && hand < 2 && fistFor_[static_cast<size_t>(hand)] > 0;
+    }
     // Idle at once, with no blow.
     void cancel();
     Phase phase() const {
@@ -273,12 +321,16 @@ class WebStrike {
     Vec3 stop(Vec3 feet, const FightTarget& target);
     WebStrikeConfig config_;
     Phase phase_{};
+    bool stands_{}; // Hanging: on the ground, for WebStrikeConfig::stand
     int hand_{};
     std::uint64_t target_{};
     Vec3 destination_{}, direction_{}, away_{0, 0, 1};
     float fistSpeed_{}, elapsed_{}, duration_{}, hangLeft_{}, hung_{}, sinceEnd_ = 100, sinceStep_{}, waited_{};
     std::array<float, 2> freeFor_{}, thrownFor_{}, sincePress_{100, 100};
     std::array<bool, 2> armed_{true, true}, pressed_{}, passed_{};
+    // How far each fist has travelled in its swing, and how long its button is
+    // still the fist's (throwing()).
+    std::array<float, 2> swept_{}, fistFor_{};
     std::uint64_t passedOver_{};
     // The swing in progress of each hand: how far it came, and whether it is
     // answered for (it opened a strike or landed a punch).
@@ -293,6 +345,26 @@ class WebStrike {
 };
 // The fist speed whose blow has this strength (PunchEvent::strength).
 float speedOf(const PunchConfig& config, float strength);
+// A hand's web button, with the presses that are none of the webs' taken out
+// until the button is let go. A fist closes as it is thrown, and its button is
+// the web's: a press that comes while the fist goes at the marked enemy, or the
+// moment after (WebStrike::throwing), is the fist's. A hand that stays half closed
+// through its punch has pressed nothing, and its next press is the web's. And one
+// made with the hand pointed at a civilian or an officer (bystander.hpp) shoots
+// nothing.
+class WebPress {
+  public:
+    // This sample's button (0..1) goes down: the aim is worth a look.
+    bool presses(float button) const;
+    // The button as the webs see it: one input sample's.
+    float webs(float button, bool throwing, bool bystander = false);
+    bool fist() const {
+        return fist_;
+    }
+
+  private:
+    bool pressed_{}, fist_{}, spared_{};
+};
 
 // One enemy at a time. A look marks the enemy the next punch goes to; a blow
 // makes that mark a lock, and the lock stays on him wherever the player
@@ -303,18 +375,37 @@ float speedOf(const PunchConfig& config, float strength);
 // whoever the fist's motion pointed at best: 24 of the 51 strikes thrown
 // within a second and a half of a blow flew to another thug, 5.6 m off in
 // the middle.
+//
+// Who is nearest the look is measured to the nearest part of his body, from
+// his feet to his head, not to his middle, and a thug within a step of the
+// player goes before one behind him. The user again, December 31, in a hall
+// with six thugs: "its not clear [...] who you want to punch". In that
+// recording a thug stood a metre in front of the player while the mark went
+// from one to another five to eight metres behind him, and a lock held a
+// thug six metres off with two at arm's length.
 struct LockConfig {
     // A look takes the enemy nearest the line of sight, within `cone` of it
-    // (a cosine: 40 degrees) and within `reach`; another takes the look's
-    // mark from him only when this much nearer to that line.
-    float cone = .766f, reach = 10, nearer = .04f;
+    // (radians: 40 degrees) and within `reach` metres. Each metre he is off
+    // counts like `farther` radians, and lying on the ground like `low`;
+    // another takes the look's mark from him only when `nearer` better.
+    float cone = .7f, reach = 10, farther = .03f, low = .15f, nearer = .07f;
+    // Within `close` metres of the player's chest he is taken up to closeCone
+    // off the line of sight, and `first` radians before any other: a thug at
+    // arm's length goes before one across the room unless the player looks
+    // past him.
+    float close = 1.9f, closeCone = .87f, first = .45f;
     // A lock holds for this long (real seconds) after the latest blow at him.
     float idle = 4;
     // The player turns to another: one within `square` of the line of sight
     // (20 degrees) while the locked one is farther off it than `aside` (30
-    // degrees), for `dwell` seconds.
-    float square = .94f, aside = .866f, dwell = .3f;
+    // degrees), for `dwell` seconds. Or another stands within `close` while
+    // the locked one is `apart` or farther, for `crowded`; or the locked one
+    // lies on the ground and another, on his feet, is looked at, for `dwell`.
+    float square = .35f, aside = .5236f, dwell = .3f, apart = 2.6f, crowded = .15f;
 };
+// How far off the line of sight his body is, in radians: 0 when the player
+// looks at any part of him. eye: the player's; line: a unit vector.
+float asideOf(Vec3 eye, Vec3 line, const FightTarget& target);
 class Lock {
   public:
     explicit Lock(LockConfig config = {});
@@ -387,9 +478,10 @@ class Flow {
 // Called blows. In Arkham Shadow a mark on the enemy asks for one blow in
 // particular (a hook from one side, an uppercut, a blow down), and a combo
 // runs through the blows it calls. Here the flow calls its next blow, from
-// its `from`th on: an arrow (web_visual.hpp's appendCue) over the enemy the
-// player's next punch would go to shows which way the fist must travel, as
-// the player sees him, drawn from the side it comes from. A fist that lands
+// its `from`th on: a sign (blow_sign.hpp) on the enemy the player's next
+// punch would go to, an arrow through his chest, a fist that goes along it
+// and the blow's name, shows which way the fist must travel, as the player
+// sees him, drawn from the side it comes from. A fist that lands
 // going that way, or opens a web strike swung that way, is a called blow: it
 // hits harder and throws him the way it went (up lifts him, down slams or
 // floors him, a hook sends him flying to that side), and the flow calls
@@ -476,6 +568,10 @@ struct DeliveryConfig {
     // One that goes down this steeply (the sine of its pitch) slams him.
     float slamPitch = .5f, slamSpeed = 24, slamCarry = 2, slamDamage = 1.6f;
     float finisherDamage = 2.5f, finisherSpeed = 18, finisherLift = 5;
+    // The blow that puts him out (knocksOut), where it is a plain one: how
+    // fast along it by its strength, and how fast up; and the hit points it
+    // leaves him for the fall.
+    float lastSpeed = 7, lastFull = 12, lastLift = 3, lastPoints = 1;
     bool halfDamage{}; // health damage only, after every move multiplier
 };
 struct Delivery {
@@ -501,34 +597,111 @@ CueWay verticalBlow(const PunchEvent& blow, bool targetAirborne, const DeliveryC
 Delivery deliver(const PunchEvent& blow, bool targetAirborne, int count, const Flow& flow,
                  const DeliveryConfig& config = {}, CueWay called = CueWay::None, float calledDamage = 1.5f,
                  bool freeDirections = false);
+// The blow that puts an enemy out.
+//
+// The game has a death of its own for a bot whose last hit point a blow takes,
+// an animation on the spot and then a limp fall, and no flight reaches him in
+// it. So the blows that end a fight, its hardest, moved him least of all: on
+// December 31 ten of the eleven that should have sent someone flying did not,
+// and one knocked out by an uppercut rose .8 m in a second and a half and hung
+// there. Whoever keeps a point flies as he should, and the fall at the end of
+// it takes the point: the game's own impact on the floor or a wall, and its own
+// knockout.
+//
+// `health` is what he has; `scale` what the game takes off him for a point of
+// this blow's damage, `flung` for a point of one that sends him flying (0: the
+// same; DamageScale). True where `delivery` would put him out: it leaves him that
+// point then, and sends him flying whatever it was, a plain blow as a heavy one.
+// Not a blow that floors one on his feet: he goes down where he stands, the
+// game's way.
+bool knocksOut(Delivery& delivery, const PunchEvent& blow, float health, float scale = 1, float flung = 0,
+               const DeliveryConfig& config = {});
+
+// What the game takes off an enemy for a point of damage a blow asks for: by
+// its difficulty and the enemy's armour, and for a plain blow (kMelee) by the
+// hero's own strength too, his level, skills and suit. A blow that sends an
+// enemy flying goes to the game as a thrown object's does (kKinetic, the one it
+// answers with a flight), and the hero's strength is not in that. On a new game
+// both take 1 for a point; on a save well into the story a plain one took 3.1
+// and a flying one 1.5 (January 1), so an uppercut or a finisher hurt less than
+// a jab. Measured as the blows land.
+class DamageScale {
+  public:
+    // One enemy's, 0 where no blow of the kind has been measured on him.
+    struct Enemy {
+        float plain{}, flying{};
+    };
+    // The blows at one enemy whose damage the game has not taken off him yet: it
+    // does a frame or two after each, and two fists at once land within that.
+    // What he had as the first of them landed, and what they ask for of each kind.
+    struct Pending {
+        float health{}, plain{}, flying{};
+        int blows{};
+    };
+    void reset();
+    // A blow asked for `asked` of this enemy, and `taken` went off him.
+    void saw(Enemy& enemy, bool flying, float asked, float taken);
+    // The fall that came of the blows pending. One blow's tells what the game makes
+    // of it; of two the first's alone may have gone off him so far.
+    void saw(Enemy& enemy, const Pending& pending, float taken);
+    // What is left of his `health` once they have come off him, never nothing. All
+    // of it where the game has begun to take them: then they are in it already.
+    float after(const Enemy& enemy, const Pending& pending, float health) const;
+    // What a blow of the kind takes off him for a point: as measured on him,
+    // else from the other kind's on him, else as on the latest enemy; 1 before
+    // any.
+    float of(const Enemy& enemy, bool flying) const;
+    // The hero's strength: what a flying blow must ask for, times, to hurt as
+    // the same fist does in a plain one. From an enemy both were measured on; 1
+    // before that.
+    float strength() const {
+        return strength_ > 0 ? strength_ : 1;
+    }
+
+  private:
+    Enemy last_{};
+    float strength_{}; // 0: not known yet
+};
 
 // The game's time around a landed blow: it all but stops for a moment, then
 // eases back, as fighting games freeze on a hit. The head and the hands keep
 // real time (game_time.hpp slows the game).
 struct HitStopTuning {
+    // Real seconds the game runs on first. His reaction to the blow starts a
+    // frame or two after it, and a game stopped at once stops before that:
+    // until December 31 he stood unmoved through the whole stop and took the
+    // blow when it was over, a quarter of a second late. Now time stands
+    // still with the blow in his body.
+    float lead = .07f;
+    // And for a blow that sends him flying: he leaves the fist at once, at 9
+    // to 24 m/s, and time stood still with him a metre off already.
+    float flungLead = .03f;
     // The game's time while stopped, per real second.
-    float scale = .1f;
+    float scale = .06f;
     // Real seconds stopped: for the lightest blow, and more for a full one;
     // and for a finisher, at its own scale.
-    float hold = .03f, holdGain = .07f, finisherHold = .4f, finisherScale = .2f;
+    float hold = .045f, holdGain = .065f, finisherHold = .35f, finisherScale = .16f;
     // Real seconds easing back.
     float ease = .14f;
 };
 class HitStop {
   public:
     explicit HitStop(const HitStopTuning& tuning = {});
-    // A blow of this strength (0..1) landed.
-    void hit(float strength, bool finisher);
+    // A blow of this strength (0..1) landed; flung: it sends him flying.
+    void hit(float strength, bool finisher, bool flung = false);
     void update(float seconds); // real
     // The game's time per real second now: 1, down to the tuning's scale.
     float timeScale() const;
     bool active() const {
         return since_ < hold_ + tuning_.ease;
     }
+    // Real seconds from such a blow to the end of its stop, before time eases
+    // back: how long the fist stays on him (blow_hand.hpp).
+    float stopped(float strength, bool finisher, bool flung = false) const;
     void reset();
 
   private:
     HitStopTuning tuning_;
-    float since_ = 1e9f, hold_{}, scale_ = 1;
+    float since_ = 1e9f, lead_{}, hold_{}, scale_ = 1;
 };
 } // namespace spidy

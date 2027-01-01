@@ -1493,13 +1493,27 @@ constexpr bool shoots(const State& s, const prompt_buttons::Demand& d) {
 //                      with WEB BUTTON: TRIGGER), the left hand's the left
 //                      ones, a bumper only where it is named alone: the
 //                      swing's webs stay where they are, and a mission that
-//                      asks for its triggers still swings. RB is a tap (shoots)
+//                      asks for its triggers still swings. RB is a tap (shoots).
+//                      Not for a line in VR wording that names something else
+//                      for them (Demand::gesture): until January 1 "Push the
+//                      right stick straight up and hold it to perform a Zip To
+//                      Point move" took both triggers for its LT + RT, and no
+//                      web ball left either hand while it stood. And "Hold X to
+//                      bring up the Gadget Select", one wording for the game's
+//                      LB and its RB, had X send the two and open no wheel
 //   L3, R3             each thumbstick's click
 //   D-pad up, left,    the right thumbstick pushed that way (pushed down it is
 //   right              the heal's D-pad down already: StickPush)
 // and while it names X, a fist thrown fast is its X (a takedown, an attack;
 // held, where the prompt says hold: the Air Launch), and with X and A named in
 // the air a fist thrown down is both (the Ground Strike).
+//
+// Not in a fight (Input::fight, the game's own: its combat camera is on).
+// There a fist is Spidy's blow, whatever the game's help line names. Until
+// December 31 the line "Press [BTN_X] then [BTN_A] near an enemy to perform a
+// Leap Off move" stood through a whole fight of the first mission, 15.5 s, and
+// took all 20 punches thrown in it: none of them landed. The buttons stay the
+// line's there as everywhere.
 //
 // The Ground Strike also needs no prompt: both free fists thrown down together
 // in the air are its X and A, held. Its hint shows once a save, and hantop's
@@ -1523,14 +1537,21 @@ class NamedPress {
     // the way, back once within `rest`.
     static constexpr float pressed = .6f, released = .3f, pushed = .7f, aside = .45f, rest = .5f;
     // A fist thrown: a free hand at blowSpeed (the punch's own least:
-    // PunchConfig::minSpeed), measured over about `smoothing`, and not pulled
-    // back toward the head as squarely as `inward` (the cosine between its way
-    // and the line to the head): a jab and an uppercut both, the recoil after
-    // either neither. Ready again below rearmSpeed or after rearmSeconds.
+    // PunchConfig::minSpeed), measured over about `smoothing`, thrown out from
+    // the breast (`breast` under the head): at least `thrown` from it, and still
+    // on its way from it (`outward`, the cosine between the two ways). A jab,
+    // an uppercut and a blow down from a perch are; the recoil after any is
+    // not, and neither is a guard put up in a hurry, which began the game's
+    // takedown on an enemy the player had only walked up to. Nor are arms let
+    // fall to the sides: they reach 3 m/s too, but straight down or back to the
+    // body, where a blow down goes out ahead (`downAhead`, the cosine to where
+    // the head looks across the floor). Ready again below rearmSpeed or after
+    // rearmSeconds.
     // Thrown down this steeply (the sine of its pitch) it is a slam. A blow
     // sends its buttons for tapSeconds, or holdSeconds for a hold or two at once.
     static constexpr float blowSpeed = 2.2f, rearmSpeed = 1.2f, rearmSeconds = .45f, smoothing = .01f,
-                           inward = .7f, steep = .6f, tapSeconds = .15f, holdSeconds = .6f;
+                           breast = .25f, thrown = .4f, outward = .3f, steep = .6f, downAhead = .25f,
+                           tapSeconds = .15f, holdSeconds = .6f;
     // Both fists thrown down within this of each other in the air: a slam.
     static constexpr float slamSeconds = .25f;
     // A hand whose web let go this recently throws no blow: the pull on it is
@@ -1568,10 +1589,14 @@ class NamedPress {
         // tracked, and whether its web holds something (no blow from it).
         Vec3 hands[2]{};
         bool tracked[2]{}, busy[2]{};
+        // Where the head looks across the floor, a unit vector; {} not known.
+        Vec3 ahead{};
         bool airborne{};
         // Both fists thrown down in the air are the Ground Strike's (in a
         // fight, and not where they are a realistic flip).
         bool slams = true;
+        // The game has the player in a fight: one fist is Spidy's own blow.
+        bool fight{};
     };
     // seconds: since the previous update. play: the controllers play VR, the
     // pad layer off. demand: what the game names now, {} for nothing. Returns
@@ -1725,7 +1750,7 @@ class NamedPress {
     }
     void throwFists(float dt, const Input& in, prompt_buttons::Demand d) {
         fistLeft_ = std::max(0.f, fistLeft_ - dt);
-        const bool askedX = (d.buttons & x) != 0;
+        const bool askedX = (d.buttons & x) != 0 && !in.fight;
         // X and A named in the air: the Ground Strike, a fist thrown down.
         const bool strike = askedX && (d.buttons & a) && in.airborne;
         for (unsigned h = 0; h < 2; ++h) {
@@ -1754,9 +1779,14 @@ class NamedPress {
                 hand.down = 0;
             if (!askedX)
                 continue;
-            const float reach = length(hand.at);
-            const bool pulledIn = reach > 1e-3f && -dot(hand.velocity, hand.at) >= inward * speed * reach;
-            if (strike ? !thrownDown : pulledIn)
+            const Vec3 fromBreast = hand.at + Vec3{0, breast, 0};
+            const float reach = length(fromBreast);
+            // Arms let fall go down as fast, but not ahead.
+            const bool falls = thrownDown && dot(in.ahead, in.ahead) > .5f &&
+                               dot(hand.velocity, in.ahead) < downAhead * speed;
+            const bool thrownOut =
+                reach >= thrown && !falls && dot(hand.velocity, fromBreast) >= outward * speed * reach;
+            if (strike ? !thrownDown : !thrownOut)
                 continue;
             hand.armed = false;
             hand.since = 0;
@@ -2010,7 +2040,7 @@ class WordedPress {
             if (d.buttons & x)
                 s.buttons = x;
             else if (d.buttons & leftShoulder)
-                s.buttons = static_cast<uint16_t>(d.buttons & bumpers);
+                s.buttons = d.gesture ? leftShoulder : static_cast<uint16_t>(d.buttons & bumpers);
             else if (stopped)
                 return all(d);
             break;

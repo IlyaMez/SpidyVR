@@ -159,8 +159,8 @@ Words words(const View& v) {
     switch (v.step) {
     case Step::strike:
         w.title = "PUNCH FROM ACROSS THE ROOM";
-        w.first = v.combatVisuals ? "LOOK AT AN ENEMY: A RING MARKS THEM" : "LOOK AT AN ENEMY";
-        w.second = v.combatVisuals ? "PUNCH TOWARD THE RING TO FLY THERE" : "PUNCH TOWARD THEM TO FLY THERE";
+        w.first = v.combatVisuals ? "LOOK AT AN ENEMY: FOUR DARTS MARK THEM" : "LOOK AT AN ENEMY";
+        w.second = v.combatVisuals ? "PUNCH TOWARD THE MARK TO FLY THERE" : "PUNCH TOWARD THEM TO FLY THERE";
         break;
     case Step::yank:
         w.title = "PULL AN ENEMY TO YOU";
@@ -169,18 +169,18 @@ Words words(const View& v) {
         break;
     case Step::dodge:
         w.title = "DODGE A BLOW";
-        w.first = "LINES OVER AN ENEMY WARN OF ONE";
+        w.first = "DODGE! OVER AN ENEMY WARNS OF ONE";
         w.second = v.seated ? "PRESS B AS THE RING CLOSES" : "PRESS B OR STEP ASIDE";
         break;
     case Step::counter:
         w.title = "COUNTER A BLOW";
-        w.first = "WHEN THE LINES ARE BLUE";
+        w.first = "WHEN IT SAYS PUNCH! OVER AN ENEMY";
         w.second = "PUNCH THAT ENEMY FIRST";
         break;
     default:
         // Where the choices are that a first fight makes a player want.
         w.title = "YOU ARE READY";
-        w.first = v.combatVisuals ? "FEWER MARKS: VR MOVEMENT, COMBAT VISUALS" : "ALL MARKS: VR MOVEMENT, COMBAT VISUALS";
+        w.first = v.combatVisuals ? "FEWER MARKS: VR DISPLAY, COMBAT VISUALS" : "ALL MARKS: VR DISPLAY, COMBAT VISUALS";
         w.second = v.flips  ? "NO SPINS IN FIGHTS: VR FLIPS, FLIPS IN COMBAT"
                    : v.tech ? "COMIC MARKS: VR DISPLAY, UI STYLE"
                             : "CLEANER MARKS: VR DISPLAY, UI STYLE";

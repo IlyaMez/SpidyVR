@@ -106,15 +106,18 @@ uint32_t nameHash(const char* name) {
     }
     return c;
 }
-// The title screen shows: the game updates it every frame (game_menu.hpp). A moment longer than the last update,
-// for the frames on which it goes.
-bool titleShows() {
+// The title screen: the game updates it every frame while it is up (game_menu.hpp). It shows a moment longer than
+// the last update, for the frames on which it goes.
+struct Title {
+    bool up{}, shows{};
+};
+Title titleNow() {
     static std::atomic<uint64_t> seen{};
     const auto now = GetTickCount64(), updates = game_menu::telemetry().titleUpdates;
     if (seen.exchange(updates) != updates)
         titleMs = now;
-    const auto last = titleMs.load();
-    return last && now - last < 1500;
+    const auto last = titleMs.load(), since = now > last ? now - last : 0;
+    return {last && since < 250, last && since < 1500};
 }
 // Whether he has the hat on today: over Christmas, unless the player took the launcher's own dress off
 // (launcher.ini's christmas=0).
@@ -225,7 +228,8 @@ DWORD WINAPI look(void*) {
         const auto woken = WaitForMultipleObjects(2, events, FALSE, 200);
         if (woken == WAIT_OBJECT_0)
             return 0;
-        const bool title = titleShows();
+        const auto screen = titleNow();
+        const bool title = screen.shows;
         if (title && !shown)
             hat = hatToday();
         // Asked for by a picture; or back at the title, where it is the same one as the last time, most likely.
@@ -250,7 +254,9 @@ DWORD WINAPI look(void*) {
         if (title ? there(known) : !known.object)
             continue;
         const auto from = GetTickCount64();
-        const Man now = title ? find() : Man{};
+        // Only while the title itself is up: the loading screen that comes a second after it has a Spider-Man of
+        // its own, and he is not to be dressed (he wore both for half a second, December 31).
+        const Man now = screen.up ? find() : Man{};
         AcquireSRWLockExclusive(&manLock);
         man = now;
         ReleaseSRWLockExclusive(&manLock);
@@ -449,7 +455,7 @@ Drawn draw(bool current) {
 // The game's render thread, right before it draws a frame's menus (native_hud::startMenus).
 void underMenus(bool current) {
     ++drawing;
-    if (wanted && titleShows()) {
+    if (wanted && titleNow().shows) {
         publish([](native_costume::Data& d) { ++d.frames; });
         if (const auto done = draw(current); done.skip != native_costume::dressed)
             note(done.skip, done.detail);

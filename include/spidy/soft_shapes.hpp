@@ -64,32 +64,39 @@ inline void softBar(std::vector<Vertex>& out, Vec3 p, Vec3 q, Vec3 view, float h
         for (int j = 0; j < 3; ++j)
             quad(out, at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
 }
-// A flat triangle across the line of sight `view`, grown `grow` past its
-// corners' edges and then fading out across `soft`.
-inline void softTriangle(std::vector<Vertex>& out, std::array<Vec3, 3> p, Vec3 view, Vec3 color, float alpha,
-                         float grow, float soft) {
-    const Vec3 centre = (p[0] + p[1] + p[2]) / 3;
-    std::array<Vec3, 3> outward{}, mitre{};
-    for (int i = 0; i < 3; ++i) {
-        const Vec3 normal = normalized(cross(p[(i + 1) % 3] - p[i], view));
-        outward[i] = dot(normal, (p[i] + p[(i + 1) % 3]) * .5f - centre) < 0 ? -normal : normal;
+// A flat shape with N corners, none of them turned in, across the line of
+// sight `view`, grown `grow` past its corners' edges and then fading out
+// across `soft`.
+template <size_t N>
+void softPolygon(std::vector<Vertex>& out, const std::array<Vec3, N>& p, Vec3 view, Vec3 color, float alpha,
+                 float grow, float soft) {
+    Vec3 centre{};
+    for (const Vec3 corner : p)
+        centre += corner / static_cast<float>(N);
+    std::array<Vec3, N> outward{}, inside{}, edge{};
+    for (size_t i = 0; i < N; ++i) {
+        const Vec3 normal = normalized(cross(p[(i + 1) % N] - p[i], view));
+        outward[i] = dot(normal, (p[i] + p[(i + 1) % N]) * .5f - centre) < 0 ? -normal : normal;
     }
     // A corner moves out along the bisector of its edges' normals, far
     // enough to move both edges out by one unit, but no more than three.
-    for (int i = 0; i < 3; ++i) {
-        const Vec3 bisector = normalized(outward[(i + 2) % 3] + outward[i]);
-        mitre[i] = bisector / std::max(dot(bisector, outward[i]), 1.f / 3);
+    for (size_t i = 0; i < N; ++i) {
+        const Vec3 bisector = normalized(outward[(i + N - 1) % N] + outward[i]);
+        const Vec3 mitre = bisector / std::max(dot(bisector, outward[i]), 1.f / 3);
+        inside[i] = p[i] + mitre * grow;
+        edge[i] = p[i] + mitre * (grow + soft);
     }
-    std::array<Vec3, 3> inside{}, edge{};
-    for (int i = 0; i < 3; ++i) {
-        inside[i] = p[i] + mitre[i] * grow;
-        edge[i] = p[i] + mitre[i] * (grow + soft);
-    }
-    out.insert(out.end(), {{inside[0], color, alpha}, {inside[1], color, alpha}, {inside[2], color, alpha}});
-    for (int i = 0; i < 3; ++i) {
-        const int j = (i + 1) % 3;
+    for (size_t i = 1; i + 1 < N; ++i)
+        out.insert(out.end(),
+                   {{inside[0], color, alpha}, {inside[i], color, alpha}, {inside[i + 1], color, alpha}});
+    for (size_t i = 0; i < N; ++i) {
+        const size_t j = (i + 1) % N;
         quad(out, {inside[i], color, alpha}, {inside[j], color, alpha}, {edge[j], color, 0},
              {edge[i], color, 0});
     }
+}
+inline void softTriangle(std::vector<Vertex>& out, const std::array<Vec3, 3>& p, Vec3 view, Vec3 color,
+                         float alpha, float grow, float soft) {
+    softPolygon(out, p, view, color, alpha, grow, soft);
 }
 } // namespace spidy::soft

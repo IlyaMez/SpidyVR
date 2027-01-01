@@ -72,7 +72,14 @@ enum Trait : uint32_t {
     guardWebbed = 32768,
     // A component class on the actor that is a behavior of a fight (guards::fightBehavior: BehaviorMeleeGame,
     // BehaviorRangedCombat ...): a sign that he has detected the hero (game_guard::watch).
-    guardEngaged = 65536
+    guardEngaged = 65536,
+    // A weapon out of its holder's hands (a DroppedWeapon component: on the
+    // floor, or flying there): a prop the webs catch, smaller and lighter
+    // than the others.
+    weapon = 131072,
+    // No enemy of the hero's by the game's own friend-or-foe (stanceOf) at the
+    // latest scan: a bot on his side or on nobody's, a device on his.
+    peaceful = 262144
 };
 // A bot's size: the capsule his mover collides with, above his actor's
 // transform, as the game builds it (1fbba90) from his mover manager's body
@@ -106,7 +113,40 @@ struct Candidate {
     Size size{};       // a bot's, as his mover manager says; a street thug's otherwise
     // The actor's health component (BotHealth, else Health), 0 for none.
     uint64_t health{};
+    // A bot's WeaponDropHelper, 0 for none: what he holds, and the way the
+    // game takes it from him (armed(), native_bodies::disarm).
+    uint64_t weaponHelper{};
+    // A bot's BotMeleeWeaponManager, 0 for none: the baton, the bat or the sword
+    // in his hands (disarmed()).
+    uint64_t melee{};
+    // The component that says whose side the actor is on (its TargetData, else
+    // its SimpleAllegiance), 0 for none.
+    uint64_t allegiance{};
 };
+// What an actor is to the hero by the game's own friend-or-foe (2114ec0): the
+// component above holds the actor's side at +0x48 (0 kNeutral, 1 kBlueTeam,
+// the hero's, 4 kSuperFriends, 9 kPolice, 13 kThug, 14 kFisk ...: 19 of them,
+// named at 5e1b1f0), and a table of 32 by 32 (7c6e490) what each side is to
+// each other one: 0 neutral, 1 a friend, 2 an enemy. The game changes both
+// while it runs (an enemy a gadget confused, Sable's agents), so they are read
+// anew each time. `unknown`: no such component, or a table that is none.
+//
+// The classes do not tell it. In the first mission's hall, December 31, the
+// police behind their barricades are ThugBots, as Fisk's men upstairs are:
+// only their side differs. The webs, the web balls and the fists took them for
+// enemies.
+enum class Stance : uint8_t { neutral, friendly, hostile, unknown };
+Stance stanceOf(uintptr_t base, const Candidate&);
+// A bot has a weapon in his hands that the game can take from him: his helper
+// (WeaponDropHelper) names one, he has not dropped it yet, and it is none that
+// he never drops (its config's IsUndroppable). `at`: where it is, its actor's
+// place, which is near the hand that holds it.
+bool armed(uintptr_t base, const Candidate&, Vec3& at);
+// A bot who fights with a weapon in his hands, a baton or a bat, and has none
+// now: a web took it (WEAPON PULL), or he lost it some other way. Until he picks
+// one up he guards with nothing (game_guard::kindOf). False for one without such
+// a weapon's manager.
+bool disarmed(uintptr_t base, const Candidate&);
 // The two components the web moves an actor through, by their own classes
 // (image offsets of their vtables), and the class of a mover's body.
 constexpr uint64_t physicsComponent = 0x3d0a460, syncStaticStateMachine = 0x4f843d0,
@@ -116,12 +156,17 @@ constexpr uint64_t physicsComponent = 0x3d0a460, syncStaticStateMachine = 0x4f84
 // with one punch, October 9).
 constexpr uint64_t botHealth = 0x3839e98, plainHealth = 0x3839e08;
 // A bot the hero fights: every bot but the civilians, his side and the
-// neutral ones, so every enemy class there is (ThugBot and the bosses derived
+// neutral ones, by their classes and by the game's own friend-or-foe
+// (stanceOf), so every enemy class there is (ThugBot and the bosses derived
 // from it, GrenadierBot, SlayerBot, SwordsmanBot, CorruptedBot, DroneBot and
-// the others) without naming any. The webs pull, shoot and hurt only these.
+// the others) without naming any. The hands aim at these alone: the webs, the
+// web balls, the fists.
 inline bool enemy(const Candidate& c) {
-    return c.kind == Kind::bot && !(c.traits & (civilian | ally | neutral));
+    return c.kind == Kind::bot && !(c.traits & (civilian | ally | neutral | peaceful));
 }
+// Somebody the hands must not aim at (bystander.hpp): a person of the street's
+// crowd, or a bot in play who is no enemy and no bird or aircraft.
+bool bystander(const Candidate&);
 // A bot the game has in play. The thugs of a fight's later waves and of
 // other rooms exist long before they appear: unseen where they will spawn,
 // with their hit points and every component, but with no state in their
@@ -156,7 +201,11 @@ bool held(uintptr_t base, const Candidate&);
 // i guess), they shouldnt be"; and since October 18 one rule for the car and
 // the police: only enemies who are free to fight.
 inline bool fighting(uintptr_t base, const Candidate& c) {
-    return enemy(c) && up(base, c) && !held(base, c);
+    if (!enemy(c) || !up(base, c) || held(base, c))
+        return false;
+    // The side he is on now, not at the latest scan.
+    const auto stance = stanceOf(base, c);
+    return stance == Stance::hostile || stance == Stance::unknown;
 }
 // A bot the game has webbed up: in its BotStateWebStruggle (a class derived
 // from it included), the state a bot's StatusEffectTrackerWebbed puts him in
@@ -181,7 +230,7 @@ bool stateName(uintptr_t base, const Candidate&, std::string& out);
 // not by those it derives from: a dash attack is an attack).
 bool inRunningState(uintptr_t base, const Candidate&);
 // A device that still stands: one with hit points left, where it has any
-// (a turret torn off and thrown has none).
+// (a turret torn off and thrown has none), and not one of the hero's side.
 bool standing(const Candidate& device);
 // Every live candidate of the kinds in `kinds` (bit 1 << Kind).
 bool scan(uintptr_t base, uint32_t kinds, std::vector<Candidate>& out);
@@ -202,6 +251,17 @@ uint64_t resolve(uintptr_t base, uint32_t handle);
 uint64_t botMover(uintptr_t base, const Candidate&);
 // Position of the candidate's actor (its transform's translation).
 bool position(const Candidate&, Vec3& out);
+// Where a bot's body is now, in the world: three joints of his skeleton as the
+// game last posed it. An actor (what its record's first field points to) has
+// its transform at +0, its model at +0x88 and its pose at +0xd8, a 4x4 matrix
+// a joint in the actor's space; the model's skeleton (+0x200) has the joints'
+// count at +2 (u16) and their table at +8, 16 bytes a joint with the hash of
+// its name at +8. False for an actor without those joints, or with a pose that
+// is nowhere near him.
+struct Joints {
+    Vec3 pelvis{}, chest{}, head{};
+};
+bool joints(const Candidate&, Joints& out);
 // The candidate's hit points: false, and `out` left as it was, for an actor
 // without a health component or with one that cannot be read.
 bool health(const Candidate&, float& out);
@@ -249,8 +309,9 @@ class Watch {
     }
     void start(uintptr_t base, uint32_t kinds);
     void stop();
-    // The latest list, and how many scans have completed.
-    uint64_t current(std::vector<Candidate>& out) const;
+    // The latest list, of these kinds alone (bit 1 << Kind), and how many
+    // scans have completed.
+    uint64_t current(std::vector<Candidate>& out, uint32_t kinds = ~0u) const;
 
   private:
     void run();

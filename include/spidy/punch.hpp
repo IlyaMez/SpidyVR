@@ -19,6 +19,14 @@ struct PunchTarget {
     std::uint64_t id{};
     Vec3 feet{}; // the character's base on the ground
     float height = 1.8f, radius = .35f;
+    // A fist this much wider meets him: a fist that all but touched him was
+    // meant for him. In the session of December 31 punches at a thug 0.9-1.1 m
+    // off ended a hand's breadth short of him and did nothing.
+    float assist{};
+    // His body from `low` to `high` instead of upright over his feet: one who
+    // lies on the ground, or tumbles through the air.
+    bool lying{};
+    Vec3 low{}, high{};
 };
 // One hand in one sample.
 struct PunchHand {

@@ -13,6 +13,7 @@ using namespace spidy::native_movement;
 extern "C" {
 __declspec(dllexport) Data SpidyMotionData;
 __declspec(dllexport) DrivenData SpidyMotionDriven;
+__declspec(dllexport) WalkData SpidyMotionWalkData;
 // The support on a web line (Command::support): [0] 1 once its hook is in,
 // [1] the steps it answered supported.
 __declspec(dllexport) uint64_t SpidyMotionSupport[2];
@@ -72,6 +73,13 @@ SRWLOCK lifecycle = SRWLOCK_INIT, control = SRWLOCK_INIT, telemetry = SRWLOCK_IN
 Drive drives[driveSlots]{};
 uint64_t driveDeadlines[driveSlots]{};
 SRWLOCK driveLock = SRWLOCK_INIT;
+// QUICK WALK: the newest command (under `control`), and the walk itself, the
+// game thread's (query) alone. walkReset: another hero, or a new start.
+WalkCommand walkCommand{};
+uint64_t walkDeadline{};
+ground_walk::Walk walk;
+std::atomic<bool> walkReset{};
+bool statesKnown{};
 // A collision step is synchronous up to dispatch of its body-query job. Gravity
 // correction is scoped to this exact native invocation, never another actor/thread.
 struct Override {
@@ -136,6 +144,119 @@ Command leased() {
         c = command;
     ReleaseSRWLockShared(&control);
     return c;
+}
+WalkCommand leasedWalk() {
+    WalkCommand c{};
+    AcquireSRWLockShared(&control);
+    if (enabled && GetTickCount64() < walkDeadline)
+        c = walkCommand;
+    ReleaseSRWLockShared(&control);
+    return c;
+}
+// The component of the type at `rva` on the actor `record`, as the game finds
+// it (16799a0: a table of +0x88 places at +0x80, by the type's address / 16
+// and on from there to the first empty place); 0 for none.
+uintptr_t component(uintptr_t record, uintptr_t rva) {
+    uint16_t places{};
+    const auto table = pointer(record + 0x80);
+    if (!table || !read(record + 0x88, &places, 2) || !places || (places & (places - 1)))
+        return 0;
+    const auto type = config.base + rva;
+    for (uint32_t i = static_cast<uint32_t>(type >> 4) & (places - 1u), looked = 0; looked < places;
+         i = (i + 1) & (places - 1u), ++looked) {
+        uintptr_t entry[2]{};
+        if (!read(table + i * sizeof(entry), entry, sizeof(entry)) || !entry[0])
+            return 0;
+        if (entry[0] == type)
+            return entry[1];
+    }
+    return 0;
+}
+// The state the hero of the actor `record` is in: a component of the actor,
+// there only while he is in it, found under its base's type. Its class's
+// vtable, from the image's base; 0 for none.
+uintptr_t heroState(uintptr_t record) {
+    const auto state = component(record, 0x6ddcf70); // HeroStateBase
+    const auto vtable = state ? pointer(state) : 0;
+    return vtable > config.base ? vtable - config.base : 0;
+}
+// The game keeps him crawling where he is, whatever is over him: one of the
+// level's volumes he is in (HeroSetupVolume) has MaintainCrawl or
+// MaintainCrawlAllowZip set, and his HeroTransitionManager says so each frame
+// ("In Force Crawl Volume", as the game's photo mode calls it). The first
+// mission's building has twelve of them: its vents and ducts, and nothing else.
+bool keptCrawling(uintptr_t record) {
+    const auto manager = component(record, 0x6dd80e0);
+    uint8_t kept{};
+    return manager && pointer(manager) == config.base + 0x38b4350 && read(manager + 0x18c, &kept, 1) && kept == 1;
+}
+ground_walk::Stance stanceOf(uintptr_t state) {
+    switch (state) {
+    case 0x38be578: // HeroStateIdle
+    case 0x38d21d8: // HeroStateAlertedIdle
+        return ground_walk::Stance::stand;
+    case 0x38ca9c8: // HeroStateRun
+        return ground_walk::Stance::run;
+    case 0x38ca8c8: // HeroStateJumpLand
+    case 0x38d2a88: // HeroStateJumpLandIdle
+    case 0x38cc238: // HeroStateRollLand
+        return ground_walk::Stance::land;
+    default:
+        return ground_walk::Stance::other;
+    }
+}
+// QUICK WALK: this step of the hero's mover, asked for by the game and not
+// driven by a command. In the states of plain walking the way across the
+// ground is the walk's (ground_walk.hpp); the height it asks for, his footing
+// and everything else about the step stay the game's.
+void walkStep(void* self, Vec3 position, float dt, bool driven, bool supported, bool sweeps, bool grounded) {
+    if (!statesKnown)
+        return;
+    if (walkReset.exchange(false))
+        walk.reset();
+    const auto state = heroState(config.record);
+    const auto stance = stanceOf(state);
+    const auto c = leasedWalk();
+    Vec3 start{}, target{}, asked{}, given{};
+    const bool known = read(config.mover + 0x110, &start, 12) && read(config.mover + 0x11c, &target, 12) &&
+                       finite(start) && finite(target) && drivable(dt);
+    if (known)
+        asked = given = Vec3{target.x - start.x, 0, target.z - start.z} / dt;
+    bool ours{};
+    if (driven || supported || !known || !sweeps || !c.enabled) {
+        walk.carried();
+    } else {
+        const auto& before = SpidyMotionData; // this thread's own
+        Vec3 went{};
+        if (before.steps && before.dt > 0)
+            went = ground_walk::bodySpeed((position - before.position) / before.dt,
+                                          (before.requested - before.position) / before.dt, asked);
+        ours = walk.step({c.way, c.pace, c.run, c.runs != 0, c.jog, c.sprint}, stance, asked, went, dt, given);
+        if (ours) {
+            const Vec3 across = stepDelta(given, dt), to{position.x + across.x, target.y, position.z + across.z};
+            setTarget(self, &to);
+        }
+    }
+    AcquireSRWLockExclusive(&telemetry);
+    auto& d = SpidyMotionWalkData;
+    InterlockedIncrement64(&d.sequence);
+    d.status = c.enabled ? 3 : 1;
+    d.steps += stance != ground_walk::Stance::other;
+    d.walked += ours;
+    d.state = state;
+    d.stance = static_cast<uint32_t>(stance);
+    d.ours = ours;
+    d.asked = asked;
+    d.given = given;
+    d.jog = walk.jog();
+    d.sprint = walk.sprint();
+    d.ground = grounded && !supported && stance != ground_walk::Stance::other;
+    d.runs = c.runs;
+    d.pace = c.pace;
+    d.run = c.run;
+    d.keptCrawling = keptCrawling(config.record);
+    InterlockedIncrement64(&d.sequence);
+    ReleaseSRWLockExclusive(&telemetry);
 }
 bool readEvent(void* event, int field, void* out, unsigned bytes) {
     const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
@@ -326,6 +447,8 @@ uintptr_t query(void* self) {
         step.target = position + delta;
         current = &step;
     }
+    walkStep(self, position, dt, drive, c.support != 0, collisionEnabled(collision) && !(flags & 0x80000000u),
+             groundedContact(contact));
     const auto result = prequery(self);
     current = previous;
     ++playerSteps;
@@ -458,6 +581,19 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyMotionStart(void* input) {
                            read(table + 0x90, &slot, 8) && slot == config.base + 0x1fbd460;
             supportTried = false;
         }
+        // QUICK WALK reads the hero's state by its type, whose name says it is
+        // this build's: "HeroStateBase" at +0x60 of the type.
+        {
+            char name[14]{};
+            statesKnown = read(pointer(config.base + 0x6ddcf70 + 0x60), name, sizeof(name)) &&
+                          !std::memcmp(name, "HeroStateBase", sizeof(name));
+            AcquireSRWLockExclusive(&control);
+            walkCommand = {};
+            walkDeadline = 0;
+            ReleaseSRWLockExclusive(&control);
+            walkReset = true;
+            SpidyMotionWalkData.status = statesKnown;
+        }
         request = reinterpret_cast<Request>(config.base + 0x1fc2e10);
         setTarget = reinterpret_cast<SetTarget>(config.base + 0x1fb88d0);
         timestep = reinterpret_cast<Timestep>(config.base + 0x16769f0);
@@ -499,7 +635,9 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyMotionRetarget(void* input) {
         InterlockedExchange64(reinterpret_cast<volatile LONG64*>(&config.mover), 0);
         AcquireSRWLockExclusive(&control);
         command.enabled = 0;
+        walkDeadline = 0;
         ReleaseSRWLockExclusive(&control);
+        walkReset = true;
         config.record = next.record;
         handle = nextHandle;
         restarted = true;
@@ -553,6 +691,44 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyMotionSubmit(void* input) {
     }
     ReleaseSRWLockExclusive(&control);
     return result;
+}
+// QUICK WALK: how the player walks from here on, until the lease runs out or
+// another command comes (enabled 0: the game walks him).
+extern "C" __declspec(dllexport) DWORD WINAPI SpidyMotionWalk(void* input) {
+    WalkCommand c{};
+    if (!read(reinterpret_cast<uintptr_t>(input), &c, sizeof(c)) || c.magic != 0x534d5657 || c.version != 1 ||
+        c.bytes != sizeof(c) || !c.serial || c.enabled > 1 || c.leaseMs > 250 || (c.enabled && !c.leaseMs) ||
+        !finite(c.way) || length(c.way) > 1.01f || !(c.pace >= 0 && c.pace <= 1) ||
+        !(c.run >= 0 && c.run <= 1) || c.runs > 1 || !(c.jog >= 0 && c.jog <= 20) ||
+        !(c.sprint >= 0 && c.sprint <= 20) || c.reserved)
+        return 2001;
+    if (!statesKnown)
+        return 2006;
+    AcquireSRWLockExclusive(&control);
+    DWORD result{};
+    if (!enabled || GetTickCount64() >= deadline)
+        result = 2002;
+    else if (c.serial <= walkCommand.serial)
+        result = 2003;
+    else {
+        walkCommand = c;
+        walkDeadline = GetTickCount64() + c.leaseMs;
+    }
+    ReleaseSRWLockExclusive(&control);
+    return result;
+}
+extern "C" __declspec(dllexport) DWORD WINAPI SpidyMotionWalkSample(void* out) {
+    AcquireSRWLockShared(&telemetry);
+    WalkData sample = SpidyMotionWalkData;
+    ReleaseSRWLockShared(&telemetry);
+    __try {
+        if (reinterpret_cast<uintptr_t>(out) < 0x10000)
+            return 2201;
+        std::memcpy(out, &sample, sizeof(sample));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 2201;
+    }
+    return 0;
 }
 // Drives another actor's mover (a bot on a web), or lets it go (enabled 0).
 // A mover takes a free slot on its first command, and keeps it with its step

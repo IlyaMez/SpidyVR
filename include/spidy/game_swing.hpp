@@ -198,7 +198,7 @@ enum class Surface : uint32_t {
     floor, // the game's crawl on a floor: a vent or a duct, too low to stand in
 };
 struct Data {
-    uint32_t magic = 0x53574441, version = 4, bytes = sizeof(Data), status{};
+    uint32_t magic = 0x53574441, version = 5, bytes = sizeof(Data), status{};
     int64_t sequence{};
     uint64_t qpc{}, steps{}, controlled{}, serial{}, attaches{}, releases{}, zips{}, world{}, sourceStep{};
     Vec3 position{}, velocity{}, requested{};
@@ -220,7 +220,14 @@ struct Data {
     Vec3 wallNormal{};
     float wallDistance{};
     uint32_t walls{}, wallJumps{}, mount{};
+    // Version 5: 1 while the game's crawl through a vent or a duct goes on:
+    // over its floors, up its shafts' walls and round the edges between them,
+    // where the game turns the player on neither (`wall` none). It ends as he
+    // stands on his feet, falls, or the swing has him. kept: 1 where the game
+    // itself keeps him crawling (native_movement::WalkData::keptCrawling).
+    uint32_t duct{}, kept{};
 };
+static_assert(sizeof(Data) == 280);
 static_assert(sizeof(Config) == 64 && sizeof(Hand) == 52 && sizeof(Command) == 272 &&
               offsetof(Command, tilt) == commandBytesV2 && offsetof(Command, leap) == commandBytesV3 &&
               offsetof(Command, wallPositions) == commandBytesV4 && offsetof(Command, wallRotate) == 232 &&
@@ -273,6 +280,9 @@ inline bool gameOwnsGround(bool fresh, const Data& d) {
 // style as it is.
 // Version 23 appends webTie (off by default): the web tie's gesture, and a
 // webbed enemy who comes only on the yank (WEB TIE; web_tie.hpp).
+// Version 33 appends weaponPull: a yank from the ground takes an armed
+// enemy's weapon first (WEAPON PULL; game_grab::allowWeapons). Off in a new
+// packet and with an older sender: a yank takes the enemy.
 // Version 32 appends enemyTypes (off by default; the launcher's Enemy types):
 // 1, the enemy types that block in the base game (baton, shield, brute and
 // swordsman) guard against the base attacks until they are webbed or stunned
@@ -322,7 +332,7 @@ inline bool gameOwnsGround(bool fresh, const Data& d) {
 // Version 8 appends handClimb without changing the upstream phone or arcade
 // fields. Older official settings keep their original layout and meaning.
 struct Settings {
-    uint32_t magic = 0x53575354, version = 32, bytes = sizeof(Settings), grab = 1;
+    uint32_t magic = 0x53575354, version = 33, bytes = sizeof(Settings), grab = 1;
     float maxSpeed = 32;
     uint32_t airWebs = 1;
     float gravity = 6;
@@ -357,6 +367,7 @@ struct Settings {
     float webLandingImpact = 24;
     uint32_t webLines{};
     uint32_t enemyTypes{};
+    uint32_t weaponPull{};
 };
 constexpr uint32_t settingsBytesV3 = 28, settingsBytesV4 = 32, settingsBytesV5 = 36, settingsBytesV6 = 40,
                    settingsBytesV7 = 44, settingsBytesV8 = 48, settingsBytesV9 = 52, settingsBytesV10 = 56,
@@ -366,9 +377,9 @@ constexpr uint32_t settingsBytesV3 = 28, settingsBytesV4 = 32, settingsBytesV5 =
                    settingsBytesV22 = 104, settingsBytesV23 = 108, settingsBytesV24 = 112,
                    settingsBytesV25 = 120, settingsBytesV26 = 124, settingsBytesV27 = 128,
                    settingsBytesV28 = 132, settingsBytesV29 = 136, settingsBytesV30 = 144,
-                   settingsBytesV31 = 148;
+                   settingsBytesV31 = 148, settingsBytesV32 = 152;
 static_assert(
-    sizeof(Settings) == 152 && offsetof(Settings, walls) == settingsBytesV3 &&
+    sizeof(Settings) == 156 && offsetof(Settings, walls) == settingsBytesV3 &&
     offsetof(Settings, physical) == settingsBytesV4 && offsetof(Settings, noBlows) == settingsBytesV5 &&
     offsetof(Settings, arcade) == settingsBytesV6 && offsetof(Settings, handClimb) == settingsBytesV7 &&
     offsetof(Settings, webSlingshot) == settingsBytesV8 &&
@@ -390,7 +401,8 @@ static_assert(
     offsetof(Settings, softLanding) == settingsBytesV26 && offsetof(Settings, spidyRun) == settingsBytesV27 &&
     offsetof(Settings, spidyRunStanding) == settingsBytesV28 &&
     offsetof(Settings, webLandingSmooth) == settingsBytesV29 &&
-    offsetof(Settings, webLines) == settingsBytesV30 && offsetof(Settings, enemyTypes) == settingsBytesV31);
+    offsetof(Settings, webLines) == settingsBytesV30 && offsetof(Settings, enemyTypes) == settingsBytesV31 &&
+    offsetof(Settings, weaponPull) == settingsBytesV32);
 // SpidySwingWebTurns (WEB AIM: MODEL FOREARM, web_aim::ForearmAim): the turn
 // each hand's aim pose takes before WEB ANGLE and WRIST SHOOTERS, in the aim
 // pose's own frame, sent by the VR worker each frame while the setting is on
@@ -564,7 +576,8 @@ inline bool validSettings(const Settings& s) {
             (s.version == 29 && s.bytes == settingsBytesV29) ||
             (s.version == 30 && s.bytes == settingsBytesV30) ||
             (s.version == 31 && s.bytes == settingsBytesV31) ||
-            (s.version == 32 && s.bytes == sizeof(Settings))) &&
+            (s.version == 32 && s.bytes == settingsBytesV32) ||
+            (s.version == 33 && s.bytes == sizeof(Settings))) &&
            s.grab <= 1 && std::isfinite(s.maxSpeed) && s.maxSpeed > 0 && s.maxSpeed <= motionSpeedLimit &&
            s.airWebs <= 1 && std::isfinite(s.gravity) && s.gravity >= 0 && s.gravity <= maxGravity &&
            s.walls <= 4 && s.physical <= 1 && s.noBlows <= 3 && s.arcade <= 1 && s.handClimb <= 1 &&
@@ -580,9 +593,10 @@ inline bool validSettings(const Settings& s) {
            (s.version < 28 || s.spidyRun <= 1) && (s.version < 29 || s.spidyRunStanding <= 1) &&
            (s.version < 30 || (s.webLandingSmooth <= 1 && std::isfinite(s.webLandingImpact) &&
                                s.webLandingImpact >= 5 && s.webLandingImpact <= 100)) &&
-           (s.version < 31 || s.webLines <= 1) && (s.version < 32 || s.enemyTypes <= 1);
+           (s.version < 31 || s.webLines <= 1) && (s.version < 32 || s.enemyTypes <= 1) &&
+           (s.version < 33 || s.weaponPull <= 1);
 }
-static_assert(sizeof(WebState) == 28 && sizeof(Data) == 272 && offsetof(Data, wall) == 240);
+static_assert(sizeof(WebState) == 28 && offsetof(Data, wall) == 240);
 // The player is in the air: Spidy's own flight, or the game's jump or fall,
 // where the mover is unsupported and in its airborne mode (collision flags
 // 0x10: the steps the game's air state runs). A perch, a wall crawl and a

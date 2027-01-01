@@ -63,8 +63,11 @@ one **START VR** button.
   hits web an enemy up. Hold X and a wheel of your gadgets opens in front of
   your hand; pick one and the trigger fires it.
 - **Grab and throw.** Web a prop or an enemy, reel or yank it in, swing it on
-  the web and let go to throw it. Heavy things feel heavy. Pulled enemies fly
+  the web and let go to throw it: it leaves the way your arm went, as fast as
+  the arm did. Heavy things feel heavy. Pulled enemies fly
   flailing, and get hurt when they slam into walls, the ground or each other.
+- **Take their weapons.** On the ground, yank at an armed enemy and the weapon
+  comes to your hand, to throw or to drop. Yank again and the enemy comes.
 - **Web them to the wall.** With **WEB TIE** on (experimental, in Settings > VR WEBS), web an enemy up, put one web on a wall (the floor, a lamp post,
   a crate) and the other on him, bring your hands together and click the
   right stick: he is pulled onto it and stays stuck there until the fight is
@@ -78,9 +81,11 @@ one **START VR** button.
   melee hit, harder the faster you swing. Throw one at an enemy up to 10 m
   away and you fly in and strike. Uppercut an enemy into the air and keep
   fighting up there; blows in a row build to a finisher.
-- **Fights you read at a glance.** A ring marks the enemy your next punch goes
-  to, and an arrow calls the blow: a hook, an uppercut or a blow down. A yellow
-  arrow calls the finisher. Bursts, counts and **KO!** land where your blows do.
+- **Fights you read at a glance.** Four darts mark the enemy your next punch goes
+  to, and an arrow with a fist on it calls the blow by name: **HOOK**,
+  **UPPERCUT** or **SMASH**, yellow on red for the finisher. An enemy about to hit
+  you gets **PUNCH!**, **DODGE!** or **JUMP!** over its head, in a ring that closes
+  on the blow. Bursts, counts and **KO!** land where your blows do.
 - **Slow motion.** Click the left stick and the world slows to a third while
   you keep full speed, for as long as the focus meter on your left wrist lasts.
   Finishers and perfect dodges slow time by themselves.
@@ -94,7 +99,7 @@ one **START VR** button.
 - **The game's prompts work in VR.** Press the button the game shows: X is its
   X, and its LB + RB too (its prompt then shows X); your triggers its LT, LB,
   RT and RB, the stick clicks its L3 and R3, the right stick its D-pad. While
-  it asks for X, a punch is that X.
+  it asks for X, a punch is that X; in a fight your punches stay your own.
 - **VR settings in the game's menu.** Seven short categories in the game's own
   Settings: Setup, Webs, Swinging, Movement, Flips, Haptics and Display.
   Changes apply at once; reset one category without changing the others.
@@ -224,7 +229,7 @@ Spidy changes nothing in the game's folder.
 <p align="center">
   <a href="docs/images/readme/controls-quest3.jpg"><img src="docs/images/readme/controls-quest3.jpg" alt="Spidy's controls on Quest 3 Touch Plus controllers. Left: Menu pauses; left stick walks and runs, click for slow motion; Y interacts, hold to step up to the thing; X held opens the gadget wheel, and where the game shows LB + RB, X throws a prop or tears off a door. Right: right stick turns, up and hold to zip to a point or into a vent, down and hold to heal; both sticks clicked give the pad layer; B dodges the way the left stick points; A jumps, hold on the ground for a charged leap. Both hands: trigger reels in, or shoots a web ball or your gadget with no web; grip shoots a web and swings, catches a prop or an enemy and throws it on release. With your hands: a sharp pull zips or yanks, a fast fist punches or flies you to an enemy up to 10 m off, a grip behind your hip brought up draws your phone, a hand at your temple with the trigger scans, a free hand on the web with its grip climbs it. Where the game shows a button, press that one: LB + RB is X, and LT, LB, RT or RB alone is one of your triggers." width="100%"></a>
   <br><br>
-  <a href="docs/images/readme/controls-moves.jpg"><img src="docs/images/readme/controls-moves.jpg" alt="The moves, by where you are. On a web: a sharp pull zips to where the web holds; pull the hand in and the web is a rope you go along; your free hand on the web with its grip takes the same web, to climb hand over hand; with a prop or an enemy on the web, a sharp pull yanks and letting go of the grip throws; swing into a wall and you stay on it, running along it when fast. In a fight: a fast fist lands a blow as hard as it moved; a punch at the ringed enemy up to 10 m off flies you in to strike; swing the way the arrow shows for a called blow (hook, uppercut, blow down), the yellow arrow for the finisher; swing, zip or fall fast into the ringed enemy for a dive kick; both fists down hard in the air with no web, an enemy near, is the Ground Strike. Spider-Sense lines over an enemy about to hit you: blue, throw a fist to counter; red, step, lean, duck or press B to dodge; yellow, A to jump over it; swinging or zipping, the web dodges for you. Anywhere: a hand at your temple with its trigger scans; both hands at your chest with both triggers is the suit power, once its meter is full; a grip behind your hip brought up draws your phone; a T-pose with both triggers, when asked, fits the body to your size. Off until switched on in Settings, VR FLIPS: realistic flips (swing your arms in the air to spin) and VR MOVEMENT: hand wall climbing (grip a wall and pull)." width="100%"></a>
+  <a href="docs/images/readme/controls-moves.jpg"><img src="docs/images/readme/controls-moves.jpg" alt="The moves, by where you are. On a web: a sharp pull zips to where the web holds; pull the hand in and the web is a rope you go along; your free hand on the web with its grip takes the same web, to climb hand over hand; with a prop or an enemy on the web, a sharp pull yanks (an enemy's weapon first) and letting go of the grip throws; swing into a wall and you stay on it, running along it when fast. In a fight: a fast fist lands a blow as hard as it moved; a punch at the marked enemy (four darts, red once you have hit it) up to 10 m off flies you in to strike; swing the way the drawn fist goes for a called blow (HOOK, UPPERCUT, SMASH), yellow on red for the finisher; swing, zip or fall fast into the marked enemy for a dive kick; both fists down hard in the air with no web, an enemy near, is the Ground Strike. Spider-Sense over an enemy about to hit you: blue PUNCH!, throw a fist to counter; red DODGE!, step, lean, duck or press B; yellow JUMP!, A to jump over it; swinging or zipping, the web dodges for you. Anywhere: a hand at your temple with its trigger scans; both hands at your chest with both triggers is the suit power, once its meter is full; a grip behind your hip brought up draws your phone; a T-pose with both triggers, when asked, fits the body to your size. Off until switched on in Settings: realistic flips (VR FLIPS: swing your arms in the air to spin) and hand wall climbing (VR MOVEMENT: grip a wall and pull)." width="100%"></a>
   <br><br>
   <a href="docs/images/readme/controls-phone.jpg"><img src="docs/images/readme/controls-phone.jpg" alt="Your phone, from your back pocket. Draw it: squeeze a grip with that hand behind your hip and bring it up in front, still squeezed; the phone is in the hand that drew it. While it is out, your other hand's finger taps the screen and slides the volume; or the stick picks an app or a button, A opens or presses, B goes back or puts the phone away, and the left and right triggers turn the music down and up. A grip behind your hip again puts it back in the pocket. Its apps: MUSIC plays your songs (MP3, WAV and more) from the Music folder beside the launcher, or what your PC plays with PC MEDIA on, and goes on with the phone away; MENU opens the game menu (map, suits, skills), which B closes; GEAR lists each gadget and its charges, and a finger drags the list; CAMERA takes out the game's camera for the research stations' photos: left trigger for the viewfinder, right trigger for the photo, right stick up to put it away." width="100%"></a>
   <br><br>
@@ -241,24 +246,26 @@ Spidy changes nothing in the game's folder.
 | Climb a web | Put your free hand on the web you hold and squeeze its **grip**; let go with the lower hand, take the web higher up, pull |
 | Shoot a web ball | **Trigger** of a hand without a web |
 | Gadgets | Hold **X**: a wheel of your gadgets opens in front of that hand. Move the hand to one and let go of **X**; the free hand's **trigger** then fires it. The web shooter at the top gives you web balls again |
-| Grab a prop or an enemy | Grip aimed at it; trigger reels it, a sharp pull yanks it, release throws it |
+| Grab a prop or an enemy | Grip aimed at it; trigger reels it, a sharp pull yanks it, release throws it the way your arm went. Your hands do not aim at civilians or police |
+| Take an enemy's weapon | On the ground, a sharp pull at an armed enemy brings the weapon to your hand, and the next one brings the enemy (**WEAPON PULL** in VR settings) |
 | Webs on the trigger instead | Set **WEB BUTTON** to TRIGGER in VR settings (or *Web button* in the launcher): the trigger shoots and holds webs, the grip reels and shoots web balls |
 | Punch | A fast fist into an enemy. Throw it at an enemy up to 10 m away and you fly in and strike |
 | Slow motion | Click the **left stick**; click again to end it. The ring on your left wrist shows the focus left |
-| Walk and run / jump | **Left stick** / **A** (from the ground, a wall or a perch; no web zip in the air). Hold **A** on the ground to charge a leap and let go: the longer you hold, the higher; with the left stick, forward too |
+| Walk and run / jump | **Left stick**, a light push for a slow walk / **A** (from the ground, a wall or a perch; no web zip in the air). Hold **A** on the ground to charge a leap and let go: the longer you hold, the higher; with the left stick, forward too |
 | Scan (the game's R3) | Raise a hand to your temple and pull its **trigger** |
 | Suit power (the game's L3 + R3) | Both hands before your chest, pull both **triggers** together; the game uses it when its meter is full |
-| One enemy at a time | A ring marks the enemy your next punch goes to: the one you look at. Hit that enemy and the ring locks on until the enemy is down (**KO!**); look squarely at another for a moment to change |
-| Called blows | An arrow comes into the ring from the side your fist should come from: swing a hook from that side, an uppercut from below or a blow down from above, at arm's reach or from across the room. The yellow arrow into a jagged red ring calls the finisher |
+| One enemy at a time | Four darts mark the enemy your next punch goes to: the one you look at, one at arm's length first. Hit that enemy and the darts close and turn red: they stay there until the enemy is down (**KO!**); look squarely at another for a moment to change |
+| Called blows | An arrow through the marked enemy, with a fist that travels along it and the blow's name: swing yours the same way, a **HOOK** from that side, an **UPPERCUT** from below or a **SMASH** from above, at arm's reach or from across the room. The larger one, yellow on red, is the finisher |
+| An enemy about to hit you | The word over its head says what to do before the ring round it closes: **PUNCH!** (throw a fist at that enemy: the counter), **DODGE!** (**B**, or a quick step or lean) or **JUMP!** (**A**) |
 | Walls | Walk at one, or fly or jump into it, and you stay on it: at speed you run along it, then stop. **Left stick** walks it (pushed at the wall: up it), **A** jumps off, a web pulls you off. Walking it or stopped, your view turns so the wall is your floor |
 | Hand wall climbing (experimental, off by default) | Grip near a wall and pull to climb; release to reposition. The left stick runs while on a wall, then returns to crawling when released. Floor movement alone does not mount the wall. See [controls and body behavior](docs/WALL_CRAWLING.md) |
-| Combat visuals | Optional punch arrows, target ring, impact/KO effects and combat screen effects; on by default. Spider-Sense overhead and offscreen warnings remain visible. See [Combat Visuals](docs/COMBAT_VISUALS.md) |
+| Combat visuals | Optional punch arrows, the mark on your target, impact/KO effects and combat screen effects; on by default. Spider-Sense overhead and offscreen warnings remain visible. See [Combat Visuals](docs/COMBAT_VISUALS.md) |
 | Basic flip (experimental, off by default: FLIPS and FLIP SPEED in VR settings or the launcher) | **Right stick** in the air rotates you; **straight up prioritizes zip/aim**. Release holds the angle. **A** returns upright. **Left stick** still moves you. Landing or wall contact also levels you. REALISTIC FLIPS keeps its existing controls |
 | Controlled Flips (separate setting, off by default) | With **CONTROLLED FLIPS** on, press **A in the air** to enter flip mode. The **left stick** rotates you; release holds the angle. **A again** returns upright and exits. The right stick retains turn/zip/aim/heal. This overrides basic FLIPS; REALISTIC FLIPS retains priority and its controls |
 | Turn | **Right stick**: snap 30° (adjustable or off), or hold to turn smoothly with SMOOTH TURN on in VR settings |
 | Dodge (the game's B) | **B**, the way the **left stick** points. While a web carries you (a swing, a zip, a pull), a blow the Spider-Sense warns of is dodged for you just before it lands |
 | Interact (the game's Y) | **Y**, looking at the thing from within about a metre of it; hold **Y** and you step up to what you look at until the game takes it. On a wall, point a hand at a vent or a door, or look at it with your hands down (a turning ring in a hand's colour), and press **Y**. Swinging, **Y** is the game's web strike too (onto a car in a chase) |
-| Any button the game asks for | The one of that name: **A**, **B**, **X**, **Y** as shown (**X** is then the game's X, not the gadget wheel); **X** for **LB + RB**; **LT** or **LB** your left **trigger**, **RT** or **RB** your right; **L3**, **R3** a stick's click; the **D-pad** the right stick pushed that way. While the game asks for X, a punch is that X; with X + A in the air, a fist thrown down is the Ground Strike |
+| Any button the game asks for | The one of that name: **A**, **B**, **X**, **Y** as shown (**X** is then the game's X, not the gadget wheel); **X** for **LB + RB**; **LT** or **LB** your left **trigger**, **RT** or **RB** your right; **L3**, **R3** a stick's click; the **D-pad** the right stick pushed that way. While the game asks for X, a punch is that X (in a fight your punches stay your own); with X + A in the air, both fists thrown down are the Ground Strike |
 | Throw a prop, tear off a door or a grate (the game's LB + RB) | **X** where the game shows LB + RB (its prompt and the marker over the prop then show X), or hold it as long as the game wants the two held. A prop goes where your other hand points: at the enemy its aim marker is on, or that way |
 | Heal (the game's D-pad down) | Push the **right stick** straight down and hold it a moment |
 | Zip to a point, enter a vent (the game's LT + RT) | Push the **right stick** straight up and hold it, swinging too: the game takes you from your webs once its zip begins. No point to zip to? Keep holding: time slows as the game aims; look at a point and let go to zip there |
@@ -271,7 +278,7 @@ Spidy changes nothing in the game's folder.
 
 **Aim markers** show where each free hand's web would go, blue for the left
 hand and orange for the right: a ring holds, a dashed ring holds in open air,
-a red cross misses, a turning ring of three arcs catches a prop or an enemy.
+a red cross misses, three turning claws catch a prop or an enemy.
 AIM MARKERS in VR settings (or *Aim markers* in the launcher) hides them.
 
 ## Troubleshooting

@@ -640,7 +640,7 @@ int main() {
         personal.tab.recordingFov = 90;
         personal.tab.recordingSmoothing = 80;
         personal.tab.flipReprojection = true;
-        personal.tab.steadyHud = true;
+        personal.tab.steadyHud = false;
         for (const auto& preset : builtInProfiles()) {
             const auto& profile = preset.profile;
             check(profile.count() == std::size(gameplayPresetSettings), "incomplete gameplay preset");
@@ -731,7 +731,7 @@ int main() {
         for (size_t line = 0; line < tabOnly.size(); line = tabOnly.find('\n', line) + 1) {
             const std::string key = tabOnly.substr(line, tabOnly.find('=', line) - line);
             if (key == "recording_fov" || key == "recording_smoothing" || key == "height_cm" ||
-                key == "combat_lesson" || key == "eye_aim" || key == "flip_reprojection" || key == "steady_hud" ||
+                key == "combat_lesson" || key == "eye_aim" || key == "flip_reprojection" || key == "hud_layer" ||
                 key == "swing_legs" || key == "pump_sprint" ||
                 key == "menu_costume" || key == "phone_in_game") // neither has a row
                 continue;
@@ -882,6 +882,8 @@ int main() {
         t.reelHaptics = true;
         t.swingHaptics = true;
         t.nearClipMm = 10;
+        t.quickWalk = false;
+        t.weaponPull = false;
         t.automaticStrength = 75;
         t.automaticSpeed = 360;
         t.automaticMinimumSpeed = 8;
@@ -902,11 +904,11 @@ int main() {
                   "smooth_turn=0\ncomfort_vignette=0\nstand_on_walls=1\nhaptics=100\nreel_haptics=0\nswing_haptics=0\nblow_sounds=0\npc_media=0\n"
                   "body_haptics=100\nbody_haptics_webs=1\nbody_haptics_wind=1\n"
                   "body_haptics_combat=1\nbody_haptics_movement=1\nscreen_size=1\nscreen_depth=2\nhud=2\n"
-                  "ui_style=0\ncombat_visuals=1\nnear_clip_mm=20\nseated=0\nflips=0\ncontrolled_flips="
+                  "ui_style=0\ncombat_visuals=1\nnear_clip_mm=20\nquick_walk=1\nseated=0\nflips=0\ncontrolled_flips="
                   "0\nflip_speed=180\nhand_climb=0\n"
                   "joystick_wall_run_camera=1\nwall_run_camera_tilt=1\nhalf_punch_damage=0\nair_fists="
                   "1\nenemy_types=0\n"
-                  "web_tie=0\n"
+                  "weapon_pull=1\nweb_tie=0\n"
                   "native_run=0\nair_slingshot=0\nweb_angle_degrees=0\nwrist_shooters=0\ndodge_tumble=0\n"
                   "run_curve=0\nnative_run_at_percent=70\nrun_logs=0\nrunning_leap=0\nearly_jump=0\n"
                   "soft_landing=0\nspidy_run=0\nspidy_run_from_standing=0\nweb_aim_source=0\n"

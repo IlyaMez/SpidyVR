@@ -5,6 +5,7 @@
 #include "spidy/game_fp.hpp"
 #include "spidy/guard_pose.hpp"
 #include "spidy/native_appearance.hpp"
+#include "spidy/native_steps.hpp"
 #include <MinHook.h>
 #include <algorithm>
 #include <array>
@@ -498,13 +499,15 @@ void solveHero(float* out, uintptr_t job, uintptr_t instance) {
                 t.crawlStrokes = {wanted.crawlStrokes[0], wanted.crawlStrokes[1]};
                 t.crawlDistance = wanted.version >= 9 ? wanted.crawlDistance : 0.f;
             }
-            t.eyes = toModel.rotate(wanted.eyes);
+            // The eyes and the hands are held off a kerb's jolt together; the legs take it (native_steps.hpp).
+            const Vec3 held{0, native_steps::lift(transform[13], native_steps::Use::body), 0};
+            t.eyes = toModel.rotate(wanted.eyes + held);
             t.facing = toModel * wanted.facing;
             if (const Quat tilt = wanted.tilt; tilt.x != 0 || tilt.y != 0 || tilt.z != 0)
                 t.tilt = toModel * tilt * toWorld;
             for (int i = 0; i < 2; ++i) {
                 const auto& h = wanted.hands[i];
-                t.hands[i] = {h.tracked != 0, toModel.rotate(h.grip), toModel * h.orientation, h.fist,
+                t.hands[i] = {h.tracked != 0, toModel.rotate(h.grip + held), toModel * h.orientation, h.fist,
                               wanted.shoot[i], wanted.version >= 18 ? wanted.hold[i] : 0.f,
                               wanted.version >= 18 ? wanted.point[i] : 0.f};
             }

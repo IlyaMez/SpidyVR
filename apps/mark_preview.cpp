@@ -21,6 +21,7 @@
 #include "spidy/combat_lesson.hpp"
 #include "spidy/gadget_wheel.hpp"
 #include "spidy/overlay_text.hpp"
+#include "spidy/sense_badge.hpp"
 #include "spidy/web_visual.hpp"
 #include "preview_image.hpp"
 #include <algorithm>
@@ -204,8 +205,7 @@ int main(int argc, char** argv) {
             appendSense(v, {headTop, answer, left, timed, age, broken}, viewer, pixelAngle, style);
             return v;
         };
-        const float markSize = .055f * std::clamp(length(headTop) / .9f, 1.4f, 9.f);
-        const Vec3 markCentre = headTop + Vec3{0, .14f + .5f * markSize, 0};
+        const Vec3 markCentre = sense_badge::placeOf(headTop, sense_badge::sizeOf(length(headTop)), viewer, {});
         const float markU = camera.cx + camera.f * markCentre.x / -markCentre.z;
         const float markV = camera.cy - camera.f * markCentre.y / -markCentre.z;
         const int senseSide = static_cast<int>((i ? 230 : 150) * scale);
@@ -227,7 +227,10 @@ int main(int argc, char** argv) {
         // the right and a counter for one up to the left, both out of view.
         {
             Image senseEye = scene.backdrop;
-            std::vector<Vertex> v = sense(SenseAnswer::Counter, .5f, 1.17f);
+            // In the eye image where it stands for one who looks straight ahead.
+            std::vector<Vertex> v;
+            appendSense(v, {headTop, SenseAnswer::Counter, .5f, true, 1.17f, -1, {0, 0, -1}}, viewer, pixelAngle,
+                        style);
             const Pose eyes{viewer, {}};
             SenseSightView right, upLeft;
             right.answer = SenseAnswer::Dodge;

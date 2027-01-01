@@ -6,6 +6,7 @@
 // would not fling, is steered through his mover, the game's rays keeping him
 // out of walls and the ground.
 #include "spidy/game_grab.hpp"
+#include "spidy/bystander.hpp"
 #include "spidy/game_focus.hpp"
 #include "spidy/game_guard.hpp"
 #include "spidy/game_punch.hpp"
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <cstring>
 #include <unordered_map>
+#include <utility>
 #include <windows.h>
 using namespace spidy;
 using namespace spidy::game_grab;
@@ -26,6 +28,9 @@ __declspec(dllexport) TieData SpidyTieData;
 namespace {
 using game_targets::Candidate;
 using game_targets::Kind;
+// WEAPON PULL: a weapon on the web, and how long its yank waits for the game
+// to let go of it (it does within a step).
+constexpr float weaponRadius = .1f, weaponMass = 6, disarmWait = .25f;
 // A target's centre above its actor transform (feet, or the base of a prop),
 // its radius and its mass for the web. A bot's centre and radius are a
 // street thug's carried over to his size (game_targets::Size).
@@ -36,6 +41,9 @@ struct Shape {
 Shape shape(const Candidate& c) {
     switch (c.kind) {
     case Kind::throwable:
+        // A weapon's place is in it, not under it, and it hangs at the hand.
+        if (c.traits & game_targets::weapon)
+            return {0, weaponRadius, weaponMass, TargetKind::Object};
         return {.45f, .45f, 30, TargetKind::Object};
     case Kind::bot:
         return {c.size.height(.95f), c.size.width(.45f), 80, TargetKind::Character};
@@ -146,6 +154,13 @@ uint32_t offered{};
 bool allowed = true;
 game_targets::Watch watch;
 std::vector<Candidate> candidates;
+// The civilians, the police and the street's crowd near the player
+// (game_grab::bystander), and when they were last looked for.
+std::vector<Candidate> bystanders;
+uint64_t bystandersAt{};
+constexpr uint64_t bystandersMs = 100;
+constexpr uint32_t peopleKinds =
+    1u << static_cast<unsigned>(Kind::bot) | 1u << static_cast<unsigned>(Kind::pedestrian);
 std::vector<Tracked> tracked;
 std::vector<TargetCommand> commands;
 std::vector<Shield> shields;
@@ -163,6 +178,23 @@ struct Lately {
 };
 Lately lately[2];
 uint64_t tiesDown{}, tiesStuck{};
+// WEAPON PULL (allowWeapons). The weapon each hand's yank has asked for, whose
+// it is, and the velocity it leaves his hands with; the weapons the game would
+// not let go of, by their holders; and the counts for Data.
+struct Disarm {
+    uint64_t ticket{}, enemy{}, helper{};
+    Vec3 velocity{};
+    float age{};
+};
+struct Kept {
+    uint64_t helper{};
+    uint32_t holder{}; // the bot's own handle: the helper's place is another's after him
+    bool operator==(const Kept&) const = default;
+};
+bool weaponsAllowed{};
+Disarm disarming[2];
+std::vector<Kept> keptWeapons;
+uint64_t weaponsAsked{}, weaponsTaken{}, weaponsRefused{};
 const StrikeConfig strikes{};
 uint64_t driveSerial{}, stepped{}, botsLanded{};
 // The player's actor record at the latest step: the one who deals the web's
@@ -200,9 +232,12 @@ bool offers(Kind kind) {
 // to come.
 // (game_guard) No enemy whose guard stands - a baton's, a swordsman's, a brute's, a shield's - is dragged by
 // a web until his guard is open. ignoreGuard: the pick that finds out whether one was refused.
+// A weapon on the floor is for WEAPON PULL alone: without it the webs pass it by, as they did before there was one.
 bool takes(const Candidate& c, bool ignoreGuard = false) {
-    return offers(c.kind) && (c.kind != Kind::bot ||
-                              (game_targets::fighting(base, c) && (ignoreGuard || !game_guard::holds(c))));
+    if (!offers(c.kind) || ((c.traits & game_targets::weapon) && !weaponsAllowed))
+        return false;
+    return c.kind != Kind::bot ||
+           (game_targets::fighting(base, c) && (ignoreGuard || !game_guard::holds(c)));
 }
 Tracked* track(uint64_t record) {
     for (auto& t : tracked)
@@ -220,6 +255,19 @@ uint32_t actorHandle(uint64_t record) {
     uint32_t handle{};
     read(pointer(record) + 0x64, &handle, sizeof(handle));
     return handle;
+}
+// Where a candidate's middle is: his or its lift over the place, a prop's along
+// its own up. A can on its side has its middle beside its place: over it, the
+// marker hung in the air off the can's end, .9 m from its middle (January 1).
+bool middleOf(const Candidate& c, Vec3& at) {
+    if (!game_targets::position(c, at))
+        return false;
+    Vec3 up{0, 1, 0}, own{};
+    if (c.kind == Kind::throwable && read(pointer(c.record) + 0x10, &own, sizeof(own)) && finite(own) &&
+        length(own) > .1f)
+        up = normalized(own);
+    at += up * shape(c).lift;
+    return true;
 }
 // Everything this kind needs to be moved is there.
 bool movable(const Candidate& c) {
@@ -243,24 +291,30 @@ Tracked* follow(const Candidate& c, Vec3 centre) {
     tracked.push_back(fresh);
     return &tracked.back();
 }
+GrabTarget described(const Candidate& c, Vec3 centre, Vec3 velocity) {
+    const auto s = shape(c);
+    // A bot's chest and head: 1.5 m above a street thug's feet.
+    const float head = s.core == TargetKind::Character ? c.size.height(1.5f) - s.lift : 0;
+    return GrabTarget{c.record, s.core, centre, velocity, s.mass, s.radius, head};
+}
 // The candidate a web along the ray takes (TargetQueries::pick), and its centre.
-const Candidate* nearest(Vec3 origin, Vec3 direction, float distance, float cone, Vec3& centre,
-                         bool ignoreGuard = false) {
+const Candidate* nearest(Vec3 origin, Vec3 direction, float distance, float cone,
+                         const TargetQueries::Takes& reached, Vec3& centre, bool ignoreGuard = false) {
     const Candidate* best{};
     float bestMiss = cone, bestDistance = 1e9f;
     for (const auto& c : candidates) {
         if (!takes(c, ignoreGuard))
             continue;
         Vec3 at{};
-        if (!game_targets::position(c, at))
+        if (!middleOf(c, at))
             continue;
         const auto s = shape(c);
-        at += Vec3{0, s.lift, 0};
         // A standing person is a tall target: its sphere covers head to knees.
         const float radius = s.core == TargetKind::Character ? s.radius * 2 : s.radius;
         const float miss = rayMiss(origin, direction, distance, at, radius);
         const float away = length(at - origin);
-        if (miss > bestMiss + 1e-4f || (miss > bestMiss - 1e-4f && away >= bestDistance) || !movable(c))
+        if (miss > bestMiss + 1e-4f || (miss > bestMiss - 1e-4f && away >= bestDistance) || !movable(c) ||
+            !reached(described(c, at, {})))
             continue;
         best = &c;
         centre = at;
@@ -269,20 +323,68 @@ const Candidate* nearest(Vec3 origin, Vec3 direction, float distance, float cone
     }
     return best && game_targets::live(base, *best) ? best : nullptr;
 }
-GrabTarget described(const Candidate& c, Vec3 centre, Vec3 velocity) {
-    const auto s = shape(c);
-    return GrabTarget{c.record, s.core, centre, velocity, s.mass, s.radius};
+// The candidate as the latest scan has it: a followed one keeps the components
+// it had when it was taken up, and an enemy finds himself another weapon.
+const Candidate& latest(const Candidate& c) {
+    for (const auto& each : candidates)
+        if (each.record == c.record && each.kind == c.kind)
+            return each;
+    return c;
+}
+// What a yank at this enemy takes first: the weapon in his hands, and where it
+// is. None for a player in the air, whose yank brings the enemy (snatch()).
+bool weaponOf(const Candidate& c, Vec3& at) {
+    return weaponsAllowed && heroBody.grounded && game_targets::armed(base, c, at) &&
+           std::find(keptWeapons.begin(), keptWeapons.end(), Kept{c.weaponHelper, c.handle}) ==
+               keptWeapons.end();
+}
+// How fast each enemy a throw may be aimed at goes, kept up while a hand holds
+// what it may throw: a throw is aimed ahead of one who runs.
+struct Runner {
+    uint64_t record{};
+    Vec3 at{}, velocity{};
+    bool seen{};
+};
+std::vector<Runner> runners;
+constexpr float runnerSeconds = .1f, runnerFastest = 12; // his pace is smoothed; a faster one was placed there
+void watchRunners(float dt) {
+    if (std::none_of(core.grabs().begin(), core.grabs().end(),
+                     [](const Grab& g) { return g.phase == GrabPhase::Held; })) {
+        runners.clear();
+        return;
+    }
+    for (auto& r : runners)
+        r.seen = false;
+    for (const auto& c : candidates) {
+        Vec3 at{};
+        if (shape(c).core != TargetKind::Character || !takes(c, true) || !game_targets::position(c, at))
+            continue;
+        const auto r = std::find_if(runners.begin(), runners.end(),
+                                    [&](const Runner& each) { return each.record == c.record; });
+        if (r == runners.end()) {
+            runners.push_back({c.record, at, {}, true});
+            continue;
+        }
+        const Vec3 pace = (at - r->at) / dt;
+        r->velocity = length(pace) < runnerFastest
+                          ? r->velocity + (pace - r->velocity) * (1 - std::exp(-dt / runnerSeconds))
+                          : Vec3{};
+        r->at = at;
+        r->seen = true;
+    }
+    std::erase_if(runners, [](const Runner& r) { return !r.seen; });
 }
 class Targets final : public TargetQueries {
   public:
-    std::optional<GrabTarget> pick(Vec3 origin, Vec3 direction, float distance, float cone) const override {
+    std::optional<GrabTarget> pick(Vec3 origin, Vec3 direction, float distance, float cone,
+                                   const Takes& reached) const override {
         Vec3 centre{};
-        const auto* best = nearest(origin, direction, distance, cone, centre);
+        const auto* best = nearest(origin, direction, distance, cone, reached, centre);
         if (!best) {
             // Nothing to take: but one whose guard stands under the aim is a pull refused, and the headset
             // says so (with the guards on: off, nobody guards and nothing is looked for again).
             if (game_guard::running())
-                if (const auto* guarded = nearest(origin, direction, distance, cone, centre, true))
+                if (const auto* guarded = nearest(origin, direction, distance, cone, reached, centre, true))
                     if (game_guard::holds(*guarded))
                         game_guard::refused(*guarded);
             return {};
@@ -299,16 +401,15 @@ class Targets final : public TargetQueries {
             for (const auto& c : candidates) {
                 Vec3 at{};
                 if (c.record == id && takes(c) && movable(c) && game_targets::live(base, c) &&
-                    game_targets::position(c, at)) {
-                    t = follow(c, at + Vec3{0, shape(c).lift, 0});
+                    middleOf(c, at)) {
+                    t = follow(c, at);
                     break;
                 }
             }
         }
         if (!t || t->gone || !t->seen)
             return {};
-        const auto s = shape(t->who);
-        return GrabTarget{id, s.core, t->position, t->velocity, s.mass, s.radius};
+        return described(t->who, t->position, t->velocity);
     }
     // Body userData (+0x98) carries its actor's handle in the low 32 bits.
     std::optional<std::uint64_t> owner(std::uint64_t surface) const override {
@@ -331,34 +432,50 @@ class Targets final : public TargetQueries {
     // The enemies a throw may be aimed at: a guarding one too, since a thing thrown at him is one of the ways
     // to open his guard (game_guard).
     void characters(std::vector<GrabTarget>& out) const override {
+        const auto marked = game_punch::marked();
         for (const auto& c : candidates) {
             const auto s = shape(c);
             Vec3 at{};
-            if (s.core == TargetKind::Character && takes(c, true) && game_targets::position(c, at))
-                out.push_back({c.record, s.core, at + Vec3{0, s.lift, 0}, {}, s.mass, s.radius});
+            if (s.core != TargetKind::Character || !takes(c, true) || !game_targets::position(c, at))
+                continue;
+            const auto r = std::find_if(runners.begin(), runners.end(),
+                                        [&](const Runner& each) { return each.record == c.record; });
+            auto target = described(c, at + Vec3{0, s.lift, 0}, r != runners.end() ? r->velocity : Vec3{});
+            target.marked = marked && c.record == marked;
+            out.push_back(target);
         }
     }
 } targets;
 // The same targets for the aim markers: what a press would take, without
-// taking it up. Only a press starts following its target.
+// taking it up. Only a press starts following its target. An armed enemy's
+// marker lies on his weapon: that is what the pull after the press takes.
 class Glance final : public TargetQueries {
+    static GrabTarget shown(const Candidate& c, Vec3 centre, Vec3 velocity) {
+        auto target = described(c, centre, velocity);
+        if (Vec3 at{}; weaponOf(latest(c), at)) {
+            target.position = at;
+            target.radius = weaponRadius;
+        }
+        return target;
+    }
+
   public:
-    std::optional<GrabTarget> pick(Vec3 origin, Vec3 direction, float distance, float cone) const override {
+    std::optional<GrabTarget> pick(Vec3 origin, Vec3 direction, float distance, float cone,
+                                   const Takes& reached) const override {
         Vec3 centre{};
-        const auto* best = nearest(origin, direction, distance, cone, centre);
+        const auto* best = nearest(origin, direction, distance, cone, reached, centre);
         if (!best)
             return {};
         const auto* t = track(best->record);
-        return t && t->seen && !t->gone ? described(*best, t->position, t->velocity) : described(*best, centre, {});
+        return t && t->seen && !t->gone ? shown(*best, t->position, t->velocity) : shown(*best, centre, {});
     }
     std::optional<GrabTarget> find(std::uint64_t id) const override {
         if (const auto* t = track(id))
-            return t->seen && !t->gone ? std::optional{described(t->who, t->position, t->velocity)} : std::nullopt;
+            return t->seen && !t->gone ? std::optional{shown(t->who, t->position, t->velocity)} : std::nullopt;
         for (const auto& c : candidates) {
             Vec3 at{};
-            if (c.record == id && takes(c) && movable(c) && game_targets::live(base, c) &&
-                game_targets::position(c, at))
-                return described(c, at + Vec3{0, shape(c).lift, 0}, {});
+            if (c.record == id && takes(c) && movable(c) && game_targets::live(base, c) && middleOf(c, at))
+                return shown(c, at, {});
         }
         return {};
     }
@@ -1103,6 +1220,91 @@ void count(size_t from) {
             trails[e.hand] = {};
     }
 }
+// A yank just made at an enemy: his weapon, if he has one, is asked of the
+// game, and the web pulls at nothing until it is loose (takeWeapons()).
+void askWeapon(int hand, uint64_t enemy, const WorldQueries& world) {
+    disarming[hand] = {};
+    const auto* t = track(enemy);
+    Vec3 at{};
+    if (!t || !weaponOf(latest(t->who), at))
+        return;
+    const auto helper = latest(t->who).weaponHelper;
+    // Onto its arc to the hand from the first moment; under his name, so his
+    // own body is not in its way.
+    const Vec3 velocity = core.yankVelocity(
+        hand, GrabTarget{enemy, TargetKind::Object, at, {}, weaponMass, weaponRadius}, world, targets);
+    if (!core.wait(hand))
+        return;
+    const auto ticket = native_bodies::disarm(enemy, helper, velocity);
+    if (!ticket) {
+        core.resume(hand);
+        return;
+    }
+    disarming[hand] = {ticket, enemy, helper, velocity};
+    ++weaponsAsked;
+}
+// What came of the weapons asked for. A loose one is what its hand's yank
+// brings from here; let go of meanwhile (a flick of the wrist), it flies on to
+// where the pull sent it. One the game kept leaves the yank to its holder.
+void takeWeapons(float dt) {
+    for (int hand = 0; hand < 2; ++hand) {
+        if (!disarming[hand].ticket)
+            continue;
+        native_bodies::Weapon loose{};
+        const int result = native_bodies::disarmed(disarming[hand].ticket, loose);
+        disarming[hand].age += dt;
+        if (!result && disarming[hand].age < disarmWait)
+            continue;
+        const Disarm asked = std::exchange(disarming[hand], {});
+        Candidate weapon{loose.component, loose.record, loose.handle, Kind::throwable, loose.vtable};
+        weapon.physics = loose.physics;
+        weapon.traits = game_targets::weapon;
+        Vec3 at{};
+        if (result != 1 || !game_targets::position(weapon, at)) {
+            // One the game refused and that is in his hands still is his to keep. Not one the other hand's
+            // web had taken a moment before, nor one the game had no time to answer for.
+            const auto* from = track(asked.enemy);
+            if (Vec3 held{}; result == 2 && from && game_targets::armed(base, latest(from->who), held)) {
+                if (keptWeapons.size() >= 64)
+                    keptWeapons.clear();
+                keptWeapons.push_back({asked.helper, latest(from->who).handle});
+            }
+            ++weaponsRefused;
+            core.resume(hand);
+            continue;
+        }
+        ++weaponsTaken;
+        // Followed before under another of its lives: that one is over.
+        tracked.erase(std::remove_if(tracked.begin(), tracked.end(),
+                                     [&](const Tracked& t) {
+                                         return t.who.record == weapon.record && t.who.handle != weapon.handle;
+                                     }),
+                      tracked.end());
+        const auto* t = follow(weapon, at);
+        if (!core.retarget(hand, described(weapon, t->position, t->velocity))) {
+            TargetCommand on{weapon.record, TargetKind::Object, TargetCommand::Mode::Launch, true};
+            on.velocity = asked.velocity;
+            on.spins = true;
+            on.spin = normalized(cross({0, 1, 0}, Vec3{on.velocity.x, 0, on.velocity.z})) *
+                      core.config().yankTumble;
+            native_bodies::drive(t->actor, weapon.physics, on, leaseMs);
+        }
+        // The pull goes through his hands: he stumbles after it.
+        Vec3 pull = heroBody.position - at;
+        pull.y = 0;
+        native_bodies::Damage stumble;
+        stumble.victim = asked.enemy;
+        stumble.damager = hero;
+        stumble.point = at;
+        stumble.direction = length(pull) > .1f ? normalized(pull) : Vec3{0, 0, 1};
+        stumble.normal = stumble.direction * -1.f;
+        stumble.amount = .01f;
+        stumble.type = 7;      // kKinetic
+        stumble.knockback = 2; // kStagger
+        stumble.knockbackAmount = 2;
+        native_bodies::damage(stumble);
+    }
+}
 bool trailing(uint64_t record) {
     const auto now = GetTickCount64();
     return std::any_of(std::begin(trails), std::end(trails),
@@ -1115,11 +1317,10 @@ void observe(float dt) {
     const bool haveDriven = drivenCall && !drivenCall(&driven);
     for (auto& t : tracked) {
         Vec3 at{};
-        if (!game_targets::live(base, t.who) || !game_targets::position(t.who, at)) {
+        if (!game_targets::live(base, t.who) || !middleOf(t.who, at)) {
             t.gone = true;
             continue;
         }
-        at += Vec3{0, shape(t.who).lift, 0};
         Vec3 velocity = t.seen ? (at - t.position) / dt : Vec3{};
         Vec3 centre{}, moving{}, measured{};
         if (t.who.kind == Kind::throwable && native_bodies::predicted(t.actor, centre, moving, measured)) {
@@ -1158,12 +1359,18 @@ uint32_t game_grab::start(uintptr_t gameBase, Call drive, Call driven, uint32_t 
     tiesDown = tiesStuck = tieKnocks = tieWebHits = 0;
     finishing.clear();
     finishes = 0;
+    weaponsAllowed = false;
+    disarming[0] = disarming[1] = {};
+    keptWeapons.clear();
+    weaponsAsked = weaponsTaken = weaponsRefused = 0;
     cocoonSeen.clear();
     lately[0] = lately[1] = {};
     lineTies.clear();
     hangs.clear();
+    bystanders.clear();
+    bystandersAt = 0;
     if (offered)
-        watch.start(base, offered);
+        watch.start(base, offered | peopleKinds);
     stepped = botsLanded = 0;
     AcquireSRWLockExclusive(&output);
     SpidyGrabData = {};
@@ -1191,6 +1398,7 @@ uint32_t game_grab::stop() {
 void game_grab::cancel() {
     core.releaseAll();
     trails[0] = trails[1] = {};
+    disarming[0] = disarming[1] = {};
     for (auto& t : tracked) {
         // A tied enemy stays tied (a pause, a menu): he is held again once
         // play steps on.
@@ -1237,6 +1445,9 @@ void game_grab::allowTies(bool on) {
         tieReady = false;
     }
 }
+void game_grab::allowWeapons(bool on) {
+    weaponsAllowed = on;
+}
 Input game_grab::claim(float inputSeconds, const Input& in, const WorldQueries& world, const Body& player,
                        unsigned kept) {
     if (!offered)
@@ -1249,10 +1460,15 @@ Input game_grab::claim(float inputSeconds, const Input& in, const WorldQueries& 
         return in;
     }
     // Picks and owners look the targets up in this copy of the watch's list.
-    if (inputSeconds > 0)
-        watch.current(candidates);
+    if (inputSeconds > 0) {
+        watch.current(candidates, offered);
+        watchRunners(inputSeconds);
+    }
     heroBody = player;
     auto out = core.claim(inputSeconds, in, world, targets, player, kept);
+    for (const auto& e : core.events())
+        if (e.kind == GrabEventKind::Yank)
+            askWeapon(e.hand, e.target, world);
     count(0);
     counted = core.events().size();
     return out;
@@ -1279,6 +1495,37 @@ std::optional<GrabTarget> game_grab::preview(unsigned hand, Pose aim, const Worl
         return {};
     return core.preview(aim, world, glance);
 }
+bool game_grab::bystander(Vec3 origin, Vec3 direction, const WorldQueries& world) {
+    if (!offered || !finite(origin) || !finite(direction) || !(length(direction) > .5f))
+        return false;
+    // The street's crowd is 600: the ones near are picked out now and then.
+    if (const auto now = GetTickCount64(); now - bystandersAt >= bystandersMs) {
+        bystandersAt = now;
+        watch.current(bystanders, peopleKinds);
+        std::erase_if(bystanders, [&](const Candidate& c) {
+            Vec3 at{};
+            return !game_targets::bystander(c) || !game_targets::position(c, at) ||
+                   length(at - origin) > bystanderReach + 3;
+        });
+    }
+    std::optional<float> nearest;
+    for (const auto& c : bystanders) {
+        // Nowhere near the line, whichever way he lies: no need of his joints.
+        constexpr float tall = 2.5f;
+        Vec3 at{};
+        if (!game_targets::position(c, at) ||
+            !meets({at, at, at, at}, origin, direction, bystanderReach, tall))
+            continue;
+        auto who = Bystander::standing(at);
+        if (game_targets::Joints joints{}; game_targets::joints(c, joints))
+            who = {at, joints.pelvis, joints.chest, joints.head};
+        if (const auto met = meets(who, origin, direction, nearest.value_or(bystanderReach));
+            met && game_targets::live(base, c))
+            nearest = met;
+    }
+    // Behind a wall he is not who the hand points at.
+    return nearest && (*nearest < .02f || !world.raycast(origin, normalized(direction), *nearest));
+}
 bool game_grab::holds(unsigned hand) {
     return hand < 2 && core.grabs()[hand].phase != GrabPhase::None;
 }
@@ -1287,6 +1534,7 @@ void game_grab::step(float dt, const WorldQueries& world, uint64_t player) {
         return;
     hero = player;
     observe(dt);
+    takeWeapons(dt);
     commands.clear();
     core.step(dt, world, targets, commands);
     for (unsigned i = 0; i < 2; ++i) {
@@ -1594,6 +1842,9 @@ void game_grab::step(float dt, const WorldQueries& world, uint64_t player) {
     SpidyGrabData.steers = bodies.steers;
     SpidyGrabData.refused = bodies.rejected;
     SpidyGrabData.expired = bodies.expired;
+    SpidyGrabData.weaponsAsked = weaponsAsked;
+    SpidyGrabData.weaponsTaken = weaponsTaken;
+    SpidyGrabData.weaponsKept = weaponsRefused;
     const auto now = GetTickCount64();
     for (unsigned i = 0; i < 2; ++i) {
         const auto& g = core.grabs()[i];
@@ -1602,6 +1853,9 @@ void game_grab::step(float dt, const WorldQueries& world, uint64_t player) {
             const auto* t = track(g.target);
             hand = {static_cast<uint32_t>(g.phase), t ? static_cast<uint32_t>(t->who.kind) : 0u,
                     g.target, t ? t->position : g.end, g.length, g.taut, g.tension};
+            // The web is on what the pull will take: an armed enemy's weapon.
+            if (Vec3 at{}; t && t->who.kind == Kind::bot && !t->flying && weaponOf(latest(t->who), at))
+                hand.end = at;
             continue;
         }
         // Let go of: the web trails its target while it is there to trail.

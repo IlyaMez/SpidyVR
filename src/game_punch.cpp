@@ -41,6 +41,12 @@ constexpr float flingAmount = 10, flingImpulse = 30;
 // (a fighting thug's AI may refuse: native_bodies::fling).
 constexpr int flightWrites = 5;
 constexpr float flightWait = .4f;
+// One whose last blow left him a point for the fall (knocksOut) is out from
+// that blow on: no target, and counted. Not on his flight outWait after it, or
+// down from it and still up downWait later, or this long in the air, he gets
+// the rest from here; and outLast after that he is an enemy like any other
+// again, whatever kept him up.
+constexpr float outWait = .15f, downWait = .1f, longestFlight = 8, outLast = .5f;
 // Enemies this much beyond a strike's reach stay known, so one knocked out
 // of it during a flight is still its target.
 constexpr float beyondReach = 3;
@@ -73,10 +79,22 @@ Lock lock{LockConfig{}};
 // of them out of hit points is a knockout, and the player's.
 struct Struck {
     uint64_t record{};
+    // His own (game_targets::Candidate::handle): the record is another's after him.
+    uint32_t handle{};
     Vec3 chest{};
     float age{};
+    // The blows the game has not taken off him yet, and how much it takes off
+    // him for each point they ask.
+    DamageScale::Pending pending{};
+    // The latest put him out (knocksOut), and is counted.
+    bool counted{};
+    DamageScale::Enemy scale{};
 };
 std::vector<Struck> struckLately;
+// What the game makes of a blow's damage (web_strike.hpp), and how soon after
+// one it has taken it (a frame or two): what goes off him later is not its doing.
+DamageScale damageScale;
+constexpr float damageWait = .25f;
 // The enemies a blocked blow made flinch lately, and when (GetTickCount64; touchBlocked).
 struct Touched {
     uint64_t record{};
@@ -100,11 +118,23 @@ struct Near {
 std::vector<Near> nearby;
 struct Launch {
     uint64_t record{}, machine{};
+    uint32_t handle{}; // his own, as Struck's
     Vec3 velocity{};
     float age{};
     int writes{};
+    // The blow put him out (knocksOut); since he was down; and since he was
+    // given the rest (below 0: not yet).
+    bool out{};
+    float down{}, ended = -1;
+    DamageScale::Enemy scale{};
 };
 std::vector<Launch> launches;
+// Knocked out, and on his way down.
+bool leaving(const game_targets::Candidate& c) {
+    return std::any_of(launches.begin(), launches.end(), [&](const Launch& l) {
+        return l.record == c.record && l.handle == c.handle && l.out;
+    });
+}
 Player fighter;
 Strikes tally;
 // Spider-Sense (spider_sense.hpp): the attacks the game warned the hero of
@@ -131,7 +161,12 @@ std::array<Warned, 16> warnedLately{};
 size_t nextWarned{};
 // A thug's head is this high (above his feet, carried over to other bots
 // by their size), his middle this.
-constexpr float headHeight = 1.75f, middleHeight = 1;
+constexpr float headHeight = 1.75f, middleHeight = 1, headJoint = .12f;
+// A fist this much wider meets an enemy (PunchTarget::assist), the marked one
+// more: thrown at him it is his, though his chest leaned away from it.
+constexpr float assist = .05f, markedAssist = .14f;
+// With nobody marked, a fist takes an enemy it is thrown at from this near.
+constexpr float unmarkedReach = 5;
 // A counter's blow sends him off along it this fast (real m/s; a heavy
 // blow's 9-14, DeliveryConfig) and this fast up, and hits this much harder.
 constexpr float counterSpeed = 11, counterLift = 3, counterDamage = 1.25f;
@@ -179,7 +214,7 @@ void publishStrikes(uint32_t status) {
         if (lock.target() && e.id == lock.target()) {
             tally.cueTarget = e.id;
             tally.cueLocked = lock.locked();
-            tally.cuePoint = e.feet + Vec3{0, e.height * .72f, 0};
+            tally.cuePoint = e.heart();
             tally.cueWay = static_cast<uint32_t>(cues.cue().way);
             tally.cueFinisher = cues.cue().finisher;
             tally.cueLeft = cues.cue().way == CueWay::None ? 1.f : flow.left();
@@ -204,6 +239,7 @@ void resetFight() {
     enemies.clear();
     nearby.clear();
     launches.clear();
+    damageScale.reset();
     fighter = {};
     sense.reset();
     threats.clear();
@@ -241,10 +277,12 @@ void readSense(const Vec3& chest) {
         const uint64_t record = game_sense::actorOf(base, a.handle);
         Vec3 feet{};
         game_targets::Size size{};
-        bool placed{};
+        game_targets::Joints joints{};
+        bool placed{}, posed{};
         for (const auto& b : bots)
             if (record && b.record == record) {
                 placed = game_targets::position(b, feet);
+                posed = placed && game_targets::joints(b, joints);
                 size = b.size;
                 break;
             }
@@ -254,8 +292,9 @@ void readSense(const Vec3& chest) {
         }
         SenseThreat t;
         t.attacker = record;
-        t.head = feet + Vec3{0, size.height(headHeight), 0};
-        t.middle = feet + Vec3{0, size.height(middleHeight), 0};
+        // The joint of his head is where it sits on the neck.
+        t.head = posed ? joints.head + Vec3{0, headJoint, 0} : feet + Vec3{0, size.height(headHeight), 0};
+        t.middle = posed ? (joints.chest + joints.pelvis) * .5f : feet + Vec3{0, size.height(middleHeight), 0};
         t.timed = std::isfinite(a.impactAt) && a.impactAt >= 0;
         t.toImpact = t.timed ? static_cast<float>(a.impactAt - now) : 0.f;
         t.warned = std::max(static_cast<float>(now - a.warnAt), 0.f);
@@ -301,6 +340,12 @@ const game_targets::Candidate* botOf(uint64_t record) {
         if (b.record == record)
             return &b;
     return nullptr;
+}
+// The one it was, null where the record is another's by now: a load or a wave
+// gives an enemy who is gone's to the next one, or to a civilian.
+const game_targets::Candidate* botOf(uint64_t record, uint32_t handle) {
+    const auto* bot = botOf(record);
+    return bot && bot->handle == handle ? bot : nullptr;
 }
 // He is in the middle of an attack the game warned the hero of. His guard holds then too: a blocked blow
 // staggers him only with guard.txt's `touch on` (touchBlocked), and otherwise he finishes his attack, blocked
@@ -500,21 +545,65 @@ void publishSense(uint32_t status, Vec3 chest) {
     }
     game_sense::publish(senseTally);
 }
-// The thugs' flights that wait for a blow's velocity.
+// The point his last blow left him (knocksOut), where no fall took it: a blow
+// that floors him, from the way he flew.
+void finish(Launch& l) {
+    l.ended = 0;
+    const auto* bot = botOf(l.record, l.handle);
+    float health{};
+    if (!bot || !game_targets::fighting(base, *bot) || !game_targets::health(*bot, health))
+        return;
+    Vec3 feet{}, way{l.velocity.x, 0, l.velocity.z};
+    game_targets::position(*bot, feet);
+    way = length(way) > .1f ? normalized(way) : Vec3{0, -1, 0};
+    native_bodies::Damage request;
+    request.victim = l.record;
+    request.damager = fighter.record;
+    request.point = feet + Vec3{0, bot->size.height(1), 0};
+    request.direction = way;
+    request.normal = way * -1.f;
+    request.amount = (health + 1) * 2 / damageScale.of(l.scale, false);
+    request.type = 1; // kMelee
+    request.knockback = static_cast<int32_t>(Knockback::Knockdown);
+    request.knockbackAmount = 2;
+    tally.finished += native_bodies::damage(request) != 0;
+}
+// The thugs' flights that wait for a blow's velocity, and the ones the blow
+// has knocked out until they are down.
 void steerFlights(float seconds) {
     for (auto it = launches.begin(); it != launches.end();) {
         it->age += seconds;
         bool done{};
-        if (native_bodies::flung(it->machine)) {
-            native_bodies::fling(it->machine, it->record, it->velocity, false);
-            tally.flown += !it->writes;
-            done = ++it->writes >= flightWrites;
+        if (it->ended >= 0) {
+            const auto* bot = botOf(it->record, it->handle);
+            it->ended += seconds;
+            done = it->ended >= outLast || !bot || !game_targets::up(base, *bot);
+        } else if (native_bodies::flung(it->machine)) {
+            if (it->writes < flightWrites) {
+                native_bodies::fling(it->machine, it->record, it->velocity, false);
+                tally.flown += !it->writes;
+                ++it->writes;
+            }
+            if (!it->out)
+                done = it->writes >= flightWrites;
+            else if (it->age >= longestFlight)
+                finish(*it);
         } else if (it->writes) {
-            done = true; // down again already
-        } else if (it->age >= flightWait) {
-            native_bodies::fling(it->machine, it->record, it->velocity);
+            // Down again already.
+            it->down += seconds;
+            const auto* bot = it->out ? botOf(it->record, it->handle) : nullptr;
+            if (!bot || !game_targets::up(base, *bot))
+                done = true;
+            else if (it->down >= downWait)
+                finish(*it);
+        } else if (it->age >= (it->out ? outWait : flightWait)) {
             ++tally.unflown;
-            done = true;
+            if (it->out) {
+                finish(*it);
+            } else {
+                native_bodies::fling(it->machine, it->record, it->velocity);
+                done = true;
+            }
         }
         it = done ? launches.erase(it) : it + 1;
     }
@@ -525,18 +614,27 @@ void steerFlights(float seconds) {
 void knockouts(float seconds) {
     for (auto it = struckLately.begin(); it != struckLately.end();) {
         it->age += seconds;
-        const game_targets::Candidate* bot{};
-        for (const auto& b : bots)
-            if (b.record == it->record)
-                bot = &b;
+        const auto* bot = botOf(it->record, it->handle);
         bool out{};
         if (bot) {
+            // What the game took for the latest blow's damage; not from the
+            // last he had, of which it was more.
+            if (float now{}; it->pending.blows && game_targets::health(*bot, now)) {
+                const bool taken = now < it->pending.health - .01f;
+                if (taken && now > 0)
+                    damageScale.saw(it->scale, it->pending, it->pending.health - now);
+                if (taken || it->age > damageWait)
+                    it->pending = {};
+            }
             out = !game_targets::up(base, *bot);
             Vec3 feet{};
-            if (!out && game_targets::position(*bot, feet))
+            game_targets::Joints joints{};
+            if (!out && game_targets::joints(*bot, joints))
+                it->chest = joints.chest;
+            else if (!out && game_targets::position(*bot, feet))
                 it->chest = feet + Vec3{0, bot->size.height(chestHeight), 0};
         }
-        if (out) {
+        if (out && !it->counted) {
             ++tally.knockouts;
             tally.knockoutPoint = it->chest;
         }
@@ -545,6 +643,10 @@ void knockouts(float seconds) {
 }
 // One blow, a fist's or a strike's, into the flow and to the game.
 void land(PunchEvent e, bool byStrike) {
+    // Put out by the other fist in this very sample, he is on his way.
+    const auto* victim = botOf(e.target);
+    if (victim && leaving(*victim))
+        return;
     uint64_t machine{};
     for (const auto& n : nearby)
         if (n.record == e.target)
@@ -583,13 +685,19 @@ void land(PunchEvent e, bool byStrike) {
         Vec3 chest = e.point;
         for (const auto& enemy : enemies)
             if (enemy.id == e.target)
-                chest = enemy.feet + Vec3{0, enemy.height * .72f, 0};
+                chest = enemy.heart();
         const auto known = std::find_if(struckLately.begin(), struckLately.end(),
                                         [&](const Struck& s) { return s.record == e.target; });
-        if (known != struckLately.end())
-            *known = {e.target, chest, 0};
-        else
-            struckLately.push_back({e.target, chest, 0});
+        Struck now{e.target, victim ? victim->handle : 0, chest};
+        if (known != struckLately.end()) {
+            if (known->handle == now.handle) {
+                now.pending = known->pending;
+                now.scale = known->scale;
+            }
+            *known = now;
+        } else {
+            struckLately.push_back(now);
+        }
     }
     // What the flow calls, and whether this blow answers it. A web strike's
     // blow goes straight at him: what answers is the fist that opened it,
@@ -642,10 +750,38 @@ void land(PunchEvent e, bool byStrike) {
         }
         d.damage *= counterDamage;
     }
+    // One that sends him flying is as strong as the hero too (DamageScale).
+    if (d.kinetic)
+        d.damage *= damageScale.strength();
     // The flow's next call: the one that stands, or after an answer another way.
     if (fighter.combatVisuals)
         tally.calls += cues.call(flow.count(), flow.finisher(flow.count() + 1), called,
                                  static_cast<uint32_t>((tally.blows + 1) * 2654435761u >> 13));
+    // The one that puts him out sends him flying, and is his knockout. (Not a
+    // boss: the game ends those its own way.)
+    const auto known = std::find_if(struckLately.begin(), struckLately.end(),
+                                    [&](const Struck& s) { return s.record == e.target; });
+    float health{};
+    const bool measured = victim && game_targets::health(*victim, health) && health > 0;
+    const auto taken = known != struckLately.end() ? known->scale : DamageScale::Enemy{};
+    const auto pending = known != struckLately.end() ? known->pending : DamageScale::Pending{};
+    // What the other fist left him, where the game has not taken that yet.
+    const float left = damageScale.after(taken, pending, health);
+    const bool out = measured && machine && !(victim->traits & game_targets::boss) &&
+                     knocksOut(d, e, left, damageScale.of(taken, d.kinetic), damageScale.of(taken, true));
+    if (out) {
+        ++tally.knockouts;
+        ++tally.sentOff;
+        tally.knockoutPoint = known != struckLately.end() ? known->chest : e.point;
+    }
+    if (measured && known != struckLately.end()) {
+        known->counted = out;
+        auto& p = known->pending;
+        if (!p.blows || health < p.health - .01f)
+            p = {health};
+        (d.kinetic ? p.flying : p.plain) += d.damage;
+        ++p.blows;
+    }
     native_bodies::Damage request;
     request.victim = e.target;
     request.damager = fighter.record;
@@ -687,10 +823,13 @@ void land(PunchEvent e, bool byStrike) {
     if (d.fly && machine) {
         const auto waiting = std::find_if(launches.begin(), launches.end(),
                                           [&](const Launch& l) { return l.record == e.target; });
+        Launch sent{e.target, machine, victim ? victim->handle : 0, d.velocity};
+        sent.out = out;
+        sent.scale = taken;
         if (waiting != launches.end())
-            *waiting = {e.target, machine, d.velocity};
+            *waiting = sent;
         else
-            launches.push_back({e.target, machine, d.velocity});
+            launches.push_back(sent);
     }
     // Off the ground and on no web, the player stays up for the next blow.
     if (!fighter.grounded && !fighter.swinging)
@@ -701,7 +840,13 @@ void land(PunchEvent e, bool byStrike) {
     tally.juggles += d.kind == BlowKind::Juggle;
     tally.slams += d.kind == BlowKind::Slam;
     tally.finishers += d.kind == BlowKind::Finisher;
+    // Where it is shown: a fist's, where it met him; a strike's, whose point is
+    // on the line from the player's chest and an arm's thickness short of him,
+    // at his chest itself (game_xr brings it to the front of it).
     tally.lastPoint = e.point;
+    for (const auto& enemy : enemies)
+        if (byStrike && enemy.id == e.target)
+            tally.lastPoint = enemy.heart();
     tally.lastDirection = e.direction;
     tally.lastStrength = e.strength;
     tally.lastDamage = d.damage;
@@ -834,29 +979,40 @@ Opened game_punch::update(float seconds, const Input& in, const Player& player, 
     const float striking = strike.config().maxDistance + beyondReach;
     for (const auto& b : bots) {
         Vec3 feet{};
-        // Nor a thug of a later wave, waiting unseen where he will appear,
-        // nor one knocked out, nor one something else moves (a car's seat, a
-        // cinematic: game_targets::held).
-        if ((b.traits & game_targets::neutral) || !game_targets::up(base, b) || game_targets::held(base, b) ||
-            !game_targets::position(b, feet))
+        // No civilian and no officer: a fist goes through them. Nor a thug of
+        // a later wave, waiting unseen where he will appear, nor one knocked
+        // out (or flying off from the blow that did it), nor one something else
+        // moves (a car's seat, a cinematic: game_targets::held).
+        if (!game_targets::fighting(base, b) || leaving(b) || !game_targets::position(b, feet))
             continue;
         const float bottom = b.size.height(0), top = b.size.height(botHeight);
         const Vec3 middle = feet + Vec3{0, b.size.height(1), 0};
         bool close{};
         for (const auto& h : hands)
             close |= h.tracked && length(h.fist - middle) < reach + std::max(0.f, top - bottom - botHeight);
-        const bool ranged = game_targets::enemy(b) && length(middle - chest) <= striking;
+        const bool ranged = length(middle - chest) <= striking;
         if ((!close && !ranged) || !game_targets::live(base, b))
             continue;
-        const PunchTarget target{b.record, feet + Vec3{0, bottom, 0}, top - bottom, b.size.width(botRadius)};
+        PunchTarget target{b.record, feet + Vec3{0, bottom, 0}, top - bottom, b.size.width(botRadius), assist};
+        FightTarget foe{target.id, target.feet, target.height, target.radius,
+                        b.machine && native_bodies::flung(b.machine)};
+        // His body as his skeleton has it: his mark on his chest, and a fist
+        // meets him where he lies or flies.
+        game_targets::Joints joints{};
+        if (game_targets::joints(b, joints)) {
+            foe.posed = true;
+            foe.pelvis = joints.pelvis;
+            foe.chest = joints.chest;
+            foe.head = joints.head;
+            target.lying = foe.airborne || foe.down();
+            target.low = joints.pelvis - (joints.chest - joints.pelvis);
+            target.high = joints.head;
+        }
         nearby.push_back({b.record, b.machine});
         if (close)
             inReach.push_back(target);
-        // A strike goes to an enemy who still stands, or flies: not to one
-        // knocked out.
-        if (ranged && game_targets::fighting(base, b))
-            enemies.push_back({target.id, target.feet, target.height, target.radius,
-                               b.machine && native_bodies::flung(b.machine)});
+        if (ranged)
+            enemies.push_back(foe);
     }
     // The attacks the game has warned the player of, before any blow of this
     // sample lands: a blow during a warning counters it.
@@ -867,6 +1023,9 @@ Opened game_punch::update(float seconds, const Input& in, const Player& player, 
     for (const uint64_t held : player.holds)
         lock.take(held);
     lock.update(seconds, head, in.look, enemies);
+    for (auto& t : inReach)
+        if (lock.target() && t.id == lock.target())
+            t.assist = markedAssist;
     knockouts(seconds);
     events.clear();
     punches.update(seconds, hands, inReach, events);
@@ -914,14 +1073,15 @@ Opened game_punch::update(float seconds, const Input& in, const Player& player, 
     if (fighter.combatVisuals)
         for (const auto& e : enemies)
             if (e.id == wish.target)
-                wish.called = Cues::direction(cues.cue().way, e.middle() - head);
-    // With a look to mark by, a strike needs its mark: nobody marked, nobody
-    // to fly to. (Without one, from an older headset module, the fist picks.)
+                wish.called = Cues::direction(cues.cue().way, e.heart() - head);
+    // Nobody marked (he looks at nobody): a fist thrown at an enemy near the
+    // player is meant for him all the same. Until December 31 it went to
+    // nobody, 13 times in that day's session. (Without a look to mark by, from
+    // an older headset module, the fist picks at any distance.)
     const bool looking = finite(in.look) && length(in.look) > .5f;
     wish.fight = !enemies.empty();
-    const std::span<const FightTarget> strikeable =
-        looking && !wish.target ? std::span<const FightTarget>{} : std::span<const FightTarget>{enemies};
-    if (const auto strikeOpened = strike.open(seconds, fists, head, player.feet, strikeable, world, wish)) {
+    wish.reach = looking ? unmarkedReach : 0.f;
+    if (const auto strikeOpened = strike.open(seconds, fists, head, player.feet, enemies, world, wish)) {
         // The blow lands as the player arrives: not on the way, off a fist
         // the flight carries through him.
         punches.spend(strikeOpened->hand);
@@ -968,6 +1128,20 @@ Opened game_punch::update(float seconds, const Input& in, const Player& player, 
     publishSense(2, chest);
     return opened;
 }
+bool game_punch::fist(unsigned hand) {
+    if (hand > 1 || !enabled.load(std::memory_order_relaxed) || !TryAcquireSRWLockShared(&updating))
+        return false;
+    const bool thrown = strike.throwing(static_cast<int>(hand));
+    ReleaseSRWLockShared(&updating);
+    return thrown;
+}
+uint64_t game_punch::marked() {
+    if (!enabled.load(std::memory_order_relaxed) || !TryAcquireSRWLockShared(&updating))
+        return 0;
+    const uint64_t enemy = lock.target();
+    ReleaseSRWLockShared(&updating);
+    return enemy;
+}
 bool game_punch::lifting(Vec3 feet) {
     if (!enabled.load(std::memory_order_relaxed) || !TryAcquireSRWLockShared(&updating))
         return false;
@@ -1007,7 +1181,7 @@ Flight game_punch::fly(float seconds, Vec3 feet, bool grounded, bool waiting) {
         // The blow: along the line from the chest to his middle, as fast as
         // the fist that opened the strike, and no weaker than a strike's.
         const Vec3 chest = feet + Vec3{0, strike.config().chest, 0};
-        Vec3 way = normalized(target->middle() - chest);
+        Vec3 way = normalized(target->heart() - chest);
         // A dive's: along the dive, the way the player came at him.
         if (length(way) < .5f || diving)
             way = strike.direction();
@@ -1015,7 +1189,7 @@ Flight game_punch::fly(float seconds, Vec3 feet, bool grounded, bool waiting) {
                                             speedOf(punches.config(), strike.config().minStrength)));
         e.hand = hand;
         e.target = target->id;
-        e.point = target->middle() - way * target->radius;
+        e.point = target->heart() - way * target->radius;
         punches.spend(hand);
         fighter.feet = feet;
         fighter.grounded = grounded;
@@ -1042,6 +1216,17 @@ void game_punch::cancelStrike() {
         strike.cancel();
         publishStrikes(enabled ? 2u : 0u);
     }
+    ReleaseSRWLockShared(&updating);
+}
+void game_punch::leaveFight() {
+    if (!TryAcquireSRWLockShared(&updating))
+        return;
+    tally.missed += strike.phase() == WebStrike::Phase::Flying;
+    // What his blows are worth is the hero's own, and goes with him.
+    const auto worth = damageScale;
+    resetFight();
+    damageScale = worth;
+    publishStrikes(enabled ? 2u : 0u);
     ReleaseSRWLockShared(&updating);
 }
 Data game_punch::data() {

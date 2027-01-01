@@ -1,5 +1,71 @@
 # Validation — 2026-10-27
 
+## January 1, 2027 · Spidy 1.0.0 headset findings and simulator checks
+
+"The Main Event" was played in a real headset on December 31 (Quest 3 on Virtual
+Desktop at 90 Hz, RTX 5090): fourteen minutes, with the headset's recording and
+the session's report. V1-PROGRESS.md lists what was noted. **Nobody has worn a
+headset with the fixes below.** They ran in the game on the simulated headset on
+the same PC, 2688 x 2880 per eye at 90 Hz, in 38 sessions: the mission's own
+fights, the Combat Challenge at the crime, the street and a park, three saves.
+
+| Check | Result |
+|---|---|
+| Core, guards, launcher, realistic flips, the phone's screens | 5 of 5 suites, 937/937 core tests |
+| Python protocol suites | all seven OK |
+| Graphics test | every picture as expected |
+| The marks in both styles | drawn by `tools/preview-marks.ps1`'s program over light and dark backdrops and looked at; then in the game, in four fights |
+| How sessions ended | 35 of 38 with "Test passed", the game's last fifteen processes with exit code 0. One ended by a test's own rays. Two crashes, both on the way to the farther city and not seen since: a parked car had no place in the game's full table of models, and with the larger tables the list of all things did not fit the main thread's scratch memory. Both are larger now |
+
+What the recording and the report showed, and the same thing now:
+
+| Noted | In the recording | Now |
+|---|---|---|
+| Buildings pop in | a building 145 m ahead changes in one picture (4:58) | every building fades in over 0.66 s, 85 m earlier. Frames: no clear cost, 88 to 90 pictures a second |
+| HUD blurred and stretched | the game's window 1276 x 1321 | the window back at 1920 x 1080 within two looks; the panel 2.309 x 1.299 m, text at its own pixels; no gap in any film of it |
+| Cutscene stretched | the same window | 4.20 x 2.3625 m, 16:9, in a real scene of the game |
+| Hat and headset on the loading screen | there for half a second | not on it; on the main menu, in every start |
+| Which enemy | 13 punches with nobody marked | the mark on the enemy at arm's length first, and with none marked the one the fist is thrown at |
+| Punches lost | 54: 22 with the web button down, 13 with nobody marked, 12 across the line, 3 too far, 3 past the enemy, 1 at another | 47 strikes opened and 45 landed in the Combat Challenge; 40 of 40 in another fight |
+| Punches the game took | about 20 as its X, while "Press X then A near an enemy to perform a Leap Off move" stood (7:23 to 7:39) | none in a fight; out of one a guard going up or arms let fall in 0.13 to 0.35 s are no X, a punch is |
+| A throwable that would not come (10:30) | pulled for three seconds | the same can, in the hand 0.25 s after the yank |
+| Webs through a parapet (12:42 to 12:53) | two enemies 37 m off | not offered: nothing fixed may stand before the chest and the head |
+| Walking | measured from the game: 63% of a run after 730 ms, 90% after 970 | 162 to 167 and 224 ms; a stand within about 200 ms, from a sprint in 0.55 m |
+| A light push of the stick (NATIVE RUN on at 70%, as that player has it; without it a jog is at the stick's end) | he stood still up to 0.36 of its way, then walked at 2.4 m/s | 0.8 m/s at 0.22, 1.5 at 0.3, 2.4 at 0.4, 5.6 at 0.7, 9.9 at the end; nothing up to 0.19. Turning round from a stand at 0.4 took 130 to 160 ms, now 20 to 76 |
+| Steps and bumps | on rocks the view's vertical speed changed by 2.39 m/s from one picture to the next (99th percentile) | 0.58 m/s |
+
+| New | Result |
+|---|---|
+| WEAPON PULL | the weapon out of the enemy's hands and in the player's, 0.28 to 0.41 m from the hand, held for 19 s among enemies in the street; the next yank brought the enemy, 2 of 2. Thrown at enemies 2.1 and 7.9 m away: hit |
+| Throws | let go from 110 ms before the arm's fastest moment to 40 ms after it: 8.6 to 16.1 m/s, 12 to 13 degrees from the line. A webbed enemy thrown at another at 7 to 9 m: 3 of 3 |
+| Props | pulled, thrown and at rest again: 7 of 7. Past posts beside their way: 2 of 2. In the street 6 of 8 came at the first pull; the other two stood behind cars. A can on its side or upside down: the mark on it; upside down it rests on the heap of rubbish in its top, leaning, as its shape has it |
+| Knockouts | every last blow left exactly one point of health; 12 thrown, none that stood where it was; the landing took the point |
+| Damage for a point asked, plain and throwing | 3.09 and 1.50 on a save some way in, 1.00 and 1.00 in a new game. Throwing blows now ask 2.06 times more on the first |
+| Warnings | on the first picture after the game's own warning, 9 ms; the sign of a called blow waits while the marked enemy winds up |
+| WEAPON PULL off | yanked enemies keep their weapons; 7 of 8 yanks from 4 to 7 m had the enemy at the hand in 0.5 to 0.8 s |
+| ENEMY TYPES on, and a baton | with the baton in hand 6 of 6 punches aimed at that enemy blocked, and a web's pull refused; once it was lost none of 14 punches there was blocked. A fight of 25 s: 17 strikes opened, 17 landed |
+| Landings | 23.6 m/s across the ground, the stick let go of: at a stand 0.28 s later, within 3 m. With SPIDY RUN on the run goes on first, for 0.8 s and about 10 m from 17 m/s, as that option has it |
+| On a car's roof | at 7 m/s for 3 s, the stick at rest: his place on it the same to 1 cm; he walks on it. Off one that stands, at 8 m/s: still 0.2 s after the stick is let go of |
+| The window on the monitor | 29.9 pictures a second, the HUD on each of them |
+| Along an avenue for 25 s | 80 frames a second, the longest 27 ms. 69 buildings faded in, the nearest at 265 m; 4 changed in one picture, the nearest at 320 m |
+| Civilians and police | 15 of 15 people in a park and a street not aimed at; 47 of the game's bots each on the side the game has them on, the first mission's police among them |
+| In a duct | a save loaded there: the eyes 1.00 m over the floor in 977 of 977 pictures (0 of 3,490 before). Out of its end: 1.00 m, then 1.70 in the hall. Through a ceiling's vent: all 447 pictures under the roof. In the open city 15 places hold no volume that keeps the hero crawling |
+| PUMP TO SPRINT | the stick at 0.6: 2.9 m/s; pumping at 2.6 strokes a second: 10.0 to 10.2 m/s after 1.2 to 1.5 s, and back half a second after the arms stop. Both arms together, or the stick at 0.25: nothing |
+| VIEW ON WALLS: STAY UPRIGHT | up a shop front for 4.5 m: the view stays level, the eyes outside the wall |
+| SWING LEGS | filmed looking down: the legs hang and bend with the swing, 87 pictures a second |
+| Swinging for 20 s | 16 webs, one missed, 89.9 pictures a second, no gap in the HUD |
+
+Not seen in the game, core tests only: a line that names a stick's push or "Hold
+X" leaving the triggers and X alone (no such line stood in the places reached);
+both triggers sent for a pull with two webs at a vent's prompt; a weapon on the
+floor passed by with WEAPON PULL off (none lay there); a yanked prop beside a
+post at the moment a session ends. With ENEMY TYPES on no web has taken a baton
+from an open guard yet.
+
+To judge in a headset: whether a fight reads at a glance; whether a blow feels
+like one; QUICK WALK's starts and stops for someone who gets sick easily; whether
+the HUD over the hands disturbs; whether the city still changes anywhere in view.
+
 ## December 31: the phone in the hand (local, unreleased)
 
 Nobody has held it with a headset on yet. In the game on the simulated headset
@@ -80,7 +146,8 @@ To run in the game, on a copy of a save:
 3. The counts of `came_to_nothing` against a guard, a ranged attack and a boss,
    and in the air, with WEB TIE and Enemy types off and on.
 4. A second pad connected, one that holds a button.
-5. STAY UPRIGHT, SWING LEGS and PUMP TO SPRINT, once each.
+5. STAY UPRIGHT, SWING LEGS and PUMP TO SPRINT, once each. (Done on January 1,
+   above.)
 
 To judge in a headset: the lesson panel's place and size, STAY UPRIGHT on a wall
 run, SWING LEGS off and on over the same swing (drop it if the view seems to
@@ -5939,7 +6006,7 @@ freed the top piece fell 0.74 m through the can and the can was drawn with it,
 road. Drawn from the primary instead, the can stood upright and never moved;
 that change was reverted. Breaking the prop off as the game's own yank does
 (`BustBreakablesWhileWebYanked`) is the open fix; details in
-[WEB-GRAB.md](WEB-GRAB.md#breakable-props-only-the-top-piece-flies-open). The
+[WEB-GRAB.md](WEB-GRAB.md#breakable-props-are-two-bodies-joined-as-they-come-loose). The
 same probe measured the let-go web: its drawn end followed the prop 15.5 m, a
 median 0.45 m from it, until it dissolved after 2 s.
 

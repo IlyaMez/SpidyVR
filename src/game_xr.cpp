@@ -6,6 +6,7 @@
 #include "spidy/wall_run_body.hpp"
 // The input bridge remains a separately verified, separately stoppable module.
 #include "spidy/bhaptics_output.hpp"
+#include "spidy/blow_hand.hpp"
 #include "spidy/body_calibration.hpp"
 #include "spidy/combat_lesson.hpp"
 #include "spidy/leg_weight.hpp"
@@ -58,6 +59,7 @@
 #include "spidy/native_eye_history.hpp"
 #include "spidy/native_hud.hpp"
 #include "spidy/native_phone.hpp"
+#include "spidy/native_steps.hpp"
 #include "spidy/native_webs.hpp"
 #include "spidy/near_clip.hpp"
 #include "spidy/offer_pointing.hpp"
@@ -539,6 +541,10 @@ namespace {
 using BridgeCall = DWORD(WINAPI*)(void*);
 XrConfig config;
 BridgeCall submitInput{}, sampleBridge{}, stopBridge{}, retargetBridge{};
+// QUICK WALK (native_movement's SpidyMotionWalk): optional, an older movement module walks as the game does.
+BridgeCall walkMotion{};
+// What it did with the hero's latest step, read in place; null with no such module.
+const native_movement::WalkData* heroWalk{};
 BridgeCall startRays{}, submitRays{}, stopRays{};
 // The world rays' results, read where they are written: the bridge exports the
 // struct itself, and the session is in the same process as it.
@@ -1071,6 +1077,11 @@ DWORD WINAPI run(void*) {
         char jumpPressWhere[96]{};
         game_pad::NativeRun nativeRun; // NATIVE RUN's RT on the ground
         PumpSprint pumpSprint;         // PUMP TO SPRINT's, the same RT
+        // QUICK WALK: its commands' count, whether the last one holds, and how long the run stays one after RT.
+        uint64_t walkSerial{};
+        bool walkSent{};
+        float walkRuns{};
+        ground_walk::GameStick gameStick;
         run_update::RunLog runLog;     // RUN LOGS' lines
         // WEB AIM: MODEL FOREARM (web_aim::ForearmAim): each hand's forearm
         // turn, smoothed, and the turn sent to the swing this frame (the aim
@@ -1375,12 +1386,23 @@ DWORD WINAPI run(void*) {
         uint32_t guardBlocksBefore{}, guardRefusalsBefore{}, guardBreaksBefore{}, guardCountersBefore{},
             guardCounterHitsBefore{};
         HitStop hitStop;
+        // The glove of a hand whose blow lands stops on him (blow_hand.hpp),
+        // and the hand feels a knock and then what is left of it. When the
+        // latest blow landed: the next call waits until its burst has gone.
+        BlowHand blowHands[2];
+        struct Knock {
+            int64_t at{};
+            float strength{}, seconds{};
+        } knocks[2]{};
+        int64_t blowAt{};
+        constexpr int64_t burstNs = 240'000'000;
         // The called blow's arrow over the thug it is on (web_strike.hpp's
         // Cues), since the display time it showed.
         CueView cue{};
         uint64_t cueTarget{};
         uint32_t cueWay{};
         bool cueLocked{};
+        SenseAnswer cueWarned{}; // what a warning on that enemy asks for: his call waits
         int64_t cueSince{};
         // The player's knockouts by the previous frame, and the lettering of
         // the latest, each since its display time.
@@ -1690,8 +1712,9 @@ DWORD WINAPI run(void*) {
         // belong to starts (each start reads `values`).
         // What the swing is told during play: the settings, a hand-over's
         // walls, and the hands that land no blow: the phone's while it is out,
-        // and both while the game names its X, whose press a thrown fist is
-        // then (NamedPress) - a blow of Spidy's on top would hit as well.
+        // and both while the game names its X out of a fight, whose press a
+        // thrown fist is then (NamedPress) - a blow of Spidy's on top would hit
+        // as well.
         auto sendSwingSettings = [&] {
             // BLOW SOUNDS: the game's own impacts only on GAME.
             if (soundMode)
@@ -1722,6 +1745,7 @@ DWORD WINAPI run(void*) {
             s.enemyTypes = values.enemyTypes;
             s.singleHandYankPercent = static_cast<uint32_t>(values.singleHandYankPercent);
             s.webTie = values.webTie;
+            s.weaponPull = values.weaponPull;
             s.airSlingshot = values.airSlingshot;
             s.momentumLeap = values.momentumLeap;
             s.softLanding = values.softLanding;
@@ -1837,6 +1861,7 @@ DWORD WINAPI run(void*) {
             native_hud::setSize(values.hud);
             native_gpu::wantHudLayer(values.steadyHud && values.hud > 0);
             near_clip::set(values.nearClipMm);
+            native_steps::set(values.quickWalk);
             recording_fov::set(values.recordingFov);
             recording_fov::smoothing(values.recordingSmoothing);
             sendSwingSettings();
@@ -2241,8 +2266,10 @@ DWORD WINAPI run(void*) {
                         }
                         named.stickX = frame.hands[1].stickX;
                         named.stickY = frame.hands[1].stickY;
+                        named.ahead = body_haptics::body(frame.head.orientation).ahead;
                         named.airborne = game_swing::airborne(swingState, now.QuadPart, frequency.QuadPart);
                         named.slams = fightLately && (!values.realisticFlips || !values.automaticCombat);
+                        named.fight = moverTable == config.base + bridge::combatCamera;
                         namedPad = namedPress.update(frame.seconds, namedPlay, named, asked);
                         const uint32_t claimed = namedPress.claimed();
                         if (claimed & game_pad::NamedPress::controlA) {
@@ -2261,7 +2288,8 @@ DWORD WINAPI run(void*) {
                             controller.hands[1].stickY = 0;
                         // While the game names its X a thrown fist is that X, and
                         // the swing lands no blow of its own (sendSwingSettings).
-                        namedFists = namedPlay && (asked.buttons & game_pad::x) != 0;
+                        // In a fight a fist stays the player's own blow.
+                        namedFists = namedPlay && !named.fight && (asked.buttons & game_pad::x) != 0;
                     }
                     // The player's up (its actor's second row): a wall's normal
                     // while the game holds it on one. Spidy's own flight is on none.
@@ -2333,13 +2361,17 @@ DWORD WINAPI run(void*) {
                     // The game's crawl on a floor keeps the head under the
                     // roof (below) whether or not the vent view takes it.
                     const bool gameFloorCrawl = hold.crawl && hold.normal.y > .99f;
+                    const bool gameWallCrawl = hold.crawl && !gameFloorCrawl;
+                    const bool inDuct = swingFresh && swingState.duct;
+                    const bool keptCrawling = swingFresh && swingState.kept;
                     // The gate keeps transient floor crawls out of the vent
                     // view: with vents off for now (ventHandCrawl) there is none.
                     const bool ventView = ventHandCrawl && gameplay && values.handClimb;
                     hold = crawlCameraGate.update(frame.seconds, ventView,
                         (origins.play() & buttonB) != 0, swingFresh && swingState.grounded, hold);
                     const bool crawlsFloor = hold.crawl && hold.normal.y > .99f;
-                    const float crawlCap = floorRoof.update(gameFloorCrawl, frame.seconds, headroomSeen);
+                    const float crawlCap = floorRoof.update(gameFloorCrawl, frame.seconds, headroomSeen, inDuct,
+                                                            gameWallCrawl, keptCrawling);
                     // Between the swing's wall and the game's crawl (game_warp:
                     // the game turning the hero onto the wall at rest, or off it
                     // as he walks on) the swing reports neither for a moment.
@@ -2382,8 +2414,9 @@ DWORD WINAPI run(void*) {
                     // than a crouch, whatever a ray finds over it: part of the
                     // first mission's duct has a roof no ray hits, and the
                     // head stood out through it at the player's own height.
-                    // A duct is the crawl under a duct's roof (FloorCrawlRoof):
-                    // the game crawls a hero ducking under a beam the same way.
+                    // A duct is the crawl under a duct's roof, or where the game
+                    // keeps him crawling (FloorCrawlRoof): it crawls a hero
+                    // ducking under a beam the same way.
                     float over = headroomSeen;
                     if (crawlCap > 0) {
                         over = crawlCap; // the ray's roof is in it
@@ -3037,7 +3070,7 @@ DWORD WINAPI run(void*) {
                         }
                     }
                     // While it is out its hands land no blow (Settings::noBlows),
-                    // nor while the game names its X (NamedPress, above).
+                    // nor while the game names its X out of a fight (NamedPress, above).
                     if (phone.live() != phoneBlows || namedFists != fistsBlows)
                         sendSwingSettings();
                     if (calibrationInput && calibration.phase() == CalibrationPhase::idle) {
@@ -3557,8 +3590,9 @@ DWORD WINAPI run(void*) {
                             // For the combat lesson: an enemy yanked, or let go of unpulled.
                             constexpr auto enemyKind = static_cast<uint32_t>(game_targets::Kind::bot);
                             constexpr auto yankedPhase = static_cast<uint32_t>(GrabPhase::Yanked);
+                            // (His weapon, too, where the pull takes that first.)
                             if (grabbing && held.phase == yankedPhase && grabPhases[i] != yankedPhase &&
-                                held.kind == enemyKind)
+                                (held.kind == enemyKind || lessonHeld[i] == enemyKind))
                                 ++lessonCounts.yanks;
                             else if (wasGrabbing && !grabbing && lessonHeld[i] == enemyKind &&
                                      grabPhases[i] == static_cast<uint32_t>(GrabPhase::Tethered))
@@ -3676,6 +3710,11 @@ DWORD WINAPI run(void*) {
                             punchStarted && sampleStrike && !sampleStrike(&strikes) &&
                             strikes.magic == expectedStrikes.magic && strikes.version == expectedStrikes.version &&
                             strikes.bytes == expectedStrikes.bytes;
+                        for (unsigned i = 0; i < 2; ++i)
+                            if (knocks[i].at && frame.predictedDisplayTime >= knocks[i].at) {
+                                runtime.haptic(i, knocks[i].strength, knocks[i].seconds);
+                                knocks[i] = {};
+                            }
                         if (fighting) {
                             // Punching switched off and on again counts from nothing.
                             blowsBefore = std::min(blowsBefore, strikes.blows);
@@ -3706,12 +3745,17 @@ DWORD WINAPI run(void*) {
                                              ? strikes.cuePoint
                                              : strikes.destination;
                                 kickUntil = frame.predictedDisplayTime + 250'000'000;
+                            } else if (strikes.phase == static_cast<uint32_t>(WebStrike::Phase::Flying) &&
+                                       strikes.hand < 2 && strikes.cueTarget == strikes.target) {
+                                // The fist that opened a strike stays out at his chest all the way.
+                                blowHands[strikes.hand].fly(
+                                    inFront(strikes.cuePoint, motion.headPose.position, chestDepth));
                             }
                             if (strikes.blows > blowsBefore && input.focused) {
                                 const auto kind = static_cast<BlowKind>(strikes.lastKind);
                                 const bool called = strikes.lastCalled != 0;
-                                const bool finisher = kind == BlowKind::Finisher,
-                                           heavy = kind != BlowKind::Hit || called;
+                                const bool finisher = kind == BlowKind::Finisher, flung = kind != BlowKind::Hit,
+                                           heavy = flung || called;
                                 // Time slows for a moment at the blows worth a look.
                                 if (called)
                                     moments.start(Moment::called);
@@ -3723,10 +3767,26 @@ DWORD WINAPI run(void*) {
                                           : std::isfinite(strikes.lastStrength)
                                                 ? std::clamp(strikes.lastStrength, 0.f, 1.f)
                                                 : 0.f;
-                                const float kick = finisher ? .32f : heavy ? .18f : .06f + .08f * strength;
-                                runtime.haptic(hand, heavy ? 1.f : .6f + .4f * strength, kick);
+                                const float kick = finisher ? .36f : heavy ? .2f : .1f + .08f * strength;
+                                // A hard knock as it meets him, then its rest,
+                                // weaker: one even buzz is no blow.
+                                const float knock = heavy ? .05f : .035f;
+                                runtime.haptic(hand, heavy ? 1.f : .75f + .25f * strength, knock);
+                                knocks[hand] = {frame.predictedDisplayTime + static_cast<int64_t>(knock * 1e9f),
+                                                finisher ? .85f
+                                                : heavy  ? .55f
+                                                         : .25f + .3f * strength,
+                                                kick - knock};
                                 if (heavy)
                                     runtime.haptic(1 - hand, finisher ? 1.f : .5f, finisher ? kick : .1f);
+                                blowAt = frame.predictedDisplayTime;
+                                // The glove stops where it met him while time
+                                // stands still. (A dive lands feet first.)
+                                const Vec3 met = strikes.lastStrike ? inFront(strikes.lastPoint, motion.headPose.position,
+                                                                              chestDepth)
+                                                                    : strikes.lastPoint;
+                                if (!strikes.lastStrike || kickUntil <= frame.predictedDisplayTime)
+                                    blowHands[hand].land(met, hitStop.stopped(strength, finisher, flung));
                                 feel(finisher ? body_haptics::Kind::finisher
                                      : heavy  ? body_haptics::Kind::heavyBlow
                                               : body_haptics::Kind::punch,
@@ -3735,10 +3795,10 @@ DWORD WINAPI run(void*) {
                                     if (i == hand || heavy)
                                         pulseUntil[i] = frame.predictedDisplayTime +
                                                         static_cast<int64_t>(kick * 1e9f) + 20'000'000;
-                                hitStop.hit(strength, finisher);
-                                if (finite(strikes.lastPoint)) {
+                                hitStop.hit(strength, finisher, flung);
+                                if (finite(met)) {
                                     auto& burst = bursts[nextBurst++ % bursts.size()];
-                                    burst.view = {strikes.lastPoint, strength, kind,
+                                    burst.view = {inFront(met, motion.headPose.position, .08f), strength, kind,
                                                   static_cast<int>(std::min(strikes.lastCount, 999u)), 0, called};
                                     burst.since = frame.predictedDisplayTime;
                                 }
@@ -3762,11 +3822,14 @@ DWORD WINAPI run(void*) {
                             if (strikes.knockouts > knockoutsBefore && input.focused &&
                                 finite(strikes.knockoutPoint)) {
                                 moments.start(Moment::knockout);
-                                runtime.haptic(0, .8f, .09f);
-                                runtime.haptic(1, .8f, .09f);
+                                // The hand whose blow it was this frame has that
+                                // blow's knock already, a harder one.
+                                for (unsigned i = 0; i < 2; ++i)
+                                    if (blowAt != frame.predictedDisplayTime || i != (strikes.lastHand & 1))
+                                        runtime.haptic(i, .8f, .09f);
                                 feel(body_haptics::Kind::knockout);
                                 auto& mark = knockoutMarks[nextKnockout++ % knockoutMarks.size()];
-                                mark.view = {strikes.knockoutPoint, 0};
+                                mark.view = {inFront(strikes.knockoutPoint, motion.headPose.position), 0};
                                 mark.since = frame.predictedDisplayTime;
                             }
                             lessonCounts.blocked = strikes.blocked;
@@ -3930,13 +3993,15 @@ DWORD WINAPI run(void*) {
                             guardCountersBefore = guardNow.counters;
                             guardCounterHitsBefore = guardNow.counterHits;
                         }
-                        // The mark over the thug the next punch would go to, with
-                        // the arrow of the blow the flow calls. A new call ticks
-                        // in both hands.
+                        // The mark on the thug the next punch would go to, with
+                        // the sign of the blow the flow calls. A new call ticks
+                        // in both hands. After each blow it comes on anew, once
+                        // the blow's burst is out of its way.
                         if (fighting && input.focused && strikes.cueTarget && finite(strikes.cuePoint)) {
                             const bool locked = strikes.cueLocked != 0;
-                            if (strikes.cueTarget != cueTarget || strikes.cueWay != cueWay || locked != cueLocked)
-                                cueSince = frame.predictedDisplayTime;
+                            if (strikes.cueTarget != cueTarget || strikes.cueWay != cueWay || locked != cueLocked ||
+                                blowAt == frame.predictedDisplayTime)
+                                cueSince = std::max(frame.predictedDisplayTime, blowAt ? blowAt + burstNs : 0);
                             cueLocked = locked;
                             if (strikes.cueWay && strikes.cueWay != cueWay) {
                                 runtime.haptic(0, .12f);
@@ -4079,6 +4144,23 @@ DWORD WINAPI run(void*) {
                             if (m.attacker && !m.live && !breaking)
                                 m = {};
                         }
+                        // One thing to do at a time: while the enemy the next punch
+                        // goes to winds up, his warning says what, and the sign of the
+                        // blow the flow calls waits (missing it costs nothing). One to
+                        // counter keeps the plain mark, where to put the fist.
+                        SenseAnswer warned = SenseAnswer::None;
+                        for (const auto& m : senseMarks)
+                            if (m.live && !m.brokenAt && m.attacker == cueTarget)
+                                warned = m.answer;
+                        if (cueTarget && warned != cueWarned)
+                            cueSince = std::max(cueSince, frame.predictedDisplayTime);
+                        cueWarned = warned;
+                        if (warned == SenseAnswer::Counter) {
+                            cue.way = CueWay::None;
+                            cue.finisher = false;
+                            cue.locked = true;
+                        } else if (warned != SenseAnswer::None)
+                            cue = {};
                         game_punch::Data punch{};
                         if (punchStarted && !samplePunch(&punch))
                             for (unsigned i = 0; i < 2; ++i) {
@@ -4706,6 +4788,7 @@ DWORD WINAPI run(void*) {
                                                       follow);
                         walk.lookUp = cameraPitch.update(cameraLookTo, {camera[8], camera[9], camera[10]},
                                                          cameraSteered, follow);
+                        bool stepsIn{}; // the stick is that step's now, not the player's
                         if (stepIn > 0 && std::hypot(walk.right, walk.forward) < .1f) {
                             Vec3 look = motion.headPose.orientation.rotate({0, 0, -1});
                             Vec3 ahead{camera[8], 0, camera[10]};
@@ -4716,6 +4799,7 @@ DWORD WINAPI run(void*) {
                                 ahead = normalized(ahead);
                                 walk.forward = stepIn * dot(look, ahead);
                                 walk.right = stepIn * dot(look, cross(ahead, {0, 1, 0}));
+                                stepsIn = true;
                             }
                         }
                         // On a web line the game walks him itself (its own legs:
@@ -4787,8 +4871,9 @@ DWORD WINAPI run(void*) {
                         // A yank at a thing the game is prompting both triggers for
                         // sends those (its LT + RT for a vent as readily as its
                         // LB + RB for a door): the gesture is the player's first way
-                        // in. With nothing of the kind named it is the pull it was.
-                        if (pulled && asked.leftTrigger && asked.rightTrigger)
+                        // in, also where the line names another. With nothing of the
+                        // kind named it is the pull it was.
+                        if (pulled && !layerOn && prompt_buttons::pullsTriggers(game_prompts::fullDemand()))
                             walk.demand = {0, true, true};
                         else
                             walk.pull = pulled;
@@ -5158,7 +5243,64 @@ DWORD WINAPI run(void*) {
                             menuBacksBefore = menuPress.presses();
                             game_prompts::note("the menu button -> the game's Back, as it names it");
                         }
-                        auto pad = game_pad::fromControllers(buttons, mapping, walk);
+                        // QUICK WALK (ground_walk.hpp): the player's stick to the hero's mover too, which goes
+                        // where it points at once. The game has the stick as ever: the state he is in, his run
+                        // and his legs' look are its own. Sent while the swing has the body as well, so that his
+                        // first step off it is already the player's. Not on a surface or a web line, nor in the
+                        // step Y takes to what he looks at: those are the game's.
+                        auto gameWalk = walk;
+                        if (walkMotion) {
+                            // Off the run button (a web, a grab) the run eases to a jog only after a moment:
+                            // STEADY STATES holds RT back for .15 s as well.
+                            const Vec3 going = swingState.velocity;
+                            const bool carriedRun =
+                                swingHolds && swingState.grounded && std::hypot(going.x, going.z) > 7;
+                            walkRuns = walk.parkour || carriedRun
+                                           ? .3f
+                                           : walkRuns - (std::isfinite(frame.seconds) ? frame.seconds : .1f);
+                            const bool legs = values.quickWalk && mapping == game_pad::Mapping::gameplay && steering &&
+                                              !calibrationInput && !mounting && !motion.ventCrawl &&
+                                              !motion.onSurface && !lineFoot && !stepsIn && !offerUse.busy();
+                            native_movement::WalkCommand step;
+                            if (legs) {
+                                // While the swing has him the pad's stick may be at rest (SPIDY RUN off).
+                                const float right = swingHolds ? motion.walkRight : walk.right,
+                                            forward = swingHolds ? motion.walkForward : walk.forward,
+                                            tilt = std::min(std::hypot(right, forward), 1.f);
+                                Vec3 way = motion.walkRightAxis * right + motion.walkForwardAxis * forward;
+                                way.y = 0;
+                                const float full =
+                                    values.nativeRun && spiderMan ? values.nativeRunPercent * .01f : .95f;
+                                if (tilt > .05f && finite(way) && length(way) > .01f)
+                                    step.way = normalized(way);
+                                step.enabled = 1;
+                                step.leaseMs = 150;
+                                step.pace = ground_walk::paceOf(tilt, full);
+                                step.run = walkRuns > 0 ? ground_walk::runOf(tilt, full) : 0;
+                                step.runs = walk.parkour;
+                                // His speeds in the suit, measured in the game; anyone else's are learned from it.
+                                step.jog = spiderMan ? ground_walk::heroJog : 0;
+                                step.sprint = spiderMan ? ground_walk::heroSprint : 0;
+                            }
+                            if (legs || walkSent) {
+                                step.serial = ++walkSerial;
+                                walkSent = !walkMotion(&step) && legs;
+                            }
+                            // The game's hero stands still under the first third of the stick: while his steps are
+                            // the player's the game has as much of it as sets him off (GameStick).
+                            const volatile auto* hero = heroWalk;
+                            const bool afoot = legs && !swingHolds && hero && (hero->status & 3) == 3 && hero->ground;
+                            const float tilt = std::min(std::hypot(walk.right, walk.forward), 1.f),
+                                        given = gameStick.update(
+                                            tilt, afoot,
+                                            afoot && hero->stance == uint32_t(ground_walk::Stance::stand),
+                                            frame.seconds);
+                            if (given > tilt && tilt > .01f) {
+                                gameWalk.right *= given / tilt;
+                                gameWalk.forward *= given / tilt;
+                            }
+                        }
+                        auto pad = game_pad::fromControllers(buttons, mapping, gameWalk);
                         // What the controls of the names the game shows send it.
                         if (mapping == game_pad::Mapping::gameplay) {
                             pad.buttons |= namedPad.buttons;
@@ -5900,6 +6042,24 @@ DWORD WINAPI run(void*) {
                                       : h > standingEye
                                           ? standingEye + (h - standingEye) * std::min(1.f, frame.seconds * 4)
                                           : standingEye - std::min(standingEye - h, frame.seconds * .01f);
+                    // The grips as they are drawn: the player's own, but for a fist
+                    // that lands (blow_hand.hpp), from shoulders estimated under his head.
+                    Pose drawnGrips[2]{motion.grips[0], motion.grips[1]};
+                    {
+                        const Vec3 up = trackingTurn(motion.swing).rotate({0, 1, 0});
+                        const Vec3 look = motion.headPose.orientation.rotate({0, 0, -1});
+                        const Vec3 ahead = normalized(look - up * dot(look, up)), side = cross(ahead, up);
+                        for (unsigned i = 0; i < 2; ++i) {
+                            if (flatScreen || !frame.hands[i].valid || !validTrackedPose(frame.hands[i].grip)) {
+                                blowHands[i].reset();
+                                continue;
+                            }
+                            const Vec3 shoulder =
+                                motion.headPose.position + side * (i ? .19f : -.19f) - up * .24f - ahead * .03f;
+                            drawnGrips[i] = blowHands[i].update(frame.seconds, motion.grips[i], shoulder,
+                                                                (calibratedArm > 0 ? calibratedArm : .56f) + .07f);
+                        }
+                    }
                     if (bodyStarted) {
                         // The hero's body follows the headset and the controllers,
                         // placed from the same feet as the eyes.
@@ -6006,8 +6166,8 @@ DWORD WINAPI run(void*) {
                             doing.airFists = values.airFists;
                             ballShot[i] = false;
                             const auto fingered = fingers[i].update(seconds, doing);
-                            pose.hands[i] = {motion.grips[i].position - motion.anchor, motion.grips[i].orientation,
-                                             tracked ? 1u : 0u, fingered.fist};
+                            pose.hands[i] = {drawnGrips[i].position - motion.anchor, drawnGrips[i].orientation,
+                                             tracked ? 1u : 0u, std::max(fingered.fist, blowHands[i].weight())};
                             pose.shoot[i] = fingered.shoot;
                             // Round the phone, where the hero has it in this hand.
                             if (phonePresence.hand() == static_cast<int>(i) && phonePresence.ingame())
@@ -6086,6 +6246,10 @@ DWORD WINAPI run(void*) {
                     NativeEyeFrame saved;
                     saved.serial = eyes.serial;
                     saved.motion = motion;
+                    for (unsigned i = 0; i < 2; ++i)
+                        if (blowHands[i].weight() > 0)
+                            saved.motion.hands[i] =
+                                compose(drawnGrips[i], compose(inverse(motion.grips[i]), motion.hands[i]));
                     saved.trackingEyes = frame.eyes;
                     if (motion.active)
                         saved.rigTurn =
@@ -6278,21 +6442,26 @@ DWORD WINAPI run(void*) {
                         // eyes leave it out while it shows (native_hud::layered).
                         uint32_t hudWidth{}, hudHeight{};
                         uint64_t hudCopies{}, hudCopiedMs{};
+                        steady_hud::Quad hudShown;
                         if (drawn == Presentation::immersive && values.steadyHud && values.hud > 0 && !viewDark &&
                             hudPlaced && native_gpu::latestHud(hudWidth, hudHeight, hudCopies, hudCopiedMs) &&
                             steady_hud::fresh(GetTickCount64(), hudCopiedMs, true)) {
-                            if (hudCopies != hudLayerCopies) {
+                            // With the last copies into it still on their way to the GPU the layer keeps the image
+                            // it shows and takes the newest next frame: an image taken and not filled shows none.
+                            if (hudCopies != hudLayerCopies && native_gpu::hudLayerReady()) {
                                 hudLayerFilled =
                                     runtime.fillHud(hudWidth, hudHeight, [](ID3D12Resource* image) {
                                         return native_gpu::fillHudLayer(image);
                                     });
-                                hudLayerCopies = hudCopies;
+                                if (hudLayerFilled)
+                                    hudLayerCopies = hudCopies;
                             }
                             const auto quad =
                                 steady_hud::quad(hudHead, hudFacing, native_hud::halfWidth(values.hud),
                                                  native_hud::Shape{}.distance, hudWidth, hudHeight);
                             if (hudLayerFilled && quad.valid) {
                                 runtime.hudQuad(quad.pose, quad.width, quad.height);
+                                hudShown = quad;
                                 native_hud::layered();
                                 native_gpu::hudLayerShown();
                             }
@@ -6477,6 +6646,8 @@ DWORD WINAPI run(void*) {
                         // strand for one the game had not drawn yet - each new line's first
                         // frame or two, the first line's longest ("only clean web, never that
                         // white thread", November 5) - and draws none for them now.
+                        // Marks on a body lie before it, for both eyes at one place.
+                        const Vec3 eyesAt = rendered.headPose.position + travel;
                         // Aim markers: where each free hand's web button would send its
                         // web, on the line that hand points along in this image, that
                         // line steadied from image to image. Translucent, the farthest
@@ -6530,7 +6701,7 @@ DWORD WINAPI run(void*) {
                             case game_swing::AimKind::prop:
                             case game_swing::AimKind::character:
                                 marker.kind = AimMark::target;
-                                marker.point = aim.point;
+                                marker.point = inFront(aim.point, eyesAt, std::clamp(aim.radius * .6f, .02f, .24f));
                                 marker.radius = aim.radius;
                                 break;
                             case game_swing::AimKind::anchor:
@@ -6620,9 +6791,10 @@ DWORD WINAPI run(void*) {
                                 view.age = static_cast<float>(static_cast<double>(shown - mark.since) * 1e-9);
                                 appendBlock(translucent, view, viewer, pixelAngle, saved->uiStyle);
                             }
-                        // The called blow's arrow, over its thug.
+                        // The called blow's sign, on its thug.
                         if (combatVisuals && cue.left > 0) {
                             auto view = cue;
+                            view.point = inFront(view.point, eyesAt);
                             view.age = static_cast<float>(static_cast<double>(shown - cueSince) * 1e-9);
                             if (view.age >= 0)
                                 appendCue(translucent, view, viewer, pixelAngle, saved->uiStyle);
@@ -6653,7 +6825,8 @@ DWORD WINAPI run(void*) {
                                 const float broken = mark.brokenAt ? since(mark.brokenAt) : -1.f;
                                 if (age < 0)
                                     continue;
-                                SenseView view{mark.head, mark.answer, mark.left, mark.timed, age, broken};
+                                SenseView view{mark.head, mark.answer, mark.left, mark.timed, age, broken,
+                                               eyes.orientation.rotate({0, 0, -1})};
                                 appendSense(translucent, view, viewer, pixelAngle, saved->uiStyle);
                                 mark.sight = senseSight(eyes, mark.head, mark.sight);
                                 if (mark.sight.shown) {
@@ -6770,8 +6943,14 @@ DWORD WINAPI run(void*) {
                                         std::chrono::steady_clock::now() - overlayStart)
                                         .count();
                         // The game's window mirrors the left eye as it is now, the
-                        // drawings above on it; copied only when the window took the last.
-                        native_gpu::keepShownEye(targets[0].texture);
+                        // drawings above on it, and the HUD's layer where that eye sees
+                        // it; copied only when the window took the last.
+                        const auto& leftLens = saved->trackingEyes[0].fov;
+                        native_gpu::keepShownEye(
+                            targets[0].texture,
+                            steady_hud::onEye(hudShown, layerEyes[0],
+                                              {std::tan(leftLens.left), std::tan(leftLens.right),
+                                               std::tan(leftLens.up), std::tan(leftLens.down)}));
                         if (webGap >= 0 && imageGeneration != gapGeneration) {
                             native_eyes::reportWebGap(webGap);
                             gapGeneration = imageGeneration;
@@ -6998,6 +7177,15 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidyXrStart(void* input) {
     sampleBridge = reinterpret_cast<BridgeCall>(GetProcAddress(module, "SpidyBridgeSample"));
     stopBridge = reinterpret_cast<BridgeCall>(GetProcAddress(module, "SpidyStop"));
     retargetBridge = reinterpret_cast<BridgeCall>(GetProcAddress(module, "SpidyRetarget"));
+    // Optional, both: QUICK WALK, and the hero's steps for the view over them (native_steps.hpp).
+    auto movement = reinterpret_cast<HMODULE>(config.motionModule);
+    walkMotion = reinterpret_cast<BridgeCall>(GetProcAddress(movement, "SpidyMotionWalk"));
+    auto legs = reinterpret_cast<const native_movement::WalkData*>(GetProcAddress(movement, "SpidyMotionWalkData"));
+    if (const native_movement::WalkData expected;
+        legs && (legs->magic != expected.magic || legs->version != expected.version || legs->bytes != expected.bytes))
+        legs = nullptr;
+    native_steps::legs(legs);
+    heroWalk = legs;
     auto rays = reinterpret_cast<HMODULE>(config.rayModule);
     startRays = reinterpret_cast<BridgeCall>(GetProcAddress(rays, "SpidyRayStart"));
     submitRays = reinterpret_cast<BridgeCall>(GetProcAddress(rays, "SpidyRaySubmit"));

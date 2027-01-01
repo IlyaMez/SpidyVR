@@ -89,7 +89,8 @@ void LabProps::reset() {
     accumulator_ = 0;
     knockdowns_ = 0;
 }
-std::optional<GrabTarget> LabProps::pick(Vec3 origin, Vec3 direction, float distance, float cone) const {
+std::optional<GrabTarget> LabProps::pick(Vec3 origin, Vec3 direction, float distance, float cone,
+                                         const Takes& takes) const {
     const LabProp* best{};
     float bestMiss = cone, bestDistance = std::numeric_limits<float>::infinity();
     for (const auto& p : props_) {
@@ -99,7 +100,7 @@ std::optional<GrabTarget> LabProps::pick(Vec3 origin, Vec3 direction, float dist
                                  : p.radius;
         const float miss = rayMiss(origin, direction, distance, p.position, radius);
         const float far = length(p.position - origin);
-        if (miss > bestMiss + 1e-4f || (miss > bestMiss - 1e-4f && far >= bestDistance))
+        if (miss > bestMiss + 1e-4f || (miss > bestMiss - 1e-4f && far >= bestDistance) || !takes(*find(p.id)))
             continue;
         best = &p;
         bestMiss = miss;
@@ -112,7 +113,13 @@ std::optional<GrabTarget> LabProps::pick(Vec3 origin, Vec3 direction, float dist
 std::optional<GrabTarget> LabProps::find(std::uint64_t id) const {
     for (const auto& p : props_)
         if (p.id == id)
-            return GrabTarget{p.id, p.kind, p.position, p.velocity, p.mass, p.radius};
+            return GrabTarget{p.id,
+                              p.kind,
+                              p.position,
+                              p.velocity,
+                              p.mass,
+                              p.radius,
+                              p.kind == TargetKind::Character && p.stance != LabProp::Stance::Tumbling ? .55f : 0.f};
     return {};
 }
 void LabProps::characters(std::vector<GrabTarget>& out) const {

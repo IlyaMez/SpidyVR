@@ -36,17 +36,41 @@ from vr_launcher import bring_to_front
 OUTPUT = ROOT/'reports/grab-probe'
 REGISTRY, REGISTRY_COUNT = 0x7a44320, 0x7a44340
 HERO_LOCAL, HERO_MOVERS, BOT_MOVERS, THROWABLE = 0x38a93c8, 0x38b2c98, 0x38533e0, 0x38489c0
-# Bots the webs leave alone (game_targets::enemy): CivilianBot, AllyBot (the police), MissionFollowBot.
+# Bots the webs leave alone (game_targets::enemy) by their class: CivilianBot, AllyBot (the police), MissionFollowBot.
 FRIENDLY = (0x383c480, 0x3835e80, 0x38ecc00)
+# And by the game's own table of friend and foe (game_targets::stanceOf): the police of the first mission have the
+# thugs' class. An actor's side is at +0x48 of its TargetData, else of its SimpleAllegiance; the table says what each of
+# the 32 sides is to each other one (0 neutral, 1 friend, 2 enemy); the hero's side is 1.
+TARGET_DATA, SIMPLE_ALLEGIANCE, STANCES, SIDES, HERO_SIDE = 0x4f89f28, 0x4f89dc0, 0x7c6e490, 32, 1
 # Hooks the probe's modules install: castRay, mover prequery and gravity, hknpWorld::preCollide.
 ENTRIES = (0x2e67010, 0x1fbe360, 0x1fbda50, 0x2e54300)
 LIFT = {'throwable': .45, 'bot': .95}
 PHASES = {0: 'none', 1: 'tethered', 2: 'yanked', 3: 'held'}
-GRAB_SIZE = 368
+GRAB_SIZE = 392
 # Hero::HeroRopeManager: 16 rope slots of 0x7c8 bytes from +0x50; in a slot, +0x70c bit 0 in use, bit 1 released,
 # +0x6b8 seconds since released, +0x67c the target position SetRopeTargetPosition writes, +0x720 the anchor drawn.
 ROPE_MANAGER = 0x38b3df8
 STEREO_DLL = ROOT/'build/windows-ninja/spidy_stereo_probe.dll'
+
+
+def stance(game, allegiance):
+    """What the game says a side is to the hero (0 neutral, 1 friend, 2 enemy); None where it cannot say."""
+    if not allegiance or game.pointer(allegiance)-game.base not in (TARGET_DATA, SIMPLE_ALLEGIANCE):
+        return None
+    side = struct.unpack('<I', game.read(allegiance+0x48, 4))[0]
+    own, its = (struct.unpack('<i', game.read(game.base+STANCES+4*(HERO_SIDE*SIDES+s), 4))[0]
+                for s in (HERO_SIDE, min(side, SIDES-1)))
+    return its if side < SIDES and own == 1 and its in (0, 1, 2) else None
+
+
+def peaceful(game, components):
+    """The records of the bots that are no enemies: by their class, or friend or neutral in the game's table."""
+    out = {r for _, v, r, _ in components if v in FRIENDLY}
+    bots = {r for _, v, r, _ in components if v == BOT_MOVERS}
+    said = {}
+    for kind in (SIMPLE_ALLEGIANCE, TARGET_DATA):   # the latter's word counts where an actor has both
+        said.update({r: a for a, v, r, _ in components if v == kind and r in bots})
+    return out | {r for r, a in said.items() if stance(game, a) in (0, 1)}
 
 
 def ropes(game, manager):
@@ -242,7 +266,7 @@ def grab_snapshot(game, address):
         raw = game.read(address, GRAB_SIZE)
         if len(raw) != GRAB_SIZE:
             return None
-        if struct.unpack_from('<3I', raw) != (0x53475244, 3, GRAB_SIZE):
+        if struct.unpack_from('<3I', raw) != (0x53475244, 4, GRAB_SIZE):
             raise RuntimeError('Grab protocol mismatch')
         if struct.unpack_from('<q', raw, 16)[0] & 1 or raw[16:24] != game.read(address+16, 8):
             continue
@@ -269,6 +293,8 @@ def grab_snapshot(game, address):
         # Thugs knocked into the game's flight, steps the web steered one, blows for what a flying thug
         # struck or landed on, thugs struck by a flying thug or a thrown prop (v3).
         d.update(zip(('launches', 'flown', 'impacts', 'struck'), struct.unpack_from('<4Q', raw, 336)))
+        # WEAPON PULL (v4): weapons yanks asked out of enemies' hands, those that came, those the game kept.
+        d.update(zip(('weapons_asked', 'weapons_taken', 'weapons_kept'), struct.unpack_from('<3Q', raw, 368)))
         return d
     return None
 
@@ -489,7 +515,7 @@ def main():
         feet = game.transform(game.pointer(record))['position']
         hand = (feet[0], feet[1]+1.2, feet[2])
         marker = BOT_MOVERS if args.bots else THROWABLE
-        friendly = {r for a, v, r, _ in components if v in FRIENDLY}
+        friendly = peaceful(game, components)
         targets = []
         for a, v, r, _ in components:
             if v == marker and r not in friendly:

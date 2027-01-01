@@ -96,6 +96,10 @@ struct MomentTuning {
     // The game's time in a moment, per real second (a knockout's: `light`);
     // real seconds easing into it and back out.
     float scale = .3f, light = .55f, in = .07f, out = .35f;
+    // Real seconds the game runs on first where a blow starts one (blow,
+    // called, knockout): his reaction to it begins at full speed
+    // (web_strike.hpp's HitStopTuning::lead).
+    float lead = .07f;
     // Real seconds each kind holds (Moment's order).
     // A thug brought to a player in the air: long enough to land a blow.
     float hold[momentKinds] = {.3f, .35f, 1.2f, .6f, .2f, .4f};
@@ -133,7 +137,7 @@ class SlowMoments {
 
   private:
     MomentTuning tuning_;
-    float left_{}, level_{}, sinceEnd_ = 1e9f, sinceStart_ = 1e9f;
+    float left_{}, level_{}, lead_{}, sinceEnd_ = 1e9f, sinceStart_ = 1e9f;
     // The time scale the moment going asks for: the deepest of those begun in it.
     float scale_ = 1;
     std::uint32_t counts_[momentKinds]{};

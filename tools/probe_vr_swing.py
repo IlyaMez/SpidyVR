@@ -109,8 +109,8 @@ def main():
         if not process:
             raise c.WinError(c.get_last_error())
         render = enlarge_render_memory(game.pid)
-        result['scene_pool'] = scene_pool_snapshot(game, render['SpidyScenePoolData'])
-        print('scene pool:', json.dumps(result['scene_pool']), flush=True)
+        result['scene_pools'] = scene_pool_snapshot(game, render['SpidyScenePoolData'])
+        print('scene pools:', json.dumps(result['scene_pools']), flush=True)
         queue = discover_queue(game, process)
         dll, digest = prepare(game.pid, process, ROOT/'build/windows-ninja/spidy_stereo_probe.dll',
                               ROOT/'reports/stereo-modules', EXPORTS)

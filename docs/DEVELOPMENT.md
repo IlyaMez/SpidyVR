@@ -757,9 +757,12 @@ Each hand without a web shows an aim marker where its grip would send the
 web now, in its hand's colour (the left's sky blue, the right's orange): a
 ring around a dot where the web would hold, a faint dashed ring where it
 would hold in open air (no marker there with webs in open air switched off),
-a red cross where it would miss, a turning ring of three arcs with claws around
-a prop or thug it would catch. It tightens as you squeeze. **X** hides or
-shows the markers; `Launch Spidy VR.cmd -NoAimMarkers` starts with them hidden.
+a red cross where it would miss, three turning claws about a prop, a weapon or
+an enemy it would catch, as large on the eye across the street as across the
+room. They close in as you squeeze. A civilian or a policeman gets none, and a
+press there does nothing ([WEB-GRAB.md](WEB-GRAB.md#who-is-offered)). AIM
+MARKERS in the VR settings hides them; `Launch Spidy VR.cmd -NoAimMarkers`
+starts with them hidden.
 
 Pull the **trigger** of a hand whose web is not attached to shoot a web ball
 from that wrist where the controller points: the game's own web-shooter shot.
@@ -828,11 +831,17 @@ shows where the blow landed and it sounds. A fist thrown at a thug up to 10 m
 away flies you to him and lands as you arrive (the web strike), blows in a row
 count up to a finisher, an uppercut lifts him and you can follow him up
 (`include/spidy/web_strike.hpp`). He fights one enemy at a time (`Lock`): a
-look marks the enemy the next punch goes to, a blow locks the mark on him
-until he is down, and a strike goes to the marked enemy alone
-(`StrikeWish`); a knockout of his is lettered and eases time for an instant.
-The marks of a fight (the ring over the
-thug the next punch goes to, the called blow's arrow, the bursts, the count)
+look marks the enemy the next punch goes to, one at arm's length before those
+behind, a blow locks the mark on him until he is down, and a strike goes to the
+marked enemy alone (`StrikeWish`); with nobody marked it goes to the one the
+fist is thrown at, within 5 m. A knockout of his is lettered and eases time for
+an instant. What a blow does in the game is under [A blow](#a-blow).
+The marks of a fight (the four darts at the heart of the enemy the next punch
+goes to, red once locked; the called blow's sign, an arrow through his chest
+with a fist running along it and its name, `blow_sign.hpp`; the bursts, the
+count) and of an attack about to land (PUNCH!, DODGE! or JUMP! in a closing
+ring, `sense_badge.hpp`) lie in front of the body, since the overlay knows no
+depth, and
 are printed as the graphics of Spidy's videos are: the style system's colours
 (ink `#0b0a14` for every keyline, paper `#f7f5ee`, red `#e3262f`, yellow
 `#ffe14d`, cyan `#12d6ff` and magenta `#ff2e93` for the misprint's two
@@ -1214,6 +1223,103 @@ The T-pose is asked for by `Standstill` (`body_calibration.hpp`): VR play, out o
 a fight and off any web, with the feet within 15 cm for 1.5 s. It leaves when the
 game takes the player on.
 
+**The hint lines and the hands.** While a prompt or a line of the game's names a
+button, VR's control of that name sends it. Two kinds are left out
+(`prompt_buttons::Demand::gesture`). A line in VR words that names a move ("Push
+the right stick straight up and hold it", for LT and RT) or X alone ("Hold X to
+bring up the Gadget Select", for LB) asks nothing of the triggers, which go on
+shooting web balls, and X opens the wheel; on the game's own screen the stick
+and X send what it asks. `LiveDemands::Of` keeps three sums apart: all that is
+asked, what is asked by name, and what VR words ask of a hand. `SpidyPromptData`'s
+packed demand has whose words they are in bits 30 and 31.
+
+**A fist and the game's X** (`game_pad::NamedPress`). Punches used to stand in
+for X wherever a prompt named it. "Press X then A near an enemy to perform a
+Leap Off move" stood for fifteen seconds of a fight on December 31, and about
+twenty punches went to the game. In a fight, told by the game's own combat
+camera (the camera mover's class), a thrown fist is always Spidy's blow. Out of
+one it is X when it is a punch: at least 0.4 m out from a point under the chin,
+moving away from it at 2.2 m/s or more; one that goes steeply down counts only
+if it goes ahead as well. Arms let fall and a guard going up are none. Where the
+game has stopped its world for the line, any of them answers.
+
+### On foot
+
+QUICK WALK (`ground_walk.hpp`, in the movement module; on by default) answers one
+thing of the game's walk: how far across the ground a step of its mover goes, in
+the hero's states of plain walking alone (`Stance`: idle, run, landing). His
+states, animations, footing, height and the kerbs he steps up stay the game's,
+and so do the speeds, 5.6 m/s for a jog and 9.9 for a sprint; where the game has
+him slower (a place to walk in, another hero) `learn` follows it. The game's own
+walk took 0.73 s to 63% of a run and 0.75 s from a run to a stand, and went on
+for half a second in the old way before it stood still to turn round.
+`SpidyMotionWalkData` (112 bytes) has what it did; the session report's `walk`.
+
+His states are still the stick's, and the game has a dead zone of its own: he
+leaves his stand only past 0.36 of the stick's way, 0.40 across a corner, and
+just past that he turns round on the spot first. So while his steps are answered
+here the game gets more of the stick than the player gives (`GameStick`, for
+game_xr's pad): 0.44 at least, from 0.2 on, and all of it until he is off, for
+0.25 s at most. How fast he goes is the player's own tilt (`Ask::pace`), a slow
+walk from 0.2 on.
+
+The stick at rest, a step is answered only to end a speed he brought along: a
+landing, a web let go of (`carried`). He then stands within 3 m (`room`), however
+fast he came. Anything else that moves him is the game's: on a car's roof the
+mover adds the car's own way to the step, and he keeps his place on it. With
+SPIDY RUN on, a landing faster than 10 m/s is the swing's own run first
+(`game_swing.cpp`), which slows by 10 m/s each second with the stick let go of.
+
+The view's height is the other half (`native_steps.hpp`). The game's collision
+steps up a kerb in one frame, and its feet springs (`1d57ff0`) shift the hero
+after his pose is made. On foot in VR that shift is taken out, and the eyes, the
+body's hands and the webs' starts take one lift a frame, which lets the ground's
+jumps through over about 0.1 s and never more than 0.3 m (`StepSmoother`). The
+report's `view_steps` says how far the four were ever apart.
+
+Something narrower than 0.35 m is walked round and not mounted
+(`SwingConfig::mountWidth`): lamp posts took players up.
+
+**In a vent or a duct** the head stays a crouch's height over the floor. Three
+things say it is one, in this order: the game's own flag for a place it keeps the
+hero crawling in (`HeroTransitionManager` +0x18c, from the level's `MaintainCrawl`
+volumes; `WalkData::keptCrawling`), a roof seen within 1.55 m
+(`FloorCrawlRoof`), and the swing's `ventMode`, which lasts round a shaft's edge
+(`game_swing::Data` version 5: `duct`, `kept`). The flag is why a save loaded in a
+duct is right from its first frame, and it covers the duct whose roof no ray
+meets, from either side.
+
+### A blow
+
+What the fist did is decided in `game_punch.cpp`'s `land()`: the guard first, then
+the flow's count and the called blow, then how it is delivered (`deliver`), a
+counter's extra, the hero's strength, and whether it knocks out. Then the damage
+request, the game's sound, and the launch.
+
+- **Two kinds of damage.** A plain blow is the game's melee damage (type 1). One
+  that throws is kinetic (type 7), the only kind an enemy answers with a flight
+  (`BotStateFlung`); Spidy writes the flight's velocity 11 to 13 ms later. The
+  game adds the hero's strength to the first kind alone. On a save some way in, a
+  plain blow took 3.09 points for each one asked and a kinetic one 1.50, so
+  uppercuts and finishers were the weak blows. `DamageScale` measures both per
+  enemy and asks for the difference.
+- **A knockout flies.** An enemy a blow kills goes into `BotStateDeathAnimGame`,
+  which no flight reaches. So the last blow leaves one point (`knocksOut`), sends
+  the enemy flying whatever it was, and counts as the knockout; the landing, or a
+  second blow, takes the point. Not for a smash that floors one on its feet, and
+  not for bosses.
+- **The strike's end.** It stops 0.95 m from the enemy's axis (within 0.08) and
+  holds the player at rest for 0.12 s on the ground. It used to arrive where the
+  enemy stood.
+- **The glove and the burst** are at the chest joint, 0.14 m toward the eyes
+  (`blow_hand.hpp`), and the drawn hand stays there through the hit stop, however
+  far the player's own has gone on.
+- **Hit stop** (`HitStopTuning`): time stops 0.07 s after the blow, 0.03 s after
+  one that sends the enemy flying, so that the reaction has begun.
+
+`Strikes` (version 5, 440 bytes) counts it all, `sent_off` and `finished` the
+knockouts; `refused` and `blocked` say why a punch was none.
+
 ### Launch options
 
 `Launch Spidy VR.cmd` passes its arguments to `tools\launch-game-vr.ps1`:
@@ -1478,10 +1584,35 @@ slots, the first of its Scene settings (`7a89780`), which only the scene
 registry's setup reads (`19116c0`, once, as the world is made), to size the
 pool's free-slot bitset (`+1b0`) and its share of the Scene Gpu Registry
 buffer (`+140`, 0x80 bytes a slot). In a swing the far buildings filled it to
-95% and it refused some; the render memory module, loaded as the game
-starts, raises that setting as the setup begins (`SpidyScenePool`, 200% by
-default: 819,200 slots, 52 MB more video memory), and the report's
-`scene_pool` says whether it came in time.
+95% and it refused some. With the city loaded from farther out (below) the
+lights were full at 275 m and the models at 300, and a parked car without a
+place crashed the game. So the render memory module, loaded as the game starts,
+raises four of these settings as the setup begins (`SpidyScenePools`): slots
+409,600 to 655,360, models 204,800 to 327,680, lights 10,240 to 20,480 and
+effects 8,192 to 16,384. That is 39 MB of the PC's memory and 20 MB of the
+card's. The main thread's two scratch memories get 4 MB more each: each frame the
+game lists every thing in one of them, and the larger list ended in a null
+pointer. The report's `scene_pools` says whether it came in time.
+
+**The city ahead** (`native_city.hpp`, `tools/probe_city.py`). The city loads by
+tiles, 729 of 128 m a side, each once the player is within 150 m of its middle;
+it takes a quarter to half a second. A building that comes within
+ImpostorDrawDistance then fades in over its card in 24 steps. In VR nothing hid
+the change, for two reasons. A fade begins only where a building that is already
+loaded comes within the distance (`16f900f`), and with Spidy's at twice the
+game's nearly every tile finished loading inside it. And a step is a run of the
+job that draws the cards (`16f8ae0`), which runs once a view: 0.8 s at 30 frames
+a second, 0.13 s for two eyes at 90. Now a building that has just loaded fades in
+too, a fade takes 0.7 s at any frame rate (`FadeClock`; nearer than 12 m the
+change is at once), and the tiles load from farther out: `Ahead` goes up in steps
+of 25 m to 300 (`--city-ahead`, 150 to 500; 0 the game's), and comes down when
+frames are late for four seconds, a pool is nearly full or memory is short, for
+frames alone no lower than 225. The pools are watched while the eyes rest too (a
+scene, a menu), since the tiles go on loading then. `--game-fades` keeps the
+game's. The report's `city` has the distances, the tiles and why it last came
+down. The game lists its tiles anew now and then and leaves them the distances
+they had from here; taken for its own, those would have stayed for the rest of
+the level (`Blocks`, `gameOwn`).
 
 Which impostors are asked about is the deciding view's frustum, and nothing
 outside it keeps its full model: each frame's wanted states start at none
@@ -1570,6 +1701,12 @@ game's image of the eye otherwise, which is the first picture after a menu
 and the window of a headset that takes no frames. The window's picture is
 later than it was by up to one of its own pictures. `SpidyPresentCount(3)`
 counts the presents that drew a copy, `(1)` every mirrored one.
+
+With STEADY HUD on the eyes have no HUD, which is a layer of the headset's own
+then, and the window showed a game without one. `WindowMirror`
+(`window_mirror.hpp`) draws the eye, cut to the window's shape about its middle,
+and the HUD's panel on it where that eye sees the layer (`steady_hud::onEye`),
+blended as the headset blends it. `SpidyPresentCount(4)` counts those presents.
 
 The game presents its window once a frame whether or not it rendered a view
 for it, and a present is not free: on a laptop whose screen hangs on the
@@ -1783,7 +1920,22 @@ What Spidy does:
   `+0x9c` re-create it). The stream's update (`0x2104400`) runs on the main
   thread before the follower's update; clearing the follower's `+0xc0` makes
   that update bind the new texture in the same frame. `stop()` puts the game's
-  size back and binds it.
+  size back and binds it. The panel's height follows the texture's shape
+  (`panelHeight`, `textureAspect`): on December 31 Windows had snapped the
+  window to 1276 x 1321, and the game's 16:9 model stretched what that window's
+  texture held. `vr_display.HeldWindow` puts such a window back.
+- **The headset's own layer** (STEADY HUD, on by default since January 1). The
+  panel's texture is copied with each eye pair and shown as an OpenXR quad where
+  the panel would hang, and the eyes leave the panel out. So its text keeps its
+  own pixels. The sign that there is something to copy is the later of the
+  texture's last barrier and its last draw (`hudDrawn`, `SpidyHudCapture` version
+  4): once the eyes stop drawing the panel its barriers stop too, and until
+  January 1 the layer then went stale after two seconds and the HUD blinked. Once
+  a second 90 of the panel's rows are read back (`lookRows`) to see whether
+  anything is on it; an empty one (the game hides most of its HUD in free roam)
+  is no gap: skip reason 8, `skipBlank`. Every 30 s 540 rows are read, for the
+  report's picture. An image of the layer is taken from the headset only when
+  there is a command list to fill it with (`hudLayerReady`).
 - **Second movie on the panel.** While the headset shows the eye views
   (immersive or flat; `eyesShown()` from `placeEyes` every frame), the render
   command draws the second movie into the panel's render target (stream
@@ -2048,7 +2200,13 @@ python tools\sim_headset.py picture opening    # both eyes, as reports\sim-heads
 ```
 
 `sim_headset.Headset()` moves the head and hands and holds sticks, grips and
-triggers from a script. Back up the saves first, and play on an empty profile: the
+triggers from a script. `take()` has the next frame written without a stall and
+`develop()` makes the pictures later, so a fight can be filmed (`shrink=4`: one
+pixel for the mean of sixteen). An eye's picture is not symmetric: straight ahead
+is at 62% of the left one's width and 40% of its height. The HUD layer is a file
+of its own, since it is no part of the eyes' pictures. A test that casts rays
+through the session's own batch ends that session ("Controller world rays").
+Back up the saves first, and play on an empty profile: the
 game saves over the one it has. Steam set to offline mode keeps the test saves out
 of its cloud. The game reads controllers only while its window is in front, so
 nothing else can use the PC meanwhile. In its menus a short tap of a stick is one
@@ -2108,6 +2266,8 @@ still requires a running game or headset.
 | `include/spidy/block_sound.hpp`, `include/spidy/web_block_sound.hpp`, `include/spidy/voice_pool.hpp`, `src/voice_pool.cpp` | The block sounds of Enemy types (a baton, a sword, a slayer, a shield; the long web's refused pull), embedded in the build, and a pool of voices (a thread of its own, opened as a sound needs one) that plays a few at once, where PlaySound cuts each sound at the next |
 | `src/punch.cpp`, `src/game_punch.cpp` | Punching: fists against characters, and the game's own melee damage for each punch |
 | `src/web_strike.cpp` | Fighting across the room: the web strike that flies the player to the thug a fist is thrown at, and the dive (`WebStrike::dive`), the player's own flight on course for the marked one that takes him the rest of the way feet first with a blow as hard as he was fast; the flow's count and finisher, how each blow is delivered (melee, or the kinetic blow that sends him flying), and the hit stop; `game_punch.cpp` runs it (the player's velocity in `game_punch::Player`), `game_swing.cpp` flies the player, `game_xr.cpp` slows the dive's last moment (`Moment::dive`) and kicks the legs out (`body::Targets::kick`) |
+| `include/spidy/blow_hand.hpp`, `include/spidy/blow_sign.hpp`, `include/spidy/sense_badge.hpp` | Where the drawn hand and the burst are as a blow lands; the called blow's sign; the badge of an attack about to land (pure; the two styles draw them in `web_visual.cpp` and `tech_marks.cpp`) |
+| `include/spidy/bystander.hpp` | Civilians, police and the street's crowd: whether a hand points at one |
 | `src/spider_sense.cpp`, `src/game_sense.cpp` | Spider-Sense: the game's own warnings of an attack about to land, read from the hero's `HeroDodgeManager` (`game_sense`), what each asks for, the counter a fist thrown at the attacker makes and the blow after it (`spider_sense`); `game_punch.cpp` runs it, `game_xr.cpp` tingles and draws the marks (`web_visual.cpp`'s `appendSense`, `appendSenseSight`) and dodges by moving (`MoveDodge`: the head's move in the tracking space out of a warned attack's way is the game's B, that way) and on a web (`WebDodge`: when a web carrying the player starts the game's own dodge, `game_dodge.cpp`) |
 | `src/impact_sound.cpp` | The headset's own blow sounds (BLOW SOUNDS: SPIDY, and GAME while the game's are not there) and a strike's rush, synthesized as WAVs in memory |
 | `src/game_sound.cpp`, `tools/probe_sound.py` | The game's own melee impact for Spidy's blows: the Melee Impact Event's five switches (where on him, how hard, the flow's count, in the air, a fist or a web strike) set on the one struck's sound sources (the player's when he has none) and its hit sound played on him, on the game's main thread; the BLOW SOUNDS row says whether (`SpidySoundMode`), `SpidySoundData` whether the game plays them (`live`) |
@@ -2141,10 +2301,13 @@ still requires a running game or headset.
 | `include/spidy/wall_roll.hpp`, `src/swing.cpp` (`climbInputs`) | Hand wall climbing: palms that hold the wall and pull, the two-grip roll of the view |
 | `include/spidy/flip_reprojection.hpp` | FLIP REPROJECTION: each eye pair's layer poses turned by the tracking space's turn in the world since it was rendered (`NativeEyeFrame::rigTurn` against this frame's), about the head, and the overlay's held things (hands, aims, phone, gadget wheel, calibration panel) turned back so they stay with it; `SpidyReprojectData` for the report's `flip_reprojection` |
 | `include/spidy/steady_hud.hpp` | STEADY HUD: the HUD panel as an OpenXR quad layer of its own (`XrRuntime::fillHud`/`hudQuad`), placed in the tracking space where `native_hud::Follow` holds it, as wide as the panel showed; the panel's texture copied with each eye pair (`native_gpu::wantHudLayer`/`latestHud`/`fillHudLayer`) and left out of the eyes while the layer shows (`native_hud::layered`) |
-| `include/spidy/hud_capture.hpp` | `SpidyHudCapture`, with STEADY HUD on (off, none of it runs): the panel texture's D3D12 resource as `native_hud` finds it, its state through the game's barriers, a snapshot every five seconds (the report's `<report>-hud` pictures) and STEADY HUD's copies and layer frames |
+| `include/spidy/hud_capture.hpp` | `SpidyHudCapture`, with STEADY HUD on (off, none of it runs): the panel texture's D3D12 resource as `native_hud` finds it, its state through the game's barriers, a look at 90 of its rows a second, a picture every 30 s (the report's `<report>-hud` pictures) and STEADY HUD's copies and layer frames |
+| `include/spidy/window_mirror.hpp`, `src/window_mirror.cpp` | The game's window while the headset is on: the left eye as the headset shows it, and the HUD's panel where that eye sees STEADY HUD's layer |
 | `include/spidy/realistic_flip.hpp`, `tests/realistic_flip_tests.cpp` | Realistic flips: spin from the webs' pull, a let-go swing and arm swings, drag, and the way back upright |
 | `src/native_hud.cpp`, `include/spidy/native_hud.hpp`, `tools/probe_hud.py` | The game's HUD in VR: its panel in front of the head, the second movie (markers, subtitles, prompts) on it, and its check in the game |
 | `src/native_rays.cpp`, `src/native_movement.cpp`, `src/game_swing.cpp` | Native world queries and collision-controlled swing requests; the rays that stand in for the player's body pass what it passes (`native_rays::meets`, his mover's collision profile) |
+| `include/spidy/ground_walk.hpp`, `src/native_steps.cpp` | QUICK WALK: the speed across the ground of a step on foot (pure; `native_movement.cpp` applies it) and the stick as the game gets it (`GameStick`); the view over uneven ground ([On foot](#on-foot)) |
+| `src/native_city.cpp`, `tools/probe_city.py` | The city ahead: fades for buildings that have just loaded, and how far out its tiles load |
 | `src/lab_world.cpp`, `apps/xr_lab.cpp` | Synthetic collision world and VR lab |
 | `tools/inspect_game.py`, `tools/discover_render_types.py` | Offline game research |
 | `src/game_observer.cpp`, `tools/observe_game.py` | Opt-in native camera callback diagnostic |

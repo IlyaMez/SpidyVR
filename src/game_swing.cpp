@@ -46,6 +46,18 @@ constexpr uint32_t motionLeaseMs = static_cast<uint32_t>(2000 * longestNativeSte
 static_assert(motionLeaseMs > 200 && motionLeaseMs <= 250, "the movement module takes leases up to 250 ms");
 Call startMotion{}, submitMotion{}, sampleMotion{}, stopMotion{}, retargetMotion{}, driveMotion{},
     sampleDriven{};
+// What the movement module says of the hero's steps; null from an older one.
+const native_movement::WalkData* heroSteps{};
+// The game has him standing, running or landing on the ground, by the class of his state.
+bool heroOnFeet() {
+    const volatile auto* d = heroSteps;
+    return d && d->status && d->stance != static_cast<uint32_t>(ground_walk::Stance::other);
+}
+// The game keeps him crawling where he is: a vent, a duct.
+bool heroKeptCrawling() {
+    const volatile auto* d = heroSteps;
+    return d && d->status && d->keptCrawling;
+}
 Config config;
 Command command;
 Swing solver;
@@ -195,6 +207,9 @@ uint64_t aimSerial{}, aimMadeMs{};
 std::atomic<uint32_t> noBlows{};
 std::atomic<bool> combatVisuals{true};
 std::atomic<bool> halfPunchDamage{};
+// The hands' web buttons, without the presses that are none of the webs'
+// (web_strike.hpp's WebPress).
+WebPress webPresses[2];
 // WEB TIE (Settings version 23): the web tie's gesture runs only with it on.
 std::atomic<bool> webTie{};
 // WEB ANGLE and WRIST SHOOTERS (web_aim.hpp): the line a hand's webs leave it
@@ -340,6 +355,11 @@ void fault(uint32_t error) {
     InterlockedIncrement64(&SpidySwingData.sequence);
     ReleaseSRWLockExclusive(&output);
 }
+// A free hand points at a civilian or an officer, and at nothing its web takes.
+bool atBystander(unsigned hand, const Pose& aim, const WorldQueries& world) {
+    return !solver.onStrand(static_cast<int>(hand)) && !game_grab::preview(hand, aim, world) &&
+           game_grab::bystander(aim.position, aim.orientation.rotate({0, 0, -1}), world);
+}
 // What a grip press would do now with each free hand (AimData): the grab's
 // pick first, as a press makes it, then the swing's shot from where the
 // player stands. Once per input command, while sampled.
@@ -362,6 +382,9 @@ void previewAims(const Command& c, const Input& in, const Body& player, const Wo
             aim = {static_cast<uint32_t>(kind), target->radius, target->position, {}};
             continue;
         }
+        // Nothing at a civilian or an officer: the press shoots nothing there.
+        if (game_grab::bystander(h.aim.position, h.aim.orientation.rotate({0, 0, -1}), world))
+            continue;
         // Web lines are in the webs' world (LineWorld): a web aimed at one holds there.
         const LineWorld webWorld(world, webLines);
         const auto shot = solver.shot(h.aim, player.position, webWorld);
@@ -515,6 +538,7 @@ void visit(const native_rays::QueryContext& world) {
         stepRunMs = runMs;
     if (worldIdentity && worldIdentity != world.identity()) {
         cancel();
+        game_punch::leaveFight();
         worldIdentity = world.identity();
         return;
     }
@@ -554,6 +578,18 @@ void visit(const native_rays::QueryContext& world) {
             in.hands[i].aim = forearm ? web_aim::shooterAim(in.hands[i].aim, i, shooters, turns.turns[i])
                                       : web_aim::shooterAim(in.hands[i].aim, i, shooters);
     }
+    // A web button that goes down as its hand throws a fist at an enemy closes
+    // the fist, and shoots no web until it is let go. Nor does one that goes
+    // down with the hand pointed at a civilian or an officer, unless something
+    // the webs do take is there (previewAims shows no mark either).
+    if (focused)
+        for (unsigned i = 0; i < 2; ++i) {
+            auto& h = in.hands[i];
+            h.grip = webPresses[i].webs(h.grip, game_punch::running() && game_punch::fist(i),
+                                        webPresses[i].presses(h.grip) && h.tracked && atBystander(i, h.aim, world));
+        }
+    else
+        webPresses[0] = webPresses[1] = {};
     const auto controllerAims = [&](Input with) {
         for (int i = 0; i < 2; ++i)
             with.hands[i].aim = controllerAim[i];
@@ -564,7 +600,12 @@ void visit(const native_rays::QueryContext& world) {
     const bool supported = focused && !owned && motion.grounded &&
         (motion.status == 1 || motion.status == 2) && !(motion.moverFlags & 0x80000000u) &&
         finite(currentUp) && length(currentUp) > .9995f;
-    const bool nativeFloor = supported && currentUp.y > .866f &&
+    // On his feet, by the game's own state for him: standing, running, landing.
+    // Its crawl flag is on there too for the first .35 s of every run, and by
+    // the flag alone he crawled in a vent for as long (December 31): no mount
+    // at a wall, and the game's run button held back until after it.
+    const bool onFeet = heroOnFeet();
+    const bool nativeFloor = supported && currentUp.y > .866f && !onFeet &&
         (motion.moverFlags & 1u) && !(motion.moverFlags & 0x80u);
     Vec3 crawlNormal = nativeFloor ? Vec3{0, 1, 0} : Vec3{};
     Vec3 crawlPoint = at;
@@ -616,6 +657,8 @@ void visit(const native_rays::QueryContext& world) {
         SpidySwingData.position = at;
         SpidySwingData.velocity = fresh ? motion.achievedVelocity : Vec3{};
         SpidySwingData.wall = static_cast<uint32_t>(nativeFloor ? Surface::floor : Surface::game);
+        SpidySwingData.duct = 1;
+        SpidySwingData.kept = heroKeptCrawling();
         SpidySwingData.wallNormal = crawlNormal;
         SpidySwingData.wallDistance = std::max(0.f, dot(at - crawlPoint, crawlNormal));
         InterlockedIncrement64(&SpidySwingData.sequence);
@@ -1041,8 +1084,9 @@ void visit(const native_rays::QueryContext& world) {
         crawlDistance = std::max(0.f, dot(at - crawlPoint, crawl));
         solver.supportSurface(crawl, crawlPoint);
     }
-    const bool floorCrawl = !owned && length(crawl) < .5f && motion.grounded && (motion.moverFlags & 0x1u) &&
-                            !(motion.moverFlags & 0x80u) && finite(actorUp) && actorUp.y > .866f;
+    const bool floorCrawl = !owned && !onFeet && length(crawl) < .5f && motion.grounded &&
+                            (motion.moverFlags & 0x1u) && !(motion.moverFlags & 0x80u) && finite(actorUp) &&
+                            actorUp.y > .866f;
     // Crawled along a floor, the player is in a vent or a duct, and the game
     // keeps him through it - its shafts' walls included - until he stands on
     // his feet or the swing has him in the air: no mount there.
@@ -1504,6 +1548,9 @@ void visit(const native_rays::QueryContext& world) {
                                    : floorCrawl          ? Surface::floor
                                                          : Surface::none);
     d.wallNormal = wall.on && drive ? wall.normal : floorCrawl ? actorUp : crawl;
+    // Its wall flag alone while it turns him round a shaft's edge.
+    d.duct = ventMode && !owned && (floorCrawl || length(crawl) > .5f || (motion.moverFlags & 0x80u));
+    d.kept = heroKeptCrawling();
     // The game offers its interactions there as on its own crawl, the hero
     // crawling where the view stands him: on the wall's face under his feet.
     game_offers::hold(config.record, d.wall == static_cast<uint32_t>(Surface::wall),
@@ -1561,6 +1608,12 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidySwingStart(void* input) {
             result = 1002;
             break;
         }
+        // Optional: what the hero's steps are (heroOnFeet).
+        heroSteps = reinterpret_cast<const native_movement::WalkData*>(GetProcAddress(module, "SpidyMotionWalkData"));
+        if (const native_movement::WalkData expected;
+            heroSteps && (heroSteps->magic != expected.magic || heroSteps->version != expected.version ||
+                          heroSteps->bytes != expected.bytes))
+            heroSteps = nullptr;
         // Optional: a movement module without them cannot move bots on a web.
         driveMotion = reinterpret_cast<Call>(GetProcAddress(module, "SpidyMotionDrive"));
         sampleDriven = reinterpret_cast<Call>(GetProcAddress(module, "SpidyMotionDrivenSample"));
@@ -1649,6 +1702,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidySwingRetarget(void* input) {
     } else {
         AcquireSRWLockExclusive(&simulation);
         cancel();
+        game_punch::leaveFight();
         initialized = false;
         lastStep = worldIdentity = predictedStep = 0;
         native_movement::Config motion;
@@ -1704,7 +1758,8 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidySwingSettings(void* input) {
          header[2] != settingsBytesV21 && header[2] != settingsBytesV22 && header[2] != settingsBytesV23 &&
          header[2] != settingsBytesV24 && header[2] != settingsBytesV25 && header[2] != settingsBytesV26 &&
          header[2] != settingsBytesV27 && header[2] != settingsBytesV28 && header[2] != settingsBytesV29 &&
-         header[2] != settingsBytesV30 && header[2] != settingsBytesV31 && header[2] != sizeof(s)) ||
+         header[2] != settingsBytesV30 && header[2] != settingsBytesV31 && header[2] != settingsBytesV32 &&
+         header[2] != sizeof(s)) ||
         !copy(&s, input, header[2]) || !validSettings(s))
         return 2001;
     AcquireSRWLockExclusive(&lifecycle);
@@ -1751,6 +1806,8 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidySwingSettings(void* input) {
             game_grab::tieArmed(false);
         }
         game_grab::allowTies(tiesOn);
+        const bool weaponsToo = s.version >= 33 && s.weaponPull != 0;
+        game_grab::allowWeapons(weaponsToo);
         solver.allowAirSlingshot(s.version >= 24 && s.airSlingshot != 0);
         solver.allowMomentumLeap(s.version >= 26 && s.momentumLeap != 0);
         solver.allowSoftLanding(s.version >= 27 && s.softLanding != 0);
@@ -1798,6 +1855,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI SpidySwingSettings(void* input) {
                                       reinterpret_cast<game_grab::Call>(sampleDriven), config.grabKinds);
         }
         game_grab::allow(s.grab != 0);
+        game_grab::allowWeapons(weaponsToo); // a start just now left them off
         ReleaseSRWLockExclusive(&simulation);
     }
     ReleaseSRWLockExclusive(&lifecycle);

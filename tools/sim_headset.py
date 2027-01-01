@@ -26,10 +26,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 MANIFEST = ROOT/'build/windows-ninja/spidy_sim_headset.json'
 OUTPUT = ROOT/'reports/sim-headset'
 MAPPING = 'Local\\SpidySimHeadset'
-MAGIC, VERSION = 0x48535053, 1
-INPUT_BYTES, OUTPUT_BYTES = 432, 152
+MAGIC, VERSION = 0x48535053, 3
+INPUT_BYTES, OUTPUT_BYTES = 440, 240
 HEAD, HANDS, HAND_BYTES, BUTTONS = 24, 52, 52, 156
-FOCUSED, RECENTERS, PICTURES, PICTURE_PATH = 160, 164, 168, 172
+FOCUSED, RECENTERS, PICTURES, PICTURE_PATH, PICTURE_SHRINK = 160, 164, 168, 172, 432
 TRIGGER, SQUEEZE, STICK, STICK_CLICK, TRACKED = 28, 32, 36, 44, 48
 FACE = {'a': 1, 'b': 2, 'x': 4, 'y': 8, 'menu': 16}
 LAYERS = {1: 'eyes', 2: 'screen', 4: 'hud'}
@@ -60,21 +60,69 @@ def pointing(yaw=0, pitch=0, roll=0):
     return times(times(turn((0, 1, 0), yaw), turn((1, 0, 0), pitch)), times(turn((0, 0, 1), roll), ahead))
 
 
-def save_png(path, width, height, rgba, shrink=1):
-    """RGBA rows as an opaque PNG, every `shrink`-th pixel of them (no imaging package: a clone has none)."""
+def save_png(path, width, height, rgba):
+    """RGBA rows as an opaque PNG (no imaging package: a clone has none)."""
     rows = []
-    for y in range(0, height-shrink+1, shrink):
+    for y in range(height):
         line = rgba[y*width*4:(y+1)*width*4]
-        rgb = bytearray(len(range(0, width, shrink))*3)
+        rgb = bytearray(width*3)
         for c in range(3):
-            rgb[c::3] = line[c::4*shrink]
+            rgb[c::3] = line[c::4]
         rows.append(b'\0'+bytes(rgb))
 
     def chunk(name, payload):
         return struct.pack('>I', len(payload))+name+payload+struct.pack('>I', zlib.crc32(name+payload))
-    size = struct.pack('>2I5B', len(range(0, width, shrink)), len(rows), 8, 2, 0, 0, 0)
+    size = struct.pack('>2I5B', width, height, 8, 2, 0, 0, 0)
     pathlib.Path(path).write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR', size) +
                                    chunk(b'IDAT', zlib.compress(b''.join(rows), 3))+chunk(b'IEND', b''))
+
+
+def turned(q):
+    """The three columns of a quaternion's rotation."""
+    x, y, z, w = q
+    return ((1-2*(y*y+z*z), 2*(x*y+w*z), 2*(x*z-w*y)),
+            (2*(x*y-w*z), 1-2*(x*x+z*z), 2*(y*z+w*x)),
+            (2*(x*z+w*y), 2*(y*z-w*x), 1-2*(x*x+y*y)))
+
+
+def lay_over(eye, width, height, view, layer, layer_width, layer_height, quad):
+    """Lays a layer over an eye's RGBA picture as a headset does: in linear light, the layer's colour already
+    multiplied by its cover."""
+    linear = [c/255/12.92 if c < 11 else ((c/255+.055)/1.055)**2.4 for c in range(256)]
+    shown = bytes(round(255*(v*12.92 if v < .0031308 else 1.055*v**(1/2.4)-.055)) for v in (n/8191 for n in range(8192)))
+    axes = turned(quad['orientation'])
+
+    def inside(v):
+        """A direction as the layer's own axes see it."""
+        return [sum(a*b for a, b in zip(axis, v)) for axis in axes]
+    right, up, back = map(inside, turned(view['orientation']))
+    ox, oy, oz = inside([a-b for a, b in zip(view['position'], quad['position'])])
+    left, right_edge, top, bottom = map(math.tan, view['fov'])
+    across, down = layer_width/quad['size'][0], layer_height/quad['size'][1]
+    for py in range(height):
+        ty = top+(py+.5)/height*(bottom-top)
+        bx, by, bz = (u*ty-b for u, b in zip(up, back))
+        for px in range(width):
+            tx = left+(px+.5)/width*(right_edge-left)
+            dz = bz+right[2]*tx
+            if dz >= -1e-6:
+                continue
+            t = -oz/dz
+            x = (ox+t*(bx+right[0]*tx))*across+layer_width/2-.5
+            y = layer_height/2-.5-(oy+t*(by+right[1]*tx))*down
+            if t <= 0 or not (0 <= x < layer_width-1 and 0 <= y < layer_height-1):
+                continue
+            at = (int(y)*layer_width+int(x))*4
+            under = at+layer_width*4
+            if not (layer[at+3] or layer[at+7] or layer[under+3] or layer[under+7]):
+                continue
+            fx, fy = x % 1, y % 1
+            parts = ((at, (1-fx)*(1-fy)), (at+4, fx*(1-fy)), (under, (1-fx)*fy), (under+4, fx*fy))
+            clear = 1-sum(layer[p+3]*w for p, w in parts)/255
+            to = (py*width+px)*4
+            for c in range(3):
+                value = linear[eye[to+c]]*clear+sum(linear[layer[p+c]]*w for p, w in parts)
+                eye[to+c] = shown[min(8191, int(value*8191+.5))]
 
 
 class Headset:
@@ -164,44 +212,69 @@ class Headset:
         view = struct.unpack_from('<7f', raw, 68)
         fov = struct.unpack_from('<4f', raw, 96)
         screen = struct.unpack_from('<9f', raw, 112)
+        right, right_fov = struct.unpack_from('<7f', raw, 148), struct.unpack_from('<4f', raw, 176)
+        hud = struct.unpack_from('<9f', raw, 192)
+        taken = struct.unpack_from('<I', raw, 228)[0]
         return dict(session=bool(sessions), state=STATES.get(state, state), frames=frames, submitted=submitted, late=late,
-                    shows=[name for bit, name in LAYERS.items() if layers & bit], pictures=done, picture_result=result,
+                    shows=[name for bit, name in LAYERS.items() if layers & bit], pictures=done, pictures_taken=taken,
+                    picture_result=result,
                     haptics=haptics[:2], haptic_strength=haptics[2:4], haptic_seconds=haptics[4:6],
                     left_view=dict(position=view[:3], orientation=view[3:]), fov=fov,
-                    screen=dict(position=screen[:3], orientation=screen[3:7], size=screen[7:]))
+                    right_view=dict(position=right[:3], orientation=right[3:]), right_fov=right_fov,
+                    screen=dict(position=screen[:3], orientation=screen[3:7], size=screen[7:]),
+                    hud=dict(position=hud[:3], orientation=hud[3:7], size=hud[7:]))
 
     def shows(self):
         return self.state()['shows']
 
-    def picture(self, stem, timeout=5, shrink=1, eyes=(0, 1)):
-        """The `eyes`' images of the next frame handed in, as PNG files `stem`-0.png and -1.png; `shrink` keeps
-        every so many pixels a side."""
+    def take(self, stem, shrink=1, timeout=5):
+        """Copies the next frame handed in, without holding the session up, and returns what `develop` makes PNG
+        files of. Each pixel is the mean of `shrink` a side."""
         stem = pathlib.Path(stem).resolve()
         stem.parent.mkdir(parents=True, exist_ok=True)
         path = str(stem).encode()
         if len(path) > 255:
             raise ValueError(f'Picture path too long: {stem}')
         self.memory[PICTURE_PATH:PICTURE_PATH+260] = path.ljust(260, b'\0')
+        struct.pack_into('<I', self.memory, PICTURE_SHRINK, shrink)
         asked = struct.unpack_from('<I', self.memory, PICTURES)[0]+1
         struct.pack_into('<I', self.memory, PICTURES, asked)
+        self._until('pictures_taken', asked, timeout)
+        return dict(self.state(), asked=asked, stem=stem)
+
+    def _until(self, counter, value, timeout):
         end = time.monotonic()+timeout
-        while self.state()['pictures'] != asked:
+        while (self.state()[counter]-value) % (1 << 32) >= 1 << 31:
             if time.monotonic() > end:
                 raise TimeoutError('The session handed in no frame for the picture')
-            time.sleep(.01)
+            time.sleep(.002)
+
+    def develop(self, taken, eyes=(0, 1), hud=True, timeout=10):
+        """The `eyes`' images of a picture taken, as PNG files `stem`-0.png and -1.png. A HUD on a layer of its own
+        (STEADY HUD) lies over them, unless not `hud`."""
+        self._until('pictures', taken['asked'], timeout)
         if result := self.state()['picture_result']:
             raise RuntimeError(f'Picture failed: {result:#x}')
-        files = []
-        for eye in (0, 1):
-            raw = pathlib.Path(f'{stem}.{eye}')
-            data = raw.read_bytes()
-            raw.unlink()
-            if eye not in eyes:
-                continue
-            _, width, height, _ = struct.unpack_from('<4I', data)
+        stem, images, files = taken['stem'], {}, []
+        for image in (0, 1, 2):
+            raw = pathlib.Path(f'{stem}.{image}')
+            if raw.exists():
+                data = bytearray(raw.read_bytes())
+                raw.unlink()
+                images[image] = (memoryview(data)[16:], *struct.unpack_from('<4I', data)[1:3])
+        for eye in eyes:
+            image, width, height = images[eye]
+            if hud and 2 in images:
+                side = 'right' if eye else 'left'
+                view = dict(taken[side+'_view'], fov=taken['right_fov' if eye else 'fov'])
+                lay_over(image, width, height, view, *images[2], taken['hud'])
             files.append(stem.with_name(f'{stem.name}-{eye}.png'))
-            save_png(files[-1], width, height, memoryview(data)[16:], shrink)
+            save_png(files[-1], width, height, image)
         return files
+
+    def picture(self, stem, timeout=5, shrink=1, eyes=(0, 1), hud=True):
+        """The next frame handed in, as `develop`'s PNG files."""
+        return self.develop(self.take(stem, shrink, timeout), eyes, hud)
 
 
 def main():
@@ -222,7 +295,7 @@ def main():
     head.add_argument('--height', type=float, default=1.7)
     picture = commands.add_parser('picture')
     picture.add_argument('name')
-    picture.add_argument('--shrink', type=int, default=1, help='keep every so many pixels a side')
+    picture.add_argument('--shrink', type=int, default=1, help='make one of every so many pixels a side')
     picture.add_argument('--left', action='store_true', help='the left eye only')
     commands.add_parser('rest')
     args = parser.parse_args()

@@ -115,6 +115,7 @@ inline constexpr ProfileSetting profileSettings[] = {
     tabOnly("ui_style", Item::uiStyle, 0, 1, &Values::uiStyle),
     tabOnly("combat_visuals", Item::combatVisuals, &Values::combatVisuals),
     tabOnly("near_clip_mm", Item::nearClip, 10, 100, &Values::nearClipMm),
+    tabOnly("quick_walk", Item::quickWalk, &Values::quickWalk),
     tabOnly("seated", Item::seated, &Values::seated),
     launcherOption("flips", Item::flips, &SessionOptions::flips),
     tabOnly("controlled_flips", Item::controlledFlips, &Values::controlledFlips),
@@ -127,6 +128,7 @@ inline constexpr ProfileSetting profileSettings[] = {
     // Enemy types: the enemies that block in the base game block base attacks until they are webbed or
     // stunned; off, nobody guards. A profile from before it leaves the setting as it is.
     tabOnly("enemy_types", Item::enemyTypes, &Values::enemyTypes),
+    tabOnly("weapon_pull", Item::weaponPull, &Values::weaponPull),
     tabOnly("web_tie", Item::webTie, &Values::webTie),
     tabOnly("native_run", Item::nativeRun, &Values::nativeRun),
     tabOnly("air_slingshot", Item::airSlingshot, &Values::airSlingshot),

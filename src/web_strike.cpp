@@ -28,6 +28,9 @@ WebStrike::WebStrike(WebStrikeConfig c) : config_(c) {
         c.maxDistance <= c.minDistance || bad(c.chest) || bad(c.freeSeconds) || bad(c.rearmSpeed) ||
         c.rearmSpeed >= c.minSpeed || !(c.weakSpeed > c.rearmSpeed && c.weakSpeed <= c.minSpeed) ||
         bad(c.weakReach) || bad(c.verdict) || bad(c.standOff) || bad(c.middle) || bad(c.speed) || c.speed == 0 ||
+        !(c.swingSpeed >= c.minSpeed && std::isfinite(c.swingSpeed)) || bad(c.swingReach) || bad(c.swingCross) ||
+        bad(c.swingTravel) || !(c.fistSpeed >= c.minSpeed && std::isfinite(c.fistSpeed)) || bad(c.fistReach) ||
+        bad(c.fistHold) || bad(c.calledBack) || c.calledBack > 1 ||
         bad(c.minSeconds) || bad(c.arrive) || c.arrive == 0 || bad(c.grace) || bad(c.reach) || bad(c.hang) ||
         bad(c.maxHang) || bad(c.minStrength) || c.minStrength > 1 || bad(c.pause) || bad(c.sustain) ||
         bad(c.pressSeconds) || bad(c.stall) || c.stall == 0 || bad(c.liftOff) || bad(c.maxWait) ||
@@ -58,7 +61,7 @@ std::optional<WebStrike::Opening> WebStrike::dive(Vec3 velocity, bool grounded, 
         const float along = dot(to, way), distance = length(to);
         const float miss = length(to - way * along);
         if (along <= 0 || distance > config_.diveReach || along / speed > config_.diveTime ||
-            miss > config_.diveMiss + std::max(0.f, t.radius - .3f) || !inSight(world, head, t.middle()))
+            miss > config_.diveMiss + std::max(0.f, t.radius - .3f) || !inSight(world, head, t.heart()))
             return std::nullopt;
         phase_ = Phase::Flying;
         hand_ = diveHand;
@@ -96,6 +99,7 @@ void WebStrike::hangOn(bool grounded, float seconds) {
     if (phase_ == Phase::Idle)
         sinceStep_ = 0;
     phase_ = Phase::Hanging;
+    stands_ = false;
     hangLeft_ = std::max(config_.hang, std::isfinite(seconds) ? seconds : 0.f);
 }
 Vec3 WebStrike::stop(Vec3 feet, const FightTarget& t) {
@@ -141,6 +145,9 @@ std::optional<WebStrike::Opening> WebStrike::open(float seconds, const std::arra
         auto& answered = answered_[static_cast<size_t>(i)];
         auto& thrownAt = thrownAt_[static_cast<size_t>(i)];
         auto& waiting = waiting_[static_cast<size_t>(i)];
+        auto& swept = swept_[static_cast<size_t>(i)];
+        auto& fistFor = fistFor_[static_cast<size_t>(i)];
+        fistFor = std::max(fistFor - dt, 0.f);
         const auto count = [&] {
             if (waiting != Refusal::none) {
                 ++refused_[static_cast<size_t>(waiting)];
@@ -151,7 +158,7 @@ std::optional<WebStrike::Opening> WebStrike::open(float seconds, const std::arra
         if ((waitedFor_[static_cast<size_t>(i)] += dt) >= config_.verdict)
             count();
         if (!f.tracked || !finite(f.position) || !finite(f.velocity)) {
-            freeFor = thrownFor = thrownAt = 0;
+            freeFor = thrownFor = thrownAt = swept = fistFor = 0;
             armed = true;
             passed = answered = false;
             came = Refusal::none;
@@ -177,27 +184,57 @@ std::optional<WebStrike::Opening> WebStrike::open(float seconds, const std::arra
             }
             came = Refusal::none;
             answered = false;
-            thrownAt = 0;
+            thrownAt = swept = 0;
         }
+        swept += speed * dt;
+        // The strike in flight hits as hard as its fist went at its fastest.
+        if (phase_ == Phase::Flying && hand_ == i && !armed && elapsed_ < .25f)
+            fistSpeed_ = std::max(fistSpeed_, speed);
         const Vec3 way = speed > 0 ? f.velocity / speed : Vec3{};
         // Thrown out from the player; or, with an enemy marked, swung the way
         // the flow calls: a hook, an uppercut and a blow down go across.
         const bool outward = dot(way, normalized(f.position - neck)) >= config_.outward;
         const bool vertical =
             wish.freeDirections && verticalBlow(Punches{}.blow(way, speed), false) != CueWay::None;
-        const bool swung =
-            wished && (vertical || (length(calledWay) > .5f && dot(way, calledWay) >= config_.calledAim));
-        const bool thrown = finiteBody && speed >= config_.minSpeed && (outward || swung);
-        thrownFor = thrown ? thrownFor + dt : 0.f;
-        const auto reached = [&](Refusal r) { came = std::max(came, r); };
+        const bool cued = wished && length(calledWay) > .5f && dot(way, calledWay) >= config_.calledAim;
+        const bool swung = cued || (wished && vertical);
         const bool held = f.holds != 0;
+        // The marked enemy, how far he is, and whether the fist crosses the
+        // line to him: swung at him, called or not.
+        const FightTarget* mark{};
+        for (const auto& t : targets)
+            if (wished && t.id == wish.target && finite(t.feet))
+                mark = &t;
+        const Vec3 toMark = mark ? mark->heart() - neck : Vec3{};
+        const float markAt = mark ? length(mark->middle() - chest) : 0.f;
+        const Vec3 flat{toMark.x, 0, toMark.z};
+        const Vec3 level = length(flat) > .2f ? normalized(flat) : normalized(toMark);
+        // Drawn back from him, level: a fist cocked, a yank.
+        const bool back = mark && dot(way, level) < -config_.calledBack;
+        bool crossing{};
+        if (finiteBody && mark && !held && !back && speed >= config_.swingSpeed && swept >= config_.swingTravel &&
+            markAt <= config_.swingReach) {
+            const Vec3 line = normalized(toMark), out = f.position - neck;
+            const float along = dot(out, line);
+            crossing = along >= .15f && along <= length(toMark) + .3f &&
+                       length(out - line * along) <= config_.swingCross;
+        }
+        const bool thrown = finiteBody && speed >= config_.minSpeed && (outward || swung || crossing);
+        thrownFor = thrown ? thrownFor + dt : 0.f;
+        // Thrown at him, fast and near enough: its button closes the fist.
+        const bool fist = mark && !held && markAt <= config_.fistReach && speed >= config_.fistSpeed && !back &&
+                          (crossing || swung ||
+                           (outward && dot(way, normalized(mark->heart() - f.position)) >= config_.aim));
+        if (fist)
+            fistFor = config_.fistHold;
+        const auto reached = [&](Refusal r) { came = std::max(came, r); };
         const bool meant = finiteBody && (wished || held) && speed >= config_.weakSpeed;
         if (!thrown || thrownFor < config_.sustain) {
             // Drawn back (a fist cocked, a yank) it is no try at him.
             if (meant && !swung)
                 for (const auto& t : targets)
                     if (t.id == (held ? f.holds : wish.target)) {
-                        const float pointing = dot(way, normalized(t.middle() - f.position));
+                        const float pointing = dot(way, normalized(t.heart() - f.position));
                         if (outward && pointing >= config_.markedAim) {
                             if ((thrownAt += speed * dt) >= config_.weakReach)
                                 reached(Refusal::weak);
@@ -212,12 +249,13 @@ std::optional<WebStrike::Opening> WebStrike::open(float seconds, const std::arra
                 reached(Refusal::cooldown);
             continue;
         }
-        if (!held && (freeFor < config_.freeSeconds || sincePress < config_.pressSeconds)) {
+        if (!held && (freeFor < config_.freeSeconds || (sincePress < config_.pressSeconds && !fist))) {
             if (fight)
                 reached(Refusal::webHand);
             continue;
         }
-        if (targets.empty() && wish.fight)
+        const bool looksAway = !held && !wished && wish.reach > 0;
+        if (wish.fight && (targets.empty() || looksAway))
             reached(Refusal::unmarked);
         bool found{}, other{};
         for (const auto& t : targets) {
@@ -225,21 +263,27 @@ std::optional<WebStrike::Opening> WebStrike::open(float seconds, const std::arra
                 continue;
             const Vec3 middle = t.middle();
             const float distance = length(middle - chest);
-            const bool near = distance >= config_.minDistance && distance <= config_.maxDistance;
-            const float pointing = dot(way, normalized(middle - f.position));
-            // The marked enemy takes a fist thrown his way, or one swung the
-            // called way that does not go away from him; anyone else, like
-            // the enemy the hand's own web holds, a fist thrown at him.
+            // An unmarked fist takes nobody across the room (StrikeWish::reach).
+            const float most = looksAway ? std::min(wish.reach, config_.maxDistance) : config_.maxDistance;
+            const bool near = distance >= config_.minDistance && distance <= most;
+            const float pointing = dot(way, normalized(t.heart() - f.position));
+            // The marked enemy takes a fist thrown his way, one swung the
+            // called way that is not drawn back from him, or one swung across
+            // the line to him; anyone else, like the enemy the hand's own web
+            // holds, a fist thrown at him.
             const bool his = !held && wished && t.id == wish.target;
-            const bool called = his && swung && pointing >= config_.calledToward;
+            // (An uncalled one, up or down, goes toward him all the same.)
+            const bool called = his && !back &&
+                                (cued || (swung && std::max(pointing, dot(way, level)) >= config_.calledToward));
             const bool aimed = held  ? pointing >= config_.heldAim
-                               : his ? called || (outward && pointing >= config_.markedAim)
+                               : his ? called || crossing || (outward && pointing >= config_.markedAim)
                                      : outward && pointing >= config_.aim;
             // The one he had in mind: the marked enemy, or his web's; with
             // nobody marked, any of them. A hand drawn back meant nobody.
-            if ((his || held || !wished) && pointing >= config_.calledToward)
+            if ((his || held || (!wished && !looksAway)) &&
+                (pointing >= config_.calledToward || called || crossing))
                 reached(!aimed ? Refusal::aside : !near ? Refusal::range : Refusal::sight);
-            if (!aimed || !near || !inSight(world, head, middle))
+            if (!aimed || !near || !inSight(world, head, t.heart()))
                 continue;
             // With an enemy marked the strike is his alone.
             if (!held && wished && !his) {
@@ -284,7 +328,7 @@ WebStrike::Step WebStrike::step(float seconds, Vec3 feet, bool grounded, const F
     if (phase_ == Phase::Hanging) {
         hangLeft_ -= dt;
         hung_ += dt;
-        if (grounded || hangLeft_ <= 0 || hung_ >= config_.maxHang) {
+        if ((grounded && !stands_) || hangLeft_ <= 0 || hung_ >= config_.maxHang) {
             phase_ = Phase::Idle;
             return {};
         }
@@ -298,10 +342,12 @@ WebStrike::Step WebStrike::step(float seconds, Vec3 feet, bool grounded, const F
         Step s;
         s.landed = landed;
         s.missed = !landed;
-        // Off the ground the player stays where the blow landed for a moment.
-        if (landed && !grounded && hung_ < config_.maxHang) {
+        // The player stays where the blow landed for a moment: off the ground
+        // he hangs there, on it the flight comes to a stand.
+        if (landed && (grounded || hung_ < config_.maxHang)) {
             phase_ = Phase::Hanging;
-            hangLeft_ = config_.hang;
+            stands_ = grounded;
+            hangLeft_ = grounded ? config_.stand : config_.hang;
             s.drive = true;
         }
         return s;
@@ -326,6 +372,25 @@ WebStrike::Step WebStrike::step(float seconds, Vec3 feet, bool grounded, const F
 }
 float speedOf(const PunchConfig& c, float strength) {
     return c.minSpeed + std::clamp(strength, 0.f, 1.f) * (c.fullSpeed - c.minSpeed);
+}
+
+namespace {
+// The web grab's own press and release (WebGrab::claim).
+constexpr float pressDown = .65f, pressUp = .35f;
+} // namespace
+bool WebPress::presses(float button) const {
+    return !pressed_ && std::isfinite(button) && button > pressDown;
+}
+float WebPress::webs(float button, bool throwing, bool bystander) {
+    const float value = std::isfinite(button) ? button : 0.f;
+    if (value <= pressUp) {
+        fist_ = spared_ = false;
+    } else if (presses(button)) {
+        fist_ = throwing;
+        spared_ = bystander && !throwing;
+    }
+    pressed_ = value > (pressed_ ? pressUp : pressDown);
+    return fist_ || spared_ ? 0.f : button;
 }
 
 Flow::Flow(FlowConfig c) : config_(c) {
@@ -396,50 +461,78 @@ void Cues::clear() {
     last_ = CueWay::None;
 }
 
+float asideOf(Vec3 eye, Vec3 line, const FightTarget& t) {
+    // From his feet to the top of his head as he stands or crouches; from the
+    // legs to the head of one who lies there or flies.
+    Vec3 low = t.feet, high = t.feet + Vec3{0, t.height, 0};
+    if (t.posed && (t.airborne || t.down())) {
+        low = t.pelvis - (t.chest - t.pelvis);
+        high = t.head;
+    } else if (t.posed) {
+        high = t.head;
+    }
+    float least = 4;
+    constexpr int parts = 8;
+    for (int i = 0; i <= parts; ++i) {
+        const Vec3 to = low + (high - low) * (static_cast<float>(i) / parts) - eye;
+        const float distance = length(to);
+        if (!(distance > .05f))
+            return 0;
+        const float off = std::acos(std::clamp(dot(to / distance, line), -1.f, 1.f)) -
+                          std::asin(std::clamp(t.radius / distance, 0.f, 1.f));
+        least = std::min(least, off);
+    }
+    return std::max(least, 0.f);
+}
 Lock::Lock(LockConfig config) : config_(config) {}
 std::uint64_t Lock::update(float seconds, Vec3 head, Vec3 look, std::span<const FightTarget> enemies) {
     const float dt = real(seconds);
     since_ += dt;
     const bool sees = finite(head) && finite(look) && length(look) > .5f;
     const Vec3 line = sees ? normalized(look) : Vec3{};
-    // How near the line of sight each is (a cosine): the nearest in reach,
-    // and the one the mark is on.
-    std::uint64_t best{};
-    float bestScore = -2, bestAlong = -2, keptScore = -2, keptAlong = -2;
+    // How each lies to the look: the one it takes, and the one the mark is on.
+    struct Seen {
+        std::uint64_t id{};
+        float cost = 1e9f, off = 4, distance = 1e9f;
+        bool close{}, down{};
+    };
+    Seen best, kept;
     bool present{};
+    const Vec3 chest = head - Vec3{0, .45f, 0};
     for (const auto& e : enemies) {
         const bool mine = target_ && e.id == target_;
         present |= mine;
-        const Vec3 to = e.middle() - head;
-        const float distance = length(to);
-        if (!sees || !(distance >= .05f))
+        if (!sees || !finite(e.feet) || !finite(e.middle()))
             continue;
-        const float along = dot(to / distance, line);
+        Seen s{e.id};
+        s.distance = length(e.middle() - chest);
+        s.off = asideOf(head, line, e);
+        s.close = s.distance <= config_.close;
+        s.down = e.down();
+        if (s.distance <= config_.reach && s.off <= (s.close ? config_.closeCone : config_.cone))
+            s.cost = s.off + s.distance * config_.farther + (s.down ? config_.low : 0.f) -
+                     (s.close && !s.down ? config_.first : 0.f);
         if (mine)
-            keptAlong = along;
-        if (distance > config_.reach || along < config_.cone)
-            continue;
-        const float score = along - distance * .004f;
-        if (mine)
-            keptScore = score;
-        if (score > bestScore) {
-            bestScore = score;
-            bestAlong = along;
-            best = e.id;
-        }
+            kept = s;
+        if (s.cost < best.cost)
+            best = s;
     }
+    const bool other = best.id && best.id != target_;
     // He is down or gone, or left alone: a look marks again.
     if (locked_ && (!present || since_ > config_.idle))
         locked_ = false;
     if (locked_) {
-        const bool turned = best && best != target_ && bestAlong >= config_.square && keptAlong < config_.aside;
-        away_ = turned ? away_ + dt : 0.f;
-        if (away_ < config_.dwell)
+        const bool turned = other && best.off <= config_.square && kept.off > config_.aside;
+        const bool crowded = other && best.close && !best.down && kept.distance >= config_.apart;
+        const bool fallen = other && kept.down && !best.down && best.off <= config_.square &&
+                            best.cost + config_.nearer < kept.cost;
+        away_ = turned || crowded || fallen ? away_ + dt : 0.f;
+        if (away_ < (crowded ? config_.crowded : config_.dwell))
             return target_;
         locked_ = false;
     }
     away_ = 0;
-    target_ = keptScore > -2 && keptScore + config_.nearer >= bestScore ? target_ : best;
+    target_ = kept.cost < 1e8f && kept.cost - config_.nearer <= best.cost ? target_ : best.id;
     return target_;
 }
 void Lock::take(std::uint64_t id) {
@@ -521,26 +614,89 @@ Delivery deliver(const PunchEvent& blow, bool targetAirborne, int count, const F
         d.damage *= .5f;
     return d;
 }
+bool knocksOut(Delivery& d, const PunchEvent& blow, float health, float scale, float flung,
+               const DeliveryConfig& c) {
+    if (!std::isfinite(health) || health <= 0 || !std::isfinite(scale) || scale <= 0 ||
+        !(d.damage * scale >= health) || (!d.fly && d.knockback == Knockback::Knockdown))
+        return false;
+    if (!std::isfinite(flung) || flung <= 0)
+        flung = scale;
+    if (!d.fly) {
+        Vec3 level{blow.direction.x, 0, blow.direction.z};
+        level = length(level) > .05f ? normalized(level) : Vec3{};
+        const float strength = std::isfinite(blow.strength) ? std::clamp(blow.strength, 0.f, 1.f) : 0.f;
+        d.kind = BlowKind::Heavy;
+        d.kinetic = d.fly = true;
+        d.knockback = Knockback::FlyBack;
+        d.velocity = level * (c.lastSpeed + (c.lastFull - c.lastSpeed) * strength) + Vec3{0, c.lastLift, 0};
+    }
+    d.damage = (health - std::min(c.lastPoints, health * .5f)) / flung;
+    return true;
+}
+
+void DamageScale::reset() {
+    *this = {};
+}
+void DamageScale::saw(Enemy& enemy, bool flying, float asked, float taken) {
+    // Further off than any armour or level puts it, something else hit him too.
+    constexpr float least = .1f, most = 10, strongest = 5;
+    if (!std::isfinite(asked) || !std::isfinite(taken) || asked <= 0)
+        return;
+    const float scale = taken / asked;
+    if (scale < least || scale > most)
+        return;
+    (flying ? enemy.flying : enemy.plain) = scale;
+    (flying ? last_.flying : last_.plain) = scale;
+    if (enemy.plain > 0 && enemy.flying > 0)
+        strength_ = std::clamp(enemy.plain / enemy.flying, 1.f, strongest);
+}
+void DamageScale::saw(Enemy& enemy, const Pending& pending, float taken) {
+    if (pending.blows == 1)
+        saw(enemy, pending.flying > 0, pending.plain + pending.flying, taken);
+}
+float DamageScale::after(const Enemy& enemy, const Pending& pending, float health) const {
+    if (!pending.blows || !(health > pending.health - .01f))
+        return health;
+    const float taken = pending.plain * of(enemy, false) + pending.flying * of(enemy, true);
+    return std::max(health - taken, std::min(health, .01f));
+}
+float DamageScale::of(const Enemy& enemy, bool flying) const {
+    const auto own = [&](const Enemy& e) { return flying ? e.flying : e.plain; };
+    const auto other = [&](const Enemy& e) { return flying ? e.plain / strength() : e.flying * strength(); };
+    if (own(enemy) > 0)
+        return own(enemy);
+    // Before the strength is known, another's measure of this kind is nearer.
+    if (other(enemy) > 0 && (strength_ > 0 || own(last_) <= 0))
+        return other(enemy);
+    if (own(last_) > 0)
+        return own(last_);
+    return other(last_) > 0 ? other(last_) : 1;
+}
 
 HitStop::HitStop(const HitStopTuning& t) : tuning_(t) {
     const auto bad = [](float v) { return !std::isfinite(v) || v < 0; };
     const auto scale = [](float v) { return std::isfinite(v) && v > 0 && v <= 1; };
-    if (!scale(t.scale) || !scale(t.finisherScale) || bad(t.hold) || bad(t.holdGain) || bad(t.finisherHold) ||
-        bad(t.ease) || t.ease == 0)
+    if (!scale(t.scale) || !scale(t.finisherScale) || bad(t.lead) || bad(t.flungLead) || bad(t.hold) ||
+        bad(t.holdGain) || bad(t.finisherHold) || bad(t.ease) || t.ease == 0)
         throw std::invalid_argument("Invalid hit stop tuning");
 }
 void HitStop::reset() {
     since_ = 1e9f;
-    hold_ = 0;
+    lead_ = hold_ = 0;
     scale_ = 1;
 }
-void HitStop::hit(float strength, bool finisher) {
+float HitStop::stopped(float strength, bool finisher, bool flung) const {
     const float s = std::isfinite(strength) ? std::clamp(strength, 0.f, 1.f) : 0.f;
-    const float hold = finisher ? tuning_.finisherHold : tuning_.hold + tuning_.holdGain * s;
+    return (flung ? tuning_.flungLead : tuning_.lead) +
+           (finisher ? tuning_.finisherHold : tuning_.hold + tuning_.holdGain * s);
+}
+void HitStop::hit(float strength, bool finisher, bool flung) {
+    const float hold = stopped(strength, finisher, flung);
     // During another blow's stop the longer of the two goes on.
     if (since_ < hold_ && hold_ - since_ >= hold)
         return;
     since_ = 0;
+    lead_ = flung ? tuning_.flungLead : tuning_.lead;
     hold_ = hold;
     scale_ = finisher ? tuning_.finisherScale : tuning_.scale;
 }
@@ -551,7 +707,7 @@ void HitStop::update(float seconds) {
 }
 float HitStop::timeScale() const {
     if (since_ < hold_)
-        return scale_;
+        return since_ < lead_ ? 1.f : scale_;
     const float t = (since_ - hold_) / tuning_.ease;
     if (!(t < 1))
         return 1;

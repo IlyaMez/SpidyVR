@@ -92,6 +92,7 @@ SlowMoments::SlowMoments(const MomentTuning& tuning) : tuning_(tuning) {
     tuning_.scale = std::isfinite(tuning.scale) ? std::clamp(tuning.scale, .05f, 1.f) : defaults.scale;
     tuning_.light = std::isfinite(tuning.light) ? std::clamp(tuning.light, tuning_.scale, 1.f) : defaults.light;
     scale_ = tuning_.scale;
+    tuning_.lead = std::isfinite(tuning.lead) ? std::clamp(tuning.lead, 0.f, .5f) : defaults.lead;
     tuning_.in = positive(tuning.in, defaults.in);
     tuning_.out = positive(tuning.out, defaults.out);
     tuning_.rest = std::isfinite(tuning.rest) ? std::max(tuning.rest, 0.f) : defaults.rest;
@@ -103,8 +104,13 @@ bool SlowMoments::start(Moment kind) {
     const bool going = left_ > 0;
     if (!going && kind != Moment::dodge && kind != Moment::dive && sinceEnd_ < tuning_.rest)
         return false;
-    if (!going)
+    const bool blow = kind == Moment::blow || kind == Moment::called || kind == Moment::knockout;
+    if (!going) {
         sinceStart_ = 0;
+        lead_ = blow && level_ <= 0 ? tuning_.lead : 0;
+    } else if (!blow) {
+        lead_ = 0;
+    }
     const float scale = kind == Moment::knockout ? tuning_.light : tuning_.scale;
     scale_ = going || level_ > 0 ? std::min(scale_, scale) : scale;
     left_ = std::max(left_, tuning_.hold[k]);
@@ -117,11 +123,13 @@ void SlowMoments::update(float seconds, bool allowed) {
     if (!allowed) {
         if (left_ > 0)
             sinceEnd_ = 0;
-        left_ = level_ = 0;
+        left_ = level_ = lead_ = 0;
         sinceEnd_ = std::min(sinceEnd_ + dt, 1e9f);
         return;
     }
-    if (left_ > 0) {
+    if (left_ > 0 && lead_ > 0) {
+        lead_ -= dt;
+    } else if (left_ > 0) {
         // It holds once it is in.
         if (level_ >= 1)
             left_ -= dt;

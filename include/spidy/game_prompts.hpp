@@ -208,9 +208,13 @@ const char* tableText(uint32_t hash, const char* text);
 // observeText does: a line the lookup already gave its copy is that copy.
 const char* promptShown(unsigned kind, const char* text);
 void promptHidden(unsigned kind);
-// What the game is asking for now; {} for nothing (no prompt, one whose
-// button could not be read, or a session that is not reading).
+// What the game is asking for now, for the controls of the same names; {} for
+// nothing (no prompt, one whose button could not be read, or a session that is
+// not reading). Without the triggers of a line in VR wording whose words name
+// a gesture for them (prompt_buttons::Demand::gesture): Live::demand has those.
 prompt_buttons::Demand demand();
+// And with them: what a pull with both webs answers (prompt_buttons::pullsTriggers).
+prompt_buttons::Demand fullDemand();
 // Of that, what the lines in VR wording ask for (vr_texts;
 // prompt_buttons::Demand::worded).
 prompt_buttons::Demand wordedDemand();

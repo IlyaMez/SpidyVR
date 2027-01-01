@@ -113,7 +113,8 @@ if(SPIDY_BUILD_OBSERVER)
   target_compile_options(spidy_view PRIVATE /W4 /permissive-)
   target_link_libraries(spidy_view PRIVATE minhook)
   add_library(spidy_stereo_probe SHARED src/stereo_probe.cpp src/native_eye_gpu.cpp src/native_webs.cpp
-              src/native_body.cpp src/native_hud.cpp src/game_fp.cpp src/safe_read.cpp)
+              src/native_body.cpp src/native_hud.cpp src/native_city.cpp src/native_steps.cpp src/game_fp.cpp
+              src/window_mirror.cpp src/safe_read.cpp)
   target_include_directories(spidy_stereo_probe PRIVATE include)
   target_compile_definitions(spidy_stereo_probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
   target_compile_options(spidy_stereo_probe PRIVATE /W4 /permissive-)
@@ -275,7 +276,7 @@ if(SPIDY_BUILD_XR)
   # Draws what the main menu's Spider-Man wears, without the game.
   add_executable(spidy_costume_preview apps/costume_preview.cpp)
   target_link_libraries(spidy_costume_preview PRIVATE spidy_d3d12)
-  add_executable(spidy_graphics_test tests/graphics_test.cpp)
+  add_executable(spidy_graphics_test tests/graphics_test.cpp src/window_mirror.cpp)
   target_link_libraries(spidy_graphics_test PRIVATE spidy_d3d12 spidy_core)
   foreach(target spidy_d3d12 spidy_openxr spidy_xr_lab spidy_graphics_test spidy_costume_preview spidy_bhaptics
           spidy_haptics_test)

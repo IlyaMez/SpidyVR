@@ -427,6 +427,10 @@ template <class V> auto switchOf(Item item, V& v) -> decltype(&v.aimMarkers) {
         return &v.swingLegs;
     case Item::pumpSprint:
         return &v.pumpSprint;
+    case Item::quickWalk:
+        return &v.quickWalk;
+    case Item::weaponPull:
+        return &v.weaponPull;
     default:
         return nullptr;
     }
@@ -476,9 +480,9 @@ Values sanitized(Values v) {
     v.automaticHandThreshold = std::clamp(v.automaticHandThreshold, 50, 300);
     return v;
 }
-const std::array<Row, 103>& rows() {
+const std::array<Row, 105>& rows() {
     // The help fits the game's description column beside the rows.
-    static const std::array<Row, 103> all{{
+    static const std::array<Row, 105> all{{
         {Item::none, "WEBS", nullptr, {}},
         {Item::webStyle, "WEB STYLE",
          "Arcade: webs pass lamp posts, signs and cars, and swings stay above the street.", webStyleChoices},
@@ -640,7 +644,7 @@ const std::array<Row, 103>& rows() {
          {}},
         {Item::steadyHud,
          "STEADY HUD",
-         "The HUD shown by the headset itself: it holds still when the game falls behind.",
+         "The HUD shown by the headset itself: sharper and steady. Lies over your hands.",
          {}},
         {Item::nativeRun,
          "NATIVE RUN",
@@ -745,6 +749,10 @@ const std::array<Row, 103>& rows() {
          "Experimental: your legs stretch, trail and tuck with the swing's weight.", {}},
         {Item::pumpSprint, "PUMP TO SPRINT",
          "Experimental: swing your arms like a runner as you walk, and you sprint.", {}},
+        {Item::quickWalk, "QUICK WALK",
+         "On foot you start, stop and turn at once, and kerbs don't jolt your view.", {}},
+        {Item::weaponPull, "WEAPON PULL",
+         "From the ground, a yank takes an enemy's weapon first, and the enemy next.", {}},
         {Item::realisticFlips,
          "REALISTIC FLIPS",
          "Momentum rotation from arms and webs. FLIPS also enables left-stick steering.",
@@ -800,7 +808,7 @@ const std::array<Screen, categoryCount>& screens() {
         Item::webStyle, Item::aimMarkers, Item::airWebs,
         Item::smartAnchor, Item::webRange, Item::webSpeed, Item::eyeAim,
         Item::webAimSource, Item::forearmBlend, Item::forearmAimLimit, Item::wristShooters,
-        Item::palmShooters, Item::webAngle, Item::webTie, Item::webLines,
+        Item::palmShooters, Item::webAngle, Item::weaponPull, Item::webTie, Item::webLines,
     };
     static constexpr Item swinging[] = {
         Item::swingSpeed, Item::weight, Item::elasticWeb, Item::softRelease,
@@ -809,12 +817,12 @@ const std::array<Screen, categoryCount>& screens() {
         Item::swingLegs,
     };
     static constexpr Item movement[] = {
-        Item::nativeRun,     Item::nativeRunAt,          Item::runCurve,          Item::steadyStates,
-        Item::pumpSprint,
+        Item::quickWalk,     Item::nativeRun,            Item::nativeRunAt,       Item::runCurve,
+        Item::steadyStates,  Item::pumpSprint,
         Item::spidyRun,      Item::spidyRunFromStanding, Item::spidyRunJump,      Item::momentumLeap,
         Item::earlyJump,     Item::softLanding,          Item::webLandingSmooth,  Item::webLandingImpact,
         Item::handClimb,     Item::joystickRunCamera,    Item::wallRunCameraTilt, Item::combatResponsive,
-        Item::combatVisuals, Item::halfPunchDamage,      Item::airFists,          Item::enemyTypes,
+        Item::halfPunchDamage, Item::airFists,           Item::enemyTypes,
     };
     static constexpr Item flips[] = {
         Item::realisticFlips, Item::flips, Item::controlledFlips, Item::flipSpeed,
@@ -829,7 +837,7 @@ const std::array<Screen, categoryCount>& screens() {
     };
     static constexpr Item display[] = {
         Item::screenSize, Item::screenDepth, Item::hud, Item::steadyHud,
-        Item::uiStyle, Item::nearClip, Item::recordingFov, Item::recordingSmoothing,
+        Item::uiStyle, Item::combatVisuals, Item::nearClip, Item::recordingFov, Item::recordingSmoothing,
         // Here since December 30, with the recording: MOVEMENT is as long as a page gets.
         Item::runLogs,
     };
@@ -1124,7 +1132,7 @@ constexpr TabOnly tabOnly[] = {
     {"web_range_m", nullptr, &Values::webRange},
     {"web_speed", nullptr, &Values::webSpeed},
     {"flip_reprojection", &Values::flipReprojection, nullptr},
-    {"steady_hud", &Values::steadyHud, nullptr},
+    {"hud_layer", &Values::steadyHud, nullptr}, // steady_hud until December 31, off by default
     {"reel_haptics", &Values::reelHaptics, nullptr},
     {"swing_haptics", &Values::swingHaptics, nullptr},
     {"pc_media", &Values::pcMedia, nullptr},
@@ -1159,6 +1167,8 @@ constexpr TabOnly tabOnly[] = {
     {"combat_lesson", &Values::combatLesson, nullptr},
     {"swing_legs", &Values::swingLegs, nullptr},
     {"pump_sprint", &Values::pumpSprint, nullptr},
+    {"quick_walk", &Values::quickWalk, nullptr},
+    {"weapon_pull", &Values::weaponPull, nullptr},
     {"menu_costume", &Values::menuCostume, nullptr},
     {"phone_in_game", &Values::phoneInGame, nullptr},
 };

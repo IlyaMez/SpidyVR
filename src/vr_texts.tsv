@@ -13,6 +13,10 @@
 # of both sticks where a controller has none). Webs, swinging and walls are Spidy's own. Loading tips, the Moves List and the skills
 # describe moves, not a button on screen: they say how VR plays them (a fast fist, a fist swung up, both fists down).
 #
+# A line that names neither a trigger nor a grip, where the game's own names one, describes a gesture: it takes no
+# trigger from the web balls and no X from the gadget wheel (prompt_buttons.hpp, Demand::gesture). So name the trigger
+# wherever the line wants it pulled.
+#
 # "grip" is the webs' own button and "trigger" the other one, as WEB BUTTON: GRIP has them. For TRIGGER the generator
 # swaps them (game_texts.py, trigger_webs), so write a line for GRIP and check its swapped wording in the table.
 #
@@ -180,7 +184,8 @@ SKILL_UPGRADE_YANKDOWN_DESC	Hold Y after knocking enemies into the air to yank t
 SKILL_UPGRADE_YANKHEAVYWEAPONS_DESC	Hold Y to yank heavy arms like rifles, launchers, and shields away from enemies.
 SKILL_UPGRADE_YANKSMALLARMS_DESC	Hold Y to yank small arms like pistols and batons right out of enemies' hands.
 
-# Fighting with your fists (a fast fist is the game's X; a fist swung up its Air Launch while it asks for X)
+# Fighting with your fists. In a fight a fist is Spidy's own blow and the X button the game's X; out of one, or while
+# the game stops its world for the line, a punch is that X too (game_pad::NamedPress).
 HELP_BASIC_ATTACK	Throw a fast fist at an enemy to *attack*.
 HELP_BUILD_FOCUS_01	Punch enemies to build *Focus*: a fast fist into them lands a blow.
 HELP_AIR_COMBO	In the air, keep punching the enemy beside you to perform an *Air Combo*.

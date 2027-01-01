@@ -3,6 +3,7 @@
 // the same phase in which the game's hero states use them.
 #include "spidy/native_appearance.hpp"
 #include "spidy/native_eye_frame.hpp"
+#include "spidy/native_steps.hpp"
 #include "spidy/native_webs.hpp"
 #include <MinHook.h>
 #include <algorithm>
@@ -262,7 +263,9 @@ void update(void* manager, float dt) {
         ReleaseSRWLockExclusive(&heroLock);
     }
     if (live && placed)
-        native_eyes::reanchorOffset(wanted.feet, {hero[12], hero[13], hero[14]}, travel);
+        native_eyes::reanchorOffset(
+            wanted.feet, {hero[12], hero[13] + native_steps::lift(hero[13], native_steps::Use::webs), hero[14]},
+            travel);
     const auto ensure = reinterpret_cast<Ensure>(base + 0x677d20);
     const auto target = reinterpret_cast<Target>(base + 0x67d7c0);
     const auto release = reinterpret_cast<Release>(base + 0x67b610);

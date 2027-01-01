@@ -4,11 +4,13 @@
 #include "spidy/d3d12_renderer.hpp"
 #include "spidy/gadget_wheel.hpp"
 #include "spidy/lab_world.hpp"
+#include "spidy/native_hud.hpp"
 #include "spidy/phone.hpp"
 #include "spidy/phone_model.hpp"
 #include "spidy/phone_renderer.hpp"
 #include "spidy/tracking.hpp"
 #include "spidy/web_visual.hpp"
+#include "spidy/window_mirror.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -323,7 +325,10 @@ void phoneInScene(D3D12Renderer& renderer, const char* folder) {
     constexpr float jitter = .7f / scene;
     PhoneRenderer phone;
     const auto clearScene = [&](ID3D12GraphicsCommandList* list) {
-        const float none[4]{}, plain[4]{.2f, .2f, .2f, 1}, far4[4]{wall}, near4[4]{finger}, grey[4]{.5f, .5f, .5f, 1};
+        // The eye's grey is a whole level: half way between two, one card clears to 127 and another to 128.
+        constexpr float level = 128 / 255.f;
+        const float none[4]{}, plain[4]{.2f, .2f, .2f, 1}, far4[4]{wall}, near4[4]{finger},
+            grey[4]{level, level, level, 1};
         list->ClearRenderTargetView(target(0), none, 0, nullptr);
         list->ClearRenderTargetView(target(1), plain, 0, nullptr);
         list->ClearRenderTargetView(target(2), far4, 0, nullptr);
@@ -561,6 +566,193 @@ void phoneInScene(D3D12Renderer& renderer, const char* folder) {
               << looked << " places, " << lit << " of its light, a finger before both, pictures that fade, and the "
               << "same with the depth the other way round (" << other << " pixels differ), the HUD behind it ("
               << hollow << ").\n";
+}
+// The game's window in VR (window_mirror.hpp): the middle of the left eye in the window's shape, and with STEADY HUD
+// the game's HUD on it where the eye sees the headset's layer, blended as the headset blends it.
+void windowPicture(D3D12Renderer& renderer, const char* folder) {
+    const auto wrong = [](const std::string& what) { throw std::runtime_error("The window's picture: " + what); };
+    auto* const device = renderer.device();
+    D3D12_HEAP_PROPERTIES own{}, upload{};
+    own.Type = D3D12_HEAP_TYPE_DEFAULT;
+    upload.Type = D3D12_HEAP_TYPE_UPLOAD;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    require(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)));
+    require(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr,
+                                      IID_PPV_ARGS(&list)));
+    require(list->Close());
+    const auto run = [&](const auto& record) {
+        require(allocator->Reset());
+        require(list->Reset(allocator.Get(), nullptr));
+        record();
+        require(list->Close());
+        ID3D12CommandList* lists[] = {list.Get()};
+        renderer.queue()->ExecuteCommandLists(1, lists);
+        renderer.waitIdle();
+    };
+    // A texture with these pixels, resting as the bridge's own copies do.
+    const auto filled = [&](unsigned width, unsigned height, const auto& colour) {
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width = width;
+        d.Height = height;
+        d.DepthOrArraySize = d.MipLevels = 1;
+        d.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        d.SampleDesc.Count = 1;
+        ComPtr<ID3D12Resource> texture, buffer;
+        require(device->CreateCommittedResource(&own, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                nullptr, IID_PPV_ARGS(&texture)));
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
+        UINT64 size{};
+        device->GetCopyableFootprints(&d, 0, 1, 0, &layout, nullptr, nullptr, &size);
+        D3D12_RESOURCE_DESC b{};
+        b.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        b.Width = size;
+        b.Height = b.DepthOrArraySize = b.MipLevels = 1;
+        b.SampleDesc.Count = 1;
+        b.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        require(device->CreateCommittedResource(&upload, D3D12_HEAP_FLAG_NONE, &b, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                nullptr, IID_PPV_ARGS(&buffer)));
+        uint8_t* rows{};
+        require(buffer->Map(0, nullptr, reinterpret_cast<void**>(&rows)));
+        for (unsigned y = 0; y < height; ++y)
+            for (unsigned x = 0; x < width; ++x) {
+                const std::array<uint8_t, 4> c = colour(x, y);
+                std::memcpy(rows + y * static_cast<size_t>(layout.Footprint.RowPitch) + x * 4, c.data(), 4);
+            }
+        buffer->Unmap(0, nullptr);
+        run([&] {
+            D3D12_TEXTURE_COPY_LOCATION from{}, to{};
+            from.pResource = buffer.Get();
+            from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            from.PlacedFootprint = layout;
+            to.pResource = texture.Get();
+            to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+            D3D12_RESOURCE_BARRIER turn{};
+            turn.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            turn.Transition = {texture.Get(), 0, D3D12_RESOURCE_STATE_COPY_DEST,
+                               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+            list->ResourceBarrier(1, &turn);
+        });
+        return texture;
+    };
+    // An eye of a Quest 3's shape and lens, each place its own colour; the HUD's panel: nothing but a white frame,
+    // a solid blue square right of its middle and one left of it that half covers.
+    constexpr unsigned eyeWide = 672, eyeHigh = 720, wide = 960, high = 540, panelWide = 1920, panelHigh = 1080;
+    const auto sky = [](unsigned x, unsigned y) {
+        return std::array<uint8_t, 4>{static_cast<uint8_t>(40 + x * 150 / eyeWide),
+                                      static_cast<uint8_t>(60 + y * 150 / eyeHigh), 90, 255};
+    };
+    const auto inside = [](unsigned x, unsigned y, unsigned left, unsigned top, unsigned side) {
+        return x >= left && x < left + side && y >= top && y < top + side;
+    };
+    const auto eye = filled(eyeWide, eyeHigh, sky);
+    const auto hud = filled(panelWide, panelHigh, [&](unsigned x, unsigned y) {
+        if (x < 24 || x >= panelWide - 24 || y < 24 || y >= panelHigh - 24)
+            return std::array<uint8_t, 4>{255, 255, 255, 255};
+        if (inside(x, y, 1200, 500, 160))
+            return std::array<uint8_t, 4>{20, 40, 220, 255};
+        if (inside(x, y, 560, 500, 160))
+            return std::array<uint8_t, 4>{0, 0, 0, 128}; // black that lets half the light through
+        return std::array<uint8_t, 4>{0, 0, 0, 0};
+    });
+    const std::array<float, 4> lens{-1.3723f, .8385f, .9657f, -1.4284f};
+    const Pose pose{{-.032f, 1.6f, 0}, Quat::yaw(.1f) * Quat::around({1, 0, 0}, -.25f)};
+    const Quat facing = Quat::yaw(.05f) * Quat::around({1, 0, 0}, -.3f);
+    const auto quad = steady_hud::quad({0, 1.6f, 0}, facing, native_hud::halfWidth(2), 2, panelWide, panelHigh);
+    const auto place = steady_hud::onEye(quad, pose, lens);
+    if (!place.valid)
+        wrong("the eye does not see the panel");
+    WindowMirror mirror;
+    const auto window = [&](DXGI_FORMAT format, ID3D12Resource* panel, unsigned slot) {
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width = wide;
+        d.Height = high;
+        d.DepthOrArraySize = d.MipLevels = 1;
+        d.Format = format;
+        d.SampleDesc.Count = 1;
+        d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        ComPtr<ID3D12Resource> target;
+        require(device->CreateCommittedResource(&own, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                nullptr, IID_PPV_ARGS(&target)));
+        if (!mirror.prepare(device, format) || !mirror.prepare(device, format))
+            wrong("it could not be made");
+        run([&] { mirror.record(list.Get(), slot, {eye.Get(), panel, place, target.Get()}); });
+        return target;
+    };
+    const auto bare = renderer.readback(window(DXGI_FORMAT_R8G8B8A8_UNORM, nullptr, 0).Get());
+    const auto with = renderer.readback(window(DXGI_FORMAT_R8G8B8A8_UNORM, hud.Get(), 1).Get());
+    if (folder)
+        saveBmp(std::filesystem::path(folder) / "window-hud.bmp", with, wide, high);
+    // The eye's whole width, and as much of its height as the window's shape has, about its middle.
+    const float part = (static_cast<float>(eyeWide) / eyeHigh) / (static_cast<float>(wide) / high);
+    const auto at = [&](const std::vector<unsigned char>& p, float x, float y) {
+        const auto* c = &p[(static_cast<size_t>(y) * wide + static_cast<size_t>(x)) * 4];
+        return std::array<int, 3>{c[0], c[1], c[2]};
+    };
+    for (const auto [x, y] : {std::pair{2.5f, 2.5f}, {957.5f, 2.5f}, {480.5f, 270.5f}, {100.5f, 530.5f}}) {
+        const auto seen = at(bare, x, y);
+        const auto meant = sky(static_cast<unsigned>(x / wide * eyeWide),
+                               static_cast<unsigned>(((1 - part) / 2 + y / high * part) * eyeHigh));
+        for (size_t c = 0; c < 3; ++c)
+            if (std::abs(seen[c] - meant[c]) > 2)
+                wrong("the eye is not where it belongs");
+    }
+    // Places of the panel through the room and the lens, onto the eye and the window.
+    const auto pixel = [&](float u, float v) {
+        const Vec3 p = quad.pose.position + quad.pose.orientation.rotate({(u - .5f) * quad.width,
+                                                                          (.5f - v) * quad.height, 0});
+        const Vec3 q = pose.orientation.conjugate().rotate(p - pose.position);
+        const float x = (q.x / -q.z - lens[0]) / (lens[1] - lens[0]), y = (lens[2] - q.y / -q.z) / (lens[2] - lens[3]);
+        return std::pair{x * wide, ((y - .5f) / part + .5f) * high};
+    };
+    const auto light = [](float c) { return c <= .04045f ? c / 12.92f : std::pow((c + .055f) / 1.055f, 2.4f); };
+    const auto stored = [](float c) { return c <= .0031308f ? c * 12.92f : 1.055f * std::pow(c, 1 / 2.4f) - .055f; };
+    const auto alike = [](const std::array<int, 3>& a, const std::array<int, 3>& b, int most) {
+        return std::abs(a[0] - b[0]) <= most && std::abs(a[1] - b[1]) <= most && std::abs(a[2] - b[2]) <= most;
+    };
+    const auto [bx, by] = pixel(1280.f / panelWide, 580.f / panelHigh);
+    const auto [hx, hy] = pixel(640.f / panelWide, 580.f / panelHigh);
+    const auto [cx, cy] = pixel(960.f / panelWide, 300.f / panelHigh);
+    if (!alike(at(with, bx, by), {20, 40, 220}, 2))
+        wrong("the HUD's solid square is not where the eye sees it, or not of its colour");
+    auto half = at(bare, hx, hy);
+    for (auto& c : half)
+        c = static_cast<int>(std::lround(255 * stored(light(c / 255.f) * (1 - 128 / 255.f))));
+    if (!alike(at(with, hx, hy), half, 2))
+        wrong("the HUD's half cover is not blended in light, as the headset does");
+    if (at(with, cx, cy) != at(bare, cx, cy))
+        wrong("the eye changed where the HUD has nothing");
+    // The frame's upper edge, a few pixels high here, and nothing beyond it.
+    const auto [ex, ey] = pixel(.5f, 12.f / panelHigh);
+    const auto [ox, oy] = pixel(.5f, -12.f / panelHigh);
+    if (!alike(at(with, ex, ey), {255, 255, 255}, 2) || at(with, ox, oy) != at(bare, ox, oy))
+        wrong("the HUD does not end where the panel does");
+    // A window of ten bits a colour shows the same (blit, tested above, brings it to eight).
+    const auto deep = window(DXGI_FORMAT_R10G10B10A2_UNORM, hud.Get(), 2);
+    auto eightDesc = deep->GetDesc();
+    eightDesc.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    ComPtr<ID3D12Resource> eight;
+    require(device->CreateCommittedResource(&own, D3D12_HEAP_FLAG_NONE, &eightDesc, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                            nullptr, IID_PPV_ARGS(&eight)));
+    run([&] {
+        D3D12_RESOURCE_BARRIER turn{};
+        turn.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        turn.Transition = {deep.Get(), 0, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+        list->ResourceBarrier(1, &turn);
+    });
+    renderer.blit(deep.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, false,
+                  {eight.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, wide, high, {}});
+    renderer.waitIdle();
+    const auto same = renderer.readback(eight.Get());
+    for (size_t i = 0; i < same.size(); ++i)
+        if (i % 4 != 3 && std::abs(int(same[i]) - int(with[i])) > 2)
+            wrong("another window's format changed it");
+    std::cout << "PASS the game's window in VR: the left eye's middle, the HUD's layer on it where that eye sees it, "
+                 "blended in light.\n";
 }
 int main(int argc, char** argv) {
     try {
@@ -1505,6 +1697,7 @@ int main(int argc, char** argv) {
         }
         costume(renderer, argc >= 2 ? argv[1] : nullptr);
         phoneInScene(renderer, argc >= 2 ? argv[1] : nullptr);
+        windowPicture(renderer, argc >= 2 ? argv[1] : nullptr);
         std::cout << "PASS real D3D12 stereo render: " << changed << " pixels differ; near-object disparity "
                   << disparity << " px at 64 mm IPD.\n";
         std::cout

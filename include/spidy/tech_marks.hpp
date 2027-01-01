@@ -42,9 +42,9 @@ void appendLesson(std::vector<Vertex>& out, const combat_lesson::View&, Vec3 vie
 // out from it, amber for a hard blow, two rings for a finisher; the count
 // on a callout.
 void appendImpact(std::vector<Vertex>& out, const ImpactView& impact, Vec3 viewer, float pixelAngle);
-// The mark over the enemy the next punch goes to: four arcs; locked, bolder
-// with pointers in and a dashed ring turning; a call, chevrons running the
-// way the fist must go over a ring of segments that runs down.
+// The mark on the enemy the next punch goes to: four open darts in at his
+// heart; locked, filled ones closed on a diamond; a call, the sign of
+// blow_sign.hpp in light.
 void appendCue(std::vector<Vertex>& out, const CueView& cue, Vec3 viewer, float pixelAngle);
 // A knockout: a reticle closing on where he stood and a "KO" tag.
 void appendKnockout(std::vector<Vertex>& out, const KnockoutView& knockout, Vec3 viewer, float pixelAngle);
@@ -56,7 +56,8 @@ void appendKnockout(std::vector<Vertex>& out, const KnockoutView& knockout, Vec3
 void appendBlock(std::vector<Vertex>& out, const BlockView& block, Vec3 viewer, float pixelAngle);
 // Spider-Sense: five glowing wavy lines fanned up from his head, as the game
 // draws its own round the hero's, in what the warning asks for, inside a ring
-// of dashes closing in; amber with pointers in at its last notch.
+// of dashes closing in, amber with pointers in at its last notch; a plate
+// across its foot says what to do (sense_badge.hpp).
 void appendSense(std::vector<Vertex>& out, const SenseView& sense, Vec3 viewer, float pixelAngle);
 void appendSenseSight(std::vector<Vertex>& out, const SenseSightView& view, Pose head, float pixelAngle,
                       const SenseSightConfig& config);

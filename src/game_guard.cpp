@@ -669,7 +669,13 @@ guards::Kind game_guard::kindOf(const game_targets::Candidate& c) {
     if (!on.load(std::memory_order_relaxed) || !game_targets::enemy(c) ||
         (c.traits & (game_targets::boss | game_targets::neutral)))
         return guards::Kind::None;
-    guards::Kind kind = game_targets::guardKind(c.traits);
+    // A baton's guard goes with the baton: one whose weapon a web took (WEAPON PULL) has none until he holds
+    // another. A swordsman's is his own.
+    uint32_t traits = c.traits;
+    if ((traits & game_targets::guardWeapon) && !(traits & game_targets::guardSwordsman) &&
+        game_targets::disarmed(base, c))
+        traits &= ~static_cast<uint32_t>(game_targets::guardWeapon);
+    guards::Kind kind = game_targets::guardKind(traits);
     if (kind == guards::Kind::None && !(c.traits & game_targets::guardExempt)) {
         // A heavy one the class names do not give away: the tough ones are the heavy ones.
         const float rule = hpRule.load(std::memory_order_relaxed);

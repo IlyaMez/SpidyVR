@@ -1,5 +1,6 @@
 #pragma once
 #include "swing.hpp"
+#include <functional>
 #include <vector>
 
 namespace spidy {
@@ -13,14 +14,24 @@ struct GrabTarget {
     TargetKind kind = TargetKind::Object;
     Vec3 position{}, velocity{}; // centre, world metres and metres per second
     float mass = 20, radius = .4f;
+    // How far above his centre a standing character's chest and head are: a
+    // web reaches him by them too, over the parapet or the counter that hides
+    // the rest. 0 for one it reaches by the centre alone.
+    float head{};
+    // The enemy the player's next punch goes to: a throw anywhere near him is
+    // meant for him.
+    bool marked{};
 };
 class TargetQueries {
   public:
     virtual ~TargetQueries() = default;
+    // Whether a web can take this one at all (WebGrab::preview).
+    using Takes = std::function<bool(const GrabTarget&)>;
     // The target a web shot along the ray would take: of those whose sphere
     // lies within `cone` radians of the ray and starts nearer than `distance`,
-    // the one nearest the ray.
-    virtual std::optional<GrabTarget> pick(Vec3 origin, Vec3 direction, float distance, float cone) const = 0;
+    // and that `takes` allows, the one nearest the ray.
+    virtual std::optional<GrabTarget> pick(Vec3 origin, Vec3 direction, float distance, float cone,
+                                           const Takes& takes) const = 0;
     // A target as it is now; nothing once it is gone.
     virtual std::optional<GrabTarget> find(std::uint64_t id) const = 0;
     // Characters a throw may be aimed at.
@@ -32,7 +43,11 @@ class TargetQueries {
     }
 };
 struct GrabConfig {
-    float maxRange = 60, aimCone = .07f, maxMass = 400;
+    // The aim takes a target up to aimCone radians beside the line, but far
+    // off no more than aimBeside metres beside it: 37 m away the cone alone
+    // reached 2.6 m, and webs meant for a gallery's edge went to the enemies
+    // behind it (December 31).
+    float maxRange = 60, aimCone = .07f, aimBeside = 1, maxMass = 400;
     // Every web is a rope: it only pulls, and the target keeps its weight. A
     // held target hangs from the wrist on a web this much longer than its
     // radius, below the hand, and swings as the hand moves. Until October 6
@@ -67,7 +82,22 @@ struct GrabConfig {
     // web. In the 10:16 session of October 6 yanks launched props at 26-45
     // m/s, mostly upward, aimed where the pulling hand would have been after
     // the whole flight; let go of in flight, they kept soaring.
-    float maxYankTime = 2.5f, yankLaunch = 1.5f, yankReel = .8f, yankTumble = 2.5f;
+    //
+    // On an arc that gets there it goes through what stands at its sides
+    // (TargetCommand::through), for throughSpare longer than the arc takes: the
+    // hand saw its middle, the arc is clear under it, and what is left is a post
+    // it would hang on by its rim. A trash can yanked past a bus stop on January
+    // 1 stayed wedged in its frame. And the hand catches it only once nothing
+    // fixed has stood in it for clearTime (standsIn(), looked for from
+    // clearWithin before the hand's reach); until then the web brings it on at
+    // clearSpeed. Caught 1.3 m from the hand with the post still in it, the can
+    // turned solid there and swung about the post for most of a second.
+    float maxYankTime = 2.5f, yankLaunch = 1.5f, yankReel = .8f, yankTumble = 2.5f, throughSpare = .2f;
+    float clearTime = .08f, clearWithin = 1.5f, clearSpeed = 3;
+    // What a yank takes out of its target's hands (retarget()) is snatched: it
+    // flies takenFlight times as fast as the pull would bring a target, within
+    // these two. A gun 7.5 m away took three quarters of a second.
+    float takenFlight = 1.8f, minTakenFlight = 16, maxTakenFlight = 26;
     // While a web brings its target in (a reel, a yank's flight) and pulls,
     // the target's swing across it slows at reelSteer per second, so it comes
     // in along the web: reeled from a perch without it, a can swung under the
@@ -90,15 +120,34 @@ struct GrabConfig {
     // webSpin radians per second squared.
     float tetherResponse = 30, reelLead = .5f, webSpin = 20;
     // Targets heavier than liftMass fly slower when yanked and are thrown
-    // with less of the multiplier.
+    // with less of the multipliers.
     float liftMass = 60;
-    // Letting go of a held target throws it with its own velocity relative to
-    // the player, as the arm swung it on its web, times throwMultiplier for a
-    // light target and less for a heavier one, up to maxThrowSpeed. A throw
-    // near a character is aimed into it. In the 10:16 session every throw
-    // reached the former 40 m/s cap (a flick, times 2.2).
+    // Letting go of a held target throws it, by the arm. What hangs from the
+    // hand on a web lags the arm that throws it: by its own motion a throw of
+    // 4.5 m/s left at 4 to 10 m/s, 25 degrees up when let go of early and into
+    // the floor when late. The user's own on December 31 left at 3.1, 4.9, 9
+    // and .3 m/s, and none got as far as an enemy. So it leaves as fast as the
+    // arm's fastest throwSpan of the last throwWindow (few let go at the very
+    // moment), times armMultiplier for an arm at armFast, down to
+    // throwMultiplier at armSlow, and along the line the hand threw it on:
+    // hanging below the hand, it comes up onto that line throwAhead on.
+    // An arm slower than armSlow only lets it go. That, and a target its web
+    // already swung around faster than the arm threw it (a sling), leaves with
+    // its own velocity relative to the player, times throwMultiplier. Already:
+    // as the arm went fastest, for what it threw whips past the hand and off
+    // to a side a moment later, and a throw let go of .1 s late left at 25 m/s,
+    // 35 degrees aside. Up to maxThrowSpeed; one the web cannot lift the arm
+    // does not throw. (In the 10:16 session of October 6 every throw reached
+    // the former 40 m/s cap: a flick, times 2.2.)
     float throwMultiplier = 1.6f, maxThrowSpeed = 25;
-    float aimAssistCone = .21f, aimAssistRange = 45, minAssistSpeed = 6;
+    float armSlow = 1.5f, armFast = 3, armMultiplier = 3.5f;
+    float throwSpan = .04f, throwWindow = .15f, throwAhead = 4;
+    // A throw of minAssistSpeed that goes within aimAssistCone of a character
+    // the hand has a clear way to, or within markedCone of the marked one, is
+    // aimed into him, ahead of him where he runs; and it goes up to
+    // assistBoost times as fast, to be there within assistTime.
+    float aimAssistCone = .35f, markedCone = .6f, aimAssistRange = 45, minAssistSpeed = 6;
+    float assistTime = .8f, assistBoost = 1.6f;
     // A wall between hand and target this long, or a web stretched this far
     // past its length, lets go.
     float obstructionTime = .3f, breakStretch = 6;
@@ -165,6 +214,9 @@ struct TargetCommand {
     bool spins{};
     Vec3 spin{};
     float spinAcceleration{};
+    // A yanked target on the arc planned for it: nothing at its sides (a post,
+    // the wall it stood against, the edge of what it lay on) holds it up.
+    bool through{};
 };
 // The target's velocity after a step of `dt` under the command, from its
 // actual position and velocity: gravity included, contacts not.
@@ -193,6 +245,21 @@ class WebGrab {
     std::optional<GrabTarget> preview(Pose aim, const WorldQueries&, const TargetQueries&) const;
     // Drops every web; a grip still held must be released before the next shot.
     void releaseAll();
+    // A yank that takes something out of the target's hands instead of the
+    // target (an enemy's weapon, game_grab). wait(): this hand's yank, just
+    // made, pulls at nothing until the caller says what it brings, by
+    // retarget(), or by resume() that it is the target after all. Both say
+    // whether the hand still waited: a grip let go meanwhile ended its grab.
+    bool wait(int hand);
+    bool waiting(int hand) const {
+        return hand >= 0 && hand < 2 && hands_[hand].waiting;
+    }
+    bool retarget(int hand, const GrabTarget& target);
+    bool resume(int hand);
+    // The velocity a yank of this hand, as fast as its latest one, gives what
+    // it takes out of its target's hands (`taken`, retarget()): onto the arc
+    // to the hand.
+    Vec3 yankVelocity(int hand, const GrabTarget& taken, const WorldQueries&, const TargetQueries&) const;
     // Hands one hand's web over to another (the web tie, web_tie.hpp): the
     // grab ends with no event, no throw and nothing for the web to trail, and
     // a grip still held shoots nothing until it is let go.
@@ -223,10 +290,57 @@ class WebGrab {
         // A yanked target's nearest approach to its hold length, and time since.
         float closest{}, stalled{};
         bool launched{}; // the yank's jerk is sent
+        float through{}; // how much longer nothing at its sides holds it up
+        float clear{};   // how long nothing fixed has stood in it
+        unsigned looks{}; // the rays that looked for that
+        bool waiting{};  // the yank waits to hear what it brings (wait())
+        float pulled{};  // the yank's flight speed for a target light enough to take all of it
+        // The arm's own motion in the latest samples (a ring): how far the
+        // hand went relative to the head, in the world's axes, in how long, and
+        // how fast what it held went then, relative to the player.
+        struct Motion {
+            Vec3 moved{};
+            float seconds{}, swung{};
+        };
+        std::array<Motion, 32> motion{};
+        unsigned motions{}, nextMotion{};
     };
     void end(int hand, GrabEventKind reason, Vec3 velocity = {});
-    void letGo(int hand, const TargetQueries&, const Body& player, bool otherReleasing);
+    void letGo(int hand, const WorldQueries&, const TargetQueries&, const Body& player, bool otherReleasing);
+    // How fast this hand's arm threw, in its fastest throwSpan of late, and how
+    // fast the target went as that began.
+    struct Arm {
+        Vec3 velocity{};
+        float swung{};
+    };
+    Arm arm(int hand) const;
+    // The velocity, relative to the player, a held target leaves with. `both`:
+    // the other hand lets go of it in the same sample.
+    Vec3 throwOf(int hand, const GrabTarget&, Vec3 player, bool both) const;
+    // A throw at `launch` as it goes: into the character it was meant for, if any.
+    Vec3 assisted(int hand, const GrabTarget&, Vec3 launch, const WorldQueries&, const TargetQueries&) const;
     float holdLength(int hand) const;
+    // How fast a yank of `pulled` flies a target of this mass: a heavier one
+    // is slower for the same pull. takenOf: what it takes out of a target's
+    // hands instead.
+    float flightOf(float pulled, float mass) const;
+    float takenOf(float pulled, float mass) const;
+    // Whether a web from here gets to the target: nothing of the fixed world
+    // before his centre, or before his chest and head. What a web cannot get
+    // to it does not take, and one it no longer gets to it loses.
+    bool reaches(Vec3 from, const GrabTarget&, const WorldQueries&, const TargetQueries&) const;
+    // Whether anything fixed stands in the target: a few rays from its centre to
+    // its radius, each step's ways between the last ones'. Not below it, where
+    // the ground is. A post is found within a few steps.
+    bool standsIn(const GrabTarget&, unsigned& looks, const WorldQueries&, const TargetQueries&) const;
+    // The jerk that starts a yanked target's flight from `from` to `hold`, and
+    // how long the arc there takes: 0 where that needs more than the yank gives.
+    struct Jerk {
+        Vec3 velocity{};
+        float seconds{};
+    };
+    Jerk jerk(Vec3 from, Vec3 hold, float flight, float radius, std::uint64_t target, const WorldQueries&,
+              const TargetQueries&) const;
     // How long a yanked target's arc to `hold` takes: as long as a straight
     // flight at `speed`, or longer and higher where the world is in the way.
     float planYank(Vec3 from, Vec3 hold, Vec3 holdVelocity, float speed, float radius, std::uint64_t target,

@@ -790,17 +790,24 @@ void game_prompts::recentCalls(Calls& out) {
     ReleaseSRWLockShared(&callLock);
 }
 
-prompt_buttons::Demand game_prompts::demand() {
+namespace {
+using Of = prompt_buttons::LiveDemands::Of;
+prompt_buttons::Demand liveDemand(Of of) {
     AcquireSRWLockExclusive(&demandLock);
-    const auto out = liveDemands.demand(GetTickCount64());
+    const auto out = liveDemands.demand(GetTickCount64(), of);
     ReleaseSRWLockExclusive(&demandLock);
     return out;
 }
+} // namespace
+
+prompt_buttons::Demand game_prompts::demand() {
+    return liveDemand(Of::named);
+}
+prompt_buttons::Demand game_prompts::fullDemand() {
+    return liveDemand(Of::all);
+}
 prompt_buttons::Demand game_prompts::wordedDemand() {
-    AcquireSRWLockExclusive(&demandLock);
-    const auto out = liveDemands.demand(GetTickCount64(), true);
-    ReleaseSRWLockExclusive(&demandLock);
-    return out;
+    return liveDemand(Of::worded);
 }
 float game_prompts::screenFade() {
     AcquireSRWLockShared(&demandLock);
@@ -817,7 +824,7 @@ Live game_prompts::live() {
     out.cleared = cleared.load(std::memory_order_relaxed);
     out.named = named.load(std::memory_order_relaxed);
     out.rewritten = rewrote.load(std::memory_order_relaxed);
-    out.demand = prompt_buttons::pack(demand());
+    out.demand = prompt_buttons::pack(liveDemand(Of::all));
     out.lastDemand = lastPacked.load(std::memory_order_relaxed);
     out.beyondPlay = beyondPlay.load(std::memory_order_relaxed);
     out.keyboardTexts = keyboardTexts.load(std::memory_order_relaxed);

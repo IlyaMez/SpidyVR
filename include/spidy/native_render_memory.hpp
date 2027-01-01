@@ -61,35 +61,54 @@ inline Fields replaced(Fields f, uint64_t ring, uint32_t bytes) {
 inline uint32_t ringStatus(const Fields& f, uint64_t installed) {
     return !f.ring ? 1 : f.ring == installed ? 3 : 2;
 }
-// The scene's slot pool (native_stream.hpp: the far buildings' full models and
-// the props and details of the hibernate zones near the head). Its size is the
-// first of the game's Scene settings (7a89780: 409,600 slots). Only the scene
-// registry's setup reads it (19116c0, called once from 16fdd4a as the game
-// makes its world), and sizes two things by it: the pool's free-slot bitset
-// (+1b0) and its share of the Scene Gpu Registry buffer (+140, 0x80 bytes a
-// slot, for every instance in the scene). In VR the far buildings filled the
-// pool to 95% in a swing, and it refused some (November 1's probe), so a
-// session can ask for a larger pool before that setup runs (SpidyScenePool):
-// the setting is raised once, as the setup starts.
-inline constexpr uint32_t scenePoolMost = 400;
-// The pool for `percent` of the game's `slots`, or the game's own: percent
-// 100-400, slots 1 to 4M.
-inline int32_t scenePool(int32_t slots, uint32_t percent) {
-    if (slots <= 0 || slots > (1 << 22) || percent <= 100 || percent > scenePoolMost)
-        return slots;
-    return static_cast<int32_t>(static_cast<int64_t>(slots) * percent / 100);
+// The scene's pools: places for the models, lights and visual effects of what
+// is loaded around the player, and slots for the far buildings' full models and
+// the props near the head (native_stream.hpp). Their sizes are settings of the
+// game's (7a89770 on), fixed for its life and made for a city loaded 150 m
+// around one flat view. VR fills them: the far buildings had 95% of the slots
+// in a swing, and some were refused (November 1); and with the city loaded from
+// farther out (native_city.hpp) the lights were full at 275 m and the models at
+// 300 (December 31). The game takes that badly: what puts an actor into the
+// world (159db20) does not look whether it got a place, and a parked car without
+// one crashed the game.
+struct ScenePools {
+    int32_t slots{}, models{}, lights{}, effects{};
+    friend bool operator==(const ScenePools&, const ScenePools&) = default;
+};
+inline constexpr ScenePools gamePools{409600, 204800, 10240, 8192}, spidyPools{655360, 327680, 20480, 16384};
+// The game's code keeps an index into the registry of all of them on the
+// graphics card in 20 bits; it holds 4,096 of another kind and 4,096 spare too
+// (19116c0). Spidy's take 39 MB more of the PC's memory and 20 MB of the card's.
+static_assert(spidyPools.slots + spidyPools.models + spidyPools.effects + 2 * 4096 < 1 << 20);
+// One of the main thread's two scratch memories: a fixed block, filled from its
+// start and from its end, and emptied by putting the two counts back (1756fe0,
+// 1757030). Each frame the scene's update lists all of its objects in them, 8
+// bytes for every place in the table (1914d70), without looking whether they
+// had the room: with larger pools they did not.
+struct Scratch {
+    uint64_t block{};
+    uint32_t bytes{}, used{}, usedFromEnd{}, align{}, flags{};
+};
+inline constexpr uint32_t scratchMore = 4u << 20;
+// Whether it may be moved to a larger block: it reads as one, and all of its
+// block is there from the start (flags 1 and 2: it is not). What is in the old
+// block stays there, and stays right: the game keeps pointers to it, but for
+// what comes next only the two counts.
+inline bool movable(const Scratch& s) {
+    return s.block > 0x10000 && s.bytes >= (256u << 10) && s.bytes <= (256u << 20) && !(s.flags & 3) &&
+           s.used <= s.bytes && s.usedFromEnd <= s.bytes - s.used;
 }
 struct ScenePoolData {
-    uint32_t magic = 0x53435050, version = 1, bytes = sizeof(ScenePoolData);
-    // 0 not asked, 1 waiting for the game's setup, 2 raised there, 3 the game
-    // had set its pool up already, 4 the game's code read otherwise.
+    uint32_t magic = 0x53435050, version = 2, bytes = sizeof(ScenePoolData);
+    // 0 not asked, 1 waiting for the renderer's start, 2 raised there, 3 the
+    // game had started its renderer already, 4 the game's code or sizes read
+    // otherwise.
     uint32_t status{};
     volatile int64_t sequence{};
-    uint32_t percent{};
-    int32_t gameSlots{}, slots{};
-    uint32_t setups{};
+    ScenePools game{}, now{};
+    uint32_t scratchKb[2]{}; // the game's own; Spidy's have scratchMore on top
 };
-static_assert(sizeof(ScenePoolData) == 40);
+static_assert(sizeof(ScenePoolData) == 64);
 // Telemetry, read by the session tools.
 struct Data {
     uint32_t magic = 0x53524d44, version = 1, bytes = sizeof(Data);

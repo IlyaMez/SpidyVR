@@ -1,4 +1,4 @@
-# Draws the combat marks (the target ring, the called blow's arrow, the bursts and the count) over two eye
+# Draws the combat marks (the target's darts, the called blow's sign, the bursts and the count) over two eye
 # captures of a VR session, without a headset, and writes PNG sheets of their states and poses.
 #
 #   tools\preview-marks.ps1 -Far <capture.png> -FarAt 337,262 -FarMetres 2.6 `
@@ -7,7 +7,7 @@
 # A capture is one of a session report's `*-eyes\NNNN-view.png` (512 pixels wide). -FarAt and -NearAt are the
 # capture's pixel at the enemy's chest; the metres, how far off he is. Without a capture the backdrop is plain,
 # dark to the left and pale to the right. The sheets go to -Out (reports\mark-preview, or reports\mark-preview-tech
-# for -Style Tech, the SPIDY VR tab's UI STYLE): for each of the two, `marks.png` (the ring and the calls, at rest
+# for -Style Tech, the SPIDY VR tab's UI STYLE): for each of the two, `marks.png` (the darts and the calls, at rest
 # and as they land), `blows.png` (the bursts and the count, pose by pose), `sense.png`, `aim.png` (the aim markers)
 # and `eye.png` (the whole eye image with a call on him), and for the near one `wheel.png`, `meter.png` (slow
 # motion's), `padlayer.png` (the pad layer's sign), `panel.png` (the calibration's) and `lesson.png` (the combat lesson's), at about the headset's

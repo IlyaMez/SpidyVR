@@ -9,11 +9,13 @@ import sys
 import tempfile
 import time
 import unittest
+import zlib
 from unittest.mock import MagicMock, Mock, patch
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'tools'))
 from probe_stereo_gpu import snapshot as gpu_snapshot, save_eye_images
 from run_game_vr import (snapshot as xr_snapshot, accepted as accepted_xr, timing_snapshot, frame_rates,
                          appearance_snapshot, stream_snapshot, pace_snapshot, blur_snapshot, sight_snapshot, reproject_snapshot,
+                         city_snapshot, steps_snapshot, walk_snapshot,
                          eye_snapshot, save_eye_snapshot, hud_capture_snapshot, save_hud_capture, costume_snapshot,
                          phone_snapshot,
                          rgb_rows, crop_origin, remove_pictures,
@@ -407,14 +409,16 @@ class ProtocolTests(unittest.TestCase):
             phone_snapshot(Reader(raw), 0)
 
     def test_hud_capture_decodes_the_probe_and_saves_its_snapshot_and_drops_replaced_ones(self):
-        raw = bytearray(184)
-        struct.pack_into('<4IQ', raw, 0, 0x53484350, 2, 184, 2, 6)
-        struct.pack_into('<Q6I', raw, 24, 0x1234, 64, 64, 87, 1, 4, 1)
+        raw = bytearray(216)
+        struct.pack_into('<4IQ', raw, 0, 0x53484350, 4, 216, 2, 6)
+        struct.pack_into('<Q6I', raw, 24, 0x1234, 64, 128, 87, 1, 4, 1)
         struct.pack_into('<5Q2I', raw, 56, 900, 880, 0, 1, 2, 64, 1)
         struct.pack_into('<2Q2I', raw, 104, 300, 3, 0, 0)
         struct.pack_into('<2Q2I', raw, 128, 3, 0x40000, 256, 1)
         # STEADY HUD: copies with the pairs, into the layer, frames that showed it; the last pair's state unknown.
-        struct.pack_into('<3Q2I', raw, 152, 700, 690, 1400, 2, 5)
+        struct.pack_into('<3Q2IQ', raw, 152, 700, 690, 1400, 2, 5, 1398)
+        # The looks, what the newest found, and the picture's rows: every second one of the panel's.
+        struct.pack_into('<Qf2I', raw, 192, 41, .1875, 64, 2)
         shot = hud_capture_snapshot(Reader(raw, struct.pack('<Q', 6)), 0)
         self.assertEqual((shot['path'], shot['found'], shot['width'], shot['format']), ('wrapped', True, 64, 87))
         self.assertEqual((shot['barriers'], shot['executed'], shot['odd'], shot['mismatched']), (900, 880, 1, 2))
@@ -422,7 +426,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual((shot['snapshots'], shot['row_pitch'], shot['swap']), (3, 256, True))
         self.assertEqual((shot['staged'], shot['layer_copies'], shot['layer_frames'], shot['stage_skip']),
                          (700, 690, 1400, 'unknown_state'))
-        self.assertEqual(shot['registered'], 5)
+        self.assertEqual((shot['registered'], shot['drawn']), (5, 1398))
+        self.assertEqual((shot['looks'], shot['covered'], shot['rows'], shot['apart']), (41, .1875, 64, 2))
         # The game stopped drawing into the followed texture: the copy says so.
         struct.pack_into('<I', raw, 176, 7)
         self.assertEqual(hud_capture_snapshot(Reader(raw, struct.pack('<Q', 6)), 0)['stage_skip'], 'stale')
@@ -441,9 +446,15 @@ class ProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             folder = pathlib.Path(folder)
             files = save_hud_capture(Reader(bytes(pixels), raw, struct.pack('<Q', 6)), 0, shot, folder, '0003')
-            self.assertEqual((files['color'], files['alpha'], files['scale'], files['covered']),
-                             ('0003-color.png', '0003-alpha.png', 1, .5))
-            self.assertTrue((folder / '0003-color.png').read_bytes().startswith(b'\x89PNG'))
+            self.assertEqual(files, dict(color='0003-color.png', alpha='0003-alpha.png', scale=2))
+            # As many columns as rows are apart: the panel's own shape. Blue on its left, clear on its right.
+            for name, left in (('color', (0, 0, 255)), ('alpha', (255, 255, 255))):
+                png = (folder / f'0003-{name}.png').read_bytes()
+                self.assertTrue(png.startswith(b'\x89PNG'))
+                self.assertEqual(struct.unpack_from('>2I', png, 16), (32, 64))
+                start = png.index(b'IDAT') + 4
+                lines = zlib.decompress(png[start:start + struct.unpack_from('>I', png, start - 8)[0]])
+                self.assertEqual((tuple(lines[1:4]), tuple(lines[1 + 31 * 3:1 + 32 * 3])), (left, (0, 0, 0)))
             newer = bytearray(raw)
             struct.pack_into('<Q', newer, 128, 4)
             self.assertIsNone(save_hud_capture(Reader(bytes(pixels), newer, struct.pack('<Q', 6)), 0, shot,
@@ -480,6 +491,73 @@ class ProtocolTests(unittest.TestCase):
         struct.pack_into('<Q', odd, 16, 7)
         self.assertIsNone(stream_snapshot(Reader(*([bytes(odd)] * 8)), 0))
         self.assertIsNone(stream_snapshot(Reader(bytes(raw[:40])), 0))
+
+    def test_city_decodes_its_distances_fades_and_loads(self):
+        raw = bytearray(128)
+        struct.pack_into('<4IQI5f9I7f4I', raw, 0, 0x59544943, 1, 128, 3, 8, 300, .7, 150, 170, 275, 308,
+                         729, 720, 14, 12, 21, 6, 1, 1, 4, 5., 2.5, 900., 180., .9, .21, .55, 9000, 21000, 0, 1)
+        result = city_snapshot(Reader(raw, struct.pack('<Q', 8)), 0)
+        self.assertTrue(result['fades'] and result['tiles_moved'])
+        self.assertFalse(result['at_once'] or result['restored'])
+        self.assertEqual((result['wanted_m'], result['game_load_m'], result['game_unload_m'], result['load_m'],
+                          result['unload_m'], result['fade_s']), (300, 150, 170, 275, 308, .7))
+        self.assertEqual((result['tiles'], result['blocks'], result['asked'], result['there'],
+                          result['most_asked']), (729, 720, 14, 12, 21))
+        self.assertEqual((result['raised'], result['lowered'], result['lowered_for']), (6, 1, 'frames'))
+        self.assertEqual((result['loads'], result['load_mean_s'], result['load_most_s'], result['loaded_mean_m'],
+                          result['loaded_nearest_m']), (4, 1.25, 2.5, 225, 180))
+        self.assertEqual((result['waited'], result['spare'], result['pool'], result['fullest'],
+                          result['free_video_mb'], result['free_memory_mb']), (.9, .21, .55, 'lights', 9000, 21000))
+        # The game's own fades asked for, at a fixed distance; the distances not moved; nothing loaded yet.
+        struct.pack_into('<I', raw, 12, 1)
+        struct.pack_into('<I', raw, 24, 0x30000 | 200)
+        struct.pack_into('<I', raw, 80, 0)
+        result = city_snapshot(Reader(raw, struct.pack('<Q', 8)), 0)
+        self.assertFalse(result['fades'] or result['tiles_moved'])
+        self.assertTrue(result['at_once'])
+        self.assertEqual((result['wanted_m'], result['load_mean_s'], result['loaded_nearest_m']), (200, None, None))
+        bad = bytearray(raw)
+        struct.pack_into('<I', bad, 4, 2)
+        with self.assertRaisesRegex(RuntimeError, 'protocol mismatch'):
+            city_snapshot(Reader(bytes(bad)), 0)
+        odd = bytearray(raw)
+        struct.pack_into('<Q', odd, 16, 9)
+        self.assertIsNone(city_snapshot(Reader(*([bytes(odd)] * 8)), 0))
+        self.assertIsNone(city_snapshot(Reader(bytes(raw[:40])), 0))
+
+    def test_walk_decodes_the_step_and_rejects_torn_reads(self):
+        raw = bytearray(struct.pack('<4Iq3Q2I3f3f2f2I2f2I', 0x534d5658, 1, 112, 3, 8, 9000, 4000, 0x38ca9c8, 2, 1,
+                                    3, 5, 4, 6, 0, 8, 5.6, 9.9, 1, 1, .75, .25, 1, 0))
+        self.assertEqual(len(raw), 112)
+        result = walk_snapshot(Reader(raw, struct.pack('<Q', 8)), 0)
+        self.assertTrue(result['states_known'] and result['leased'] and result['ours'] and result['on_ground'])
+        self.assertEqual((result['steps'], result['walked'], result['state'], result['stance']),
+                         (9000, 4000, '0x38ca9c8', 'run'))
+        self.assertEqual((result['asked_mps'], result['given_mps'], result['jog_mps'], result['sprint_mps'],
+                          result['runs'], result['pace'], result['run'], result['kept_crawling']),
+                         (5, 10, 5.6, 9.9, True, .75, .25, True))
+        bad, odd = bytearray(raw), bytearray(raw)
+        struct.pack_into('<I', bad, 4, 2)
+        with self.assertRaisesRegex(RuntimeError, 'protocol mismatch'):
+            walk_snapshot(Reader(bytes(bad)), 0)
+        struct.pack_into('<Q', odd, 16, 9)
+        self.assertIsNone(walk_snapshot(Reader(*([bytes(odd)] * 8)), 0))
+        self.assertIsNone(walk_snapshot(Reader(bytes(raw[:40])), 0))
+
+    def test_steps_decode_the_lift_and_what_was_apart_from_it(self):
+        raw = bytearray(struct.pack('<4Iq3Q4f4I4f', 0x534d5659, 1, 96, 3, 8, 9000, 700, 300, -.05, .27, .01, .12,
+                                    4, 0, 0, 0, .08, 0, 0, 0))
+        self.assertEqual(len(raw), 96)
+        result = steps_snapshot(Reader(raw, struct.pack('<Q', 8)), 0)
+        self.assertTrue(result['on'] and result['hooked'])
+        self.assertEqual((result['frames'], result['lifted'], result['levelled'], result['lift_m'], result['most_m'],
+                          result['spring_m'], result['spring_most_m']), (9000, 700, 300, -.05, .27, .01, .12))
+        self.assertEqual(result['frames_apart'], dict(head=4, body=0, webs=0, eyes=0))
+        self.assertEqual(result['most_apart_m'], dict(head=.08, body=0, webs=0, eyes=0))
+        bad = bytearray(raw)
+        struct.pack_into('<I', bad, 8, 100)
+        with self.assertRaisesRegex(RuntimeError, 'protocol mismatch'):
+            steps_snapshot(Reader(bytes(bad)), 0)
 
     def test_pace_decodes_waits_and_rejects_torn_reads(self):
         raw = bytearray(64)
@@ -707,16 +785,16 @@ class ProtocolTests(unittest.TestCase):
         self.assertFalse(assess_swing(samples,final,True,(0,0,0))['passed'])
 
     def test_swing_feedback_and_two_anchor_boundaries(self):
-        raw = bytearray(272)
-        struct.pack_into('<4IQ9Q10f2I', raw, 0, 0x53574441,4,272,2,4,
+        raw = bytearray(280)
+        struct.pack_into('<4IQ9Q10f2I', raw, 0, 0x53574441,5,280,2,4,
                          *range(1,10), *range(10,19), .01,1,0)
         struct.pack_into('<2I5f',raw,144,1,0x3000123,1,2,3,40,50)
         struct.pack_into('<2I5f',raw,172,0,0xffffffff,4,5,6,70,80)
         struct.pack_into('<4I',raw,224,2,1,7,0)
-        struct.pack_into('<I4f3I',raw,240,1,-1,0,0,.9,3,2,1)
+        struct.pack_into('<I4f5I',raw,240,1,-1,0,0,.9,3,2,1,4,5)
         result = swing_snapshot(Reader(raw,struct.pack('<Q',4)),0)
         self.assertEqual((result['wall'],result['wall_normal'],result['walls'],result['wall_jumps'],
-                          result['mount']),(1,(-1,0,0),3,2,1))
+                          result['mount'],result['duct'],result['kept']),(1,(-1,0,0),3,2,1,4,5))
         self.assertAlmostEqual(result['wall_distance'],.9,places=6)
         self.assertEqual(result['source_step'],9)
         self.assertEqual(result['position'],(10,11,12))
@@ -735,8 +813,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<I2f',packet,72),(1,1,1))
 
     def test_grab_feedback_decodes_each_hand_the_body_driver_and_rejects_torn_reads(self):
-        raw = bytearray(368)
-        struct.pack_into('<4Iq10Q4I', raw, 0, 0x53475244, 3, 368, 2, 6, *range(1, 11), 5, 0, 6, 0)
+        raw = bytearray(392)
+        struct.pack_into('<4Iq10Q4I', raw, 0, 0x53475244, 4, 392, 2, 6, *range(1, 11), 5, 0, 6, 0)
         # Hands (48 bytes): phase, kind, target, end, length, taut, tension, trailing, reserved.
         struct.pack_into('<2IQ4fIf2I', raw, 120, 3, 1, 0x2156b32d740, -293.5, 2.25, -179.5, .7, 1, .125, 0, 0)
         struct.pack_into('<2IQ4fIf2I', raw, 168, 0, 1, 0x2156b32d800, 1.5, 2.5, 3.5, 0, 0, 0, 1, 0)
@@ -744,6 +822,8 @@ class ProtocolTests(unittest.TestCase):
         struct.pack_into('<6f2f', raw, 304, 1, 2, 3, 4, 5, 6, .00415, .0332)
         # Three thugs knocked into the game's flight, 40 steps steered, 2 blows for what they struck, 1 thug struck.
         struct.pack_into('<4Q', raw, 336, 3, 40, 2, 1)
+        # Four weapons asked out of enemies' hands: three came, one the game kept.
+        struct.pack_into('<3Q', raw, 368, 4, 3, 1)
         result = grab_snapshot(Reader(raw, struct.pack('<q', 6)), 0)
         self.assertEqual((result['grabs'], result['throws'], result['lost'], result['landed']), (3, 6, 8, 10))
         self.assertEqual((result['candidates'], result['kinds']), (5, 6))
@@ -760,6 +840,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual((result['commanded'], result['observed']), ((1, 2, 3), (4, 5, 6)))
         self.assertAlmostEqual(result['step_dt'], .0332, places=6)
         self.assertEqual((result['launches'], result['flown'], result['impacts'], result['struck']), (3, 40, 2, 1))
+        self.assertEqual((result['weapons_asked'], result['weapons_taken'], result['weapons_kept']), (4, 3, 1))
         torn = bytearray(raw)
         struct.pack_into('<q', torn, 16, 7)
         self.assertIsNone(grab_snapshot(Reader(*([torn, struct.pack('<q', 7)]*8)), 0))
@@ -810,8 +891,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertIsNone(punch_snapshot(Reader(*([torn, struct.pack('<q', 5)]*8)), 0))
 
     def test_strike_feedback_decodes_the_strikes_the_blows_and_the_latest_of_each(self):
-        raw = bytearray(424)
-        struct.pack_into('<4Iq', raw, 0, 0x53535452, 4, 424, 2, 8)
+        raw = bytearray(440)
+        struct.pack_into('<4Iq', raw, 0, 0x53535452, 5, 440, 2, 8)
         # Opened, landed, missed, held; blows and their kinds; thugs' flights given and refused.
         struct.pack_into('<4Q', raw, 24, 7, 5, 2, 1)
         struct.pack_into('<8Q', raw, 56, 19, 3, 2, 4, 1, 3, 9, 1)
@@ -853,6 +934,11 @@ class ProtocolTests(unittest.TestCase):
                          ('0x1c517822940', 4, [12, 3.25, -42]))
         self.assertEqual((result['cue']['locked'], result['swung'], result['strike_called'], result['passed_over']),
                          (True, 3, 2, 5))
+        # Three of the four flew off from the blow that did it, one of them up again after the fall.
+        self.assertEqual((result['sent_off'], result['finished']), (0, 0))
+        struct.pack_into('<2Q', raw, 424, 3, 1)
+        result = strike_snapshot(Reader(raw, struct.pack('<q', 8)), 0)
+        self.assertEqual((result['sent_off'], result['finished']), (3, 1))
         # Why the swings that opened nothing did, and the blows a guard stopped.
         self.assertEqual((result['refused'], result['blocked'], result['last_refused']), ({}, 0, 'none'))
         struct.pack_into('<10QQI', raw, 328, 0, 6, 2, 3, 1, 4, 5, 7, 1, 8, 9, 9)
@@ -1838,13 +1924,13 @@ class ProtocolTests(unittest.TestCase):
                                      (collision_snapshot, 0x53435044, 2160),
                                      (movement_snapshot, 0x534d5044, 57408),
                                      (motion_snapshot, 0x534d5644, 176), (ray_snapshot, 0x53525944, 784),
-                                     (swing_snapshot,0x53574441,272),(timing_snapshot,0x5358544d,344),
+                                     (swing_snapshot,0x53574441,280),(timing_snapshot,0x5358544d,344),
                                      (appearance_snapshot,0x53415044,360),(eye_snapshot,0x53455353,112),
-                                     (grab_snapshot,0x53475244,368),(body_snapshot,0x53424453,144),
+                                     (grab_snapshot,0x53475244,392),(body_snapshot,0x53424453,144),
                                      (punch_snapshot,0x53505544,168),(shooter_snapshot,0x53484f44,296),
-                                     (strike_snapshot,0x53535452,424),(focus_snapshot,0x53464344,56),
+                                     (strike_snapshot,0x53535452,440),(focus_snapshot,0x53464344,56),
                                      (sound_snapshot,0x53534e44,72),(dodge_snapshot,0x53444744,128),
-                                     (hud_capture_snapshot,0x53484350,184)):
+                                     (hud_capture_snapshot,0x53484350,216)):
             raw = bytearray(size)
             struct.pack_into('<4IQ', raw, 0, magic, 99, size, 2, 4)
             with self.assertRaisesRegex(RuntimeError, 'protocol mismatch'):
@@ -2251,6 +2337,12 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn("is asking for RT (hold) - in VR: a web, either hand's grip, held.", prompts_line(swing))
         self.assertIn("in VR: a web, either hand's trigger, held.", prompts_line(swing, trigger_webs=True))
         self.assertIn("in VR: A + a web, either hand's grip.", prompts_line(0x1000 | 1 << 17 | 3 << 30))
+        # One whose words name a gesture for the triggers (2 in bits 30 and 31): "Push the right stick straight up
+        # and hold it to perform a Zip To Point move" is the game's LT + RT, and no trigger answers it.
+        zip_line = prompts_line(3 << 16 | 2 << 30)
+        self.assertIn('The game is asking for LT + RT - in VR: what the line says.', zip_line)
+        self.assertNotIn('trigger', zip_line)
+        self.assertIn('in VR: A + what the line says.', prompts_line(0x1000 | 3 << 16 | 2 << 30))
         self.assertIsNone(prompts_line(1 << 30))
 
     def test_view_switches_say_why_play_left_the_headset_and_what_was_asked(self):

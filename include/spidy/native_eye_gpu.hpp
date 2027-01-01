@@ -1,4 +1,5 @@
 #pragma once
+#include "steady_hud.hpp"
 #include <cstdint>
 #include <d3d12.h>
 #include <functional>
@@ -71,10 +72,14 @@ uint32_t mirrored();
 // mirror shows a copy of it while one is fresh (monitor_rate.hpp), so Spidy's
 // own marks are on the monitor too. A copy is made only once the window has
 // shown the last one: one eye-sized copy on the game's queue for each picture
-// the window gets, none while it mirrors nothing. mirroredShown() counts the
-// presents that drew such a copy (diagnostic).
-void keepShownEye(ID3D12Resource* left);
+// the window gets, none while it mirrors nothing. `hud`: where that eye sees
+// STEADY HUD's layer, which the headset lays over the image and the window has
+// to lay on itself (not valid: no layer on this frame). mirroredShown() counts
+// the presents that drew such a copy, mirroredHud() those with the HUD on it
+// (diagnostic).
+void keepShownEye(ID3D12Resource* left, const steady_hud::OnEye& hud);
 uint32_t mirroredShown();
+uint32_t mirroredHud();
 // The game's adapter's local memory as DXGI gives it to the game: its budget
 // and the game's use of it, bytes. False before start() or where DXGI cannot
 // say. The game's main thread only.
@@ -107,13 +112,13 @@ struct ScreenData {
     uint32_t skip{}, backBufferFormat{};
 };
 static_assert(sizeof(ScreenData) == 72);
-// The steadier-HUD probe (hud_capture.hpp, SpidyHudCapture), only while
-// STEADY HUD is on (hudLayerOn). native_hud (main thread) registers the
-// panel's texture as it finds it (`path`: how), and says whether it is
-// wanted; while it is, a Present now and then copies the texture back to
+// The HUD panel's texture (hud_capture.hpp, SpidyHudCapture), only while
+// STEADY HUD is on (hudLayerOn). native_hud (main thread) registers it as it
+// finds it (`path`: how; false: it is not followed), and says whether it is
+// wanted; while it is, a Present now and then copies some of its rows back to
 // memory, in the state the game's executed barriers left it. Nothing here
-// can stop the eye views: the probe's own failures only skip.
-void registerHud(ID3D12Resource* resource, uint32_t path);
+// can stop the eye views: its own failures only skip.
+bool registerHud(ID3D12Resource* resource, uint32_t path);
 void refuseHud();
 void wantHud(bool wanted);
 // STEADY HUD (steady_hud.hpp). While wanted, the copy of each new eye pair
@@ -121,15 +126,23 @@ void wantHud(bool wanted);
 // latestHud: the newest such copy's size, how many were made and when
 // (GetTickCount64); false before the first. fillHudLayer: that copy into
 // `target` (the layer's image: RENDER_TARGET state, RGBA8, the same size), on
-// the game's queue; false when it was not. hudLayerShown counts a headset
+// the game's queue; false when it was not. hudLayerReady: there is room for
+// that copy now; asked before an image of the layer is taken for it, as an
+// image taken and not filled shows nothing. hudLayerShown counts a headset
 // frame that showed the layer (SpidyHudCapture).
 void wantHudLayer(bool wanted);
 // STEADY HUD is on: the game's barriers on the panel are followed (and only
 // then), and native_hud looks for its texture.
 bool hudLayerOn();
 bool latestHud(uint32_t& width, uint32_t& height, uint64_t& copies, uint64_t& copiedMs);
+bool hudLayerReady();
 bool fillHudLayer(ID3D12Resource* target);
 void hudLayerShown();
+// The game's render command has the panel's movie to draw into the registered
+// texture this frame (native_hud.cpp, a render worker; not when it draws into
+// one that was refused): the texture is alive though no barrier tells of it
+// (hud_capture::stale).
+void hudDrawn();
 // Something of Spidy's drawn onto an image of the game's between the game's own draws (the main menu's costume,
 // native_costume.hpp): over all that is on the GPU's queue, under all that comes to it next. For the thread that
 // hands the game's lists to that queue: from another one it overtakes those still on their way there

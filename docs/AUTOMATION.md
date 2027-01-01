@@ -201,8 +201,11 @@ second by default and 0 every frame; `--own-shadows` gives each eye its own
 sun shadow maps, as before October 11; `--eye-lens-distances` leaves the eyes
 the detail, draw and texture distances their own wide lenses give, as before
 October 19; `--building-reach 50`..`400` is how far away the far buildings draw
-their full models, in percent of the game's 145 m (150 by default); the
-report's `eyes` has `upscale`, `antialiased`, `game_monitor_view`,
+their full models, in percent of the game's 145 m (200 by default);
+`--city-ahead 150`..`500` is how far out, in metres, the city's tiles load at
+most (300 by default, 0 the game's own 150), and `--game-fades` keeps the game's
+own fades from a building's card to the building; the
+report's `city` has both as they were, and its `eyes` has `upscale`, `antialiased`, `game_monitor_view`,
 `monitor_rate`, `shared_shadows`, `game_distances`, `building_reach` and
 `render_size`, and its
 `appearance` has `eye_distance_scale`, `eye_detail` (the left eye's lens scale
@@ -212,7 +215,10 @@ game view); `stand_on_walls` is in `vr_settings`, off with `--no-stand-on-walls`
 and `surface.view_tilt_deg` is how far the view leans now, 90 standing on a
 wall; `--no-wall-run` leaves walls to the game's crawl; swing samples carry
 `wall` (0 none, 1 the swing's wall, 2 the game's crawl), `wall_normal`,
-`wall_distance`, `walls` and `wall_jumps`, swing data version 4; `hud`, the HUD setting, 0 off to 3 large, is in `vr_settings` and
+`wall_distance`, `walls` and `wall_jumps`, and since swing data version 5 `duct`
+(the game's crawl is in a vent or a duct) and `kept` (the level says so; the
+report's `walk` has it as `kept_crawling`); `hud`, the HUD setting, 0 off to 3
+large, is in `vr_settings` and
 `--hud`; `flip_speed`, degrees a second at full tilt, in `vr_settings` and
 `--flip-speed`); the body's status is version 2 (144 bytes).
 

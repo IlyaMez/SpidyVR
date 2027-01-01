@@ -2036,6 +2036,11 @@ void App::options(ImVec2 origin, ImVec2 size) {
                S(150), [&] { tabCombo("##webangle", Item::webAngle); });
     });
     group(1, 0, "Web tricks", [&] {
+        settingOption(Item::weaponPull, "Weapon pull",
+               "On the ground, yanking an armed enemy pulls the weapon away and brings it to your hand, to throw "
+               "or to drop; the next yank brings the enemy. Off: a yank always brings the enemy, and webs pass "
+               "weapons on the floor by, as before December 31.",
+               S(42), [&] { tabToggle("##weaponpull", Item::weaponPull); });
         settingOption(Item::webTie, "Web tie (experimental)",
                "Web an enemy up, put one web on a wall and the other on him, bring your hands together "
                "and click the right stick: he is stuck to the wall. On, a webbed enemy comes to you only "
@@ -2093,6 +2098,11 @@ void App::options(ImVec2 origin, ImVec2 size) {
                S(42), [&] { tabToggle("##swinglegs", Item::swingLegs); });
     });
     group(3, 0, "Running", [&] {
+        settingOption(Item::quickWalk, "Quick walk",
+               "On foot you start, stop and turn the moment the left stick does, at the game's own speeds. A light "
+               "push is a slow walk, and a kerb or a step no longer jolts your view. Off: the game's own walk, with "
+               "its start, its slide and its turn round, as before December 31.",
+               S(42), [&] { tabToggle("##quickwalk", Item::quickWalk); });
         settingOption(Item::pumpSprint, "Pump to sprint (experimental)",
                "Swing your arms like a runner while the left stick takes you forward, and you sprint; stop and you "
                "jog. Only on the ground with free hands, never in a fight. The stick's own sprint stays.",
@@ -2377,9 +2387,10 @@ void App::options(ImVec2 origin, ImVec2 size) {
             static constexpr int sizes[] = {0, 1, 2, 3};
             stepCombo("##hud", kHudSizes, sizes, 4, &o.hud);
         });
-        settingOption(Item::steadyHud, "Steady HUD (experimental)",
-               "The HUD shown by the headset itself, at its own rate, instead of drawn into the game's "
-               "picture: it holds still when the game falls behind. Off: as before, to compare.",
+        settingOption(Item::steadyHud, "Steady HUD",
+               "The HUD shown by the headset itself instead of drawn into the game's picture: its text is "
+               "sharper, and it holds still when the game falls behind. It lies over your hands. Off: drawn "
+               "into the picture, as before December 31.",
                S(42), [&] { tabToggle("##steadyhud", Item::steadyHud); });
         settingOption(Item::uiStyle, "UI style",
                "Spidy's own marks, gadget wheel and meters: Comic, printed like Spidy's videos, or Tech, like the "
@@ -2958,40 +2969,47 @@ void App::controls(ImVec2 origin, ImVec2 size) {
                                           "it, or climb hand over hand"},
           {"A corner in the way", "The web bends round it and holds; swing back and it lies straight again"}}},
         {"GRABBING",
-         {{"Grip, aimed at a prop or thug", "Catch it with your web"},
+         {{"Grip, aimed at a prop or an enemy", "Catch it with your web"},
           {"Trigger", "Reel it in"},
           {"Pull the hand sharply", "Yank it to your hand"},
-          {"Release the grip", "Throw it: the harder you swing, the faster it flies"}}},
+          {"The same, at an armed enemy", "On the ground, the weapon comes to your hand; yank again for the enemy "
+                                          "(WEAPON PULL in VR WEBS)"},
+          {"Release the grip", "Throw it, the way your arm went: the faster the arm, the faster it flies. Near "
+                               "enough to an enemy, it goes there"},
+          {"Civilians and police", "Your hands do not aim at them: no mark, no web, no web ball"}}},
         {"FIGHTING",
-         {{"Punch a thug", "A fist that meets him fast lands a blow, as hard as it moved. You feel it, hear it and see "
-                           "it, and time stops for a moment"},
-          {"Punch at a thug across the room", "Web strike: you fly to him and the blow lands as you arrive. Up to "
-                                              "10 m, from the ground, a jump or a swing"},
-          {"Punch along your web at the thug it holds", "The same: you go to him. A sharp pull still yanks him to you"},
-          {"Uppercut", "Lifts him into the air. Strike up after him: you hang beside him while your blows land"},
-          {"Punch down at a thug in the air", "Slams him into the ground"},
-          {"Blows in a row", "Count up (X2, X3...): each hits harder, and the fifth is a finisher that sends him "
-                             "flying, if you throw it the way its arrow points"},
-          {"A ring over a thug", "Your next punch goes to him and to nobody else: the one you look at, up to 10 m "
-                                 "away. Hit him and the ring locks on (four ticks) until he is down"},
+         {{"Punch an enemy", "A fist that meets one fast lands a blow, as hard as it moved. You feel it, hear it and "
+                             "see it: your glove stays on the enemy and time stops for a moment"},
+          {"Punch at an enemy across the room", "Web strike: you fly there, stop a step away, and the blow lands as "
+                                                "you arrive. Up to 10 m, from the ground, a jump or a swing"},
+          {"Punch along your web at the enemy it holds", "The same: you go there. A sharp pull still yanks the enemy "
+                                                         "to you"},
+          {"Uppercut", "Lifts an enemy into the air. Strike up after it: you hang there while your blows land"},
+          {"Punch down at an enemy in the air", "Slams it into the ground"},
+          {"Blows in a row", "Count up (X2, X3...): each hits harder, and the fifth is a finisher that sends the "
+                             "enemy flying, if you throw it the way its arrow points"},
+          {"Four darts on an enemy", "Your next punch goes there and to nobody else: the enemy you look at, up to "
+                                     "10 m away, one at arm's length first. Hit it and the darts close and turn red: "
+                                     "they stay on that enemy until it is down"},
           {"Change target", "Look squarely at another enemy for a third of a second"},
-          {"KO!", "A thug your blow knocked out: the ring is free, look at the next one"},
-          {"An arrow into the ring", "A called blow, from your second blow on. It comes in from the side your fist "
-                                     "comes from: swing a hook from that side, an uppercut from below or a blow "
-                                     "down from above, at arm's reach or at the marked thug across the room. It hits "
-                                     "harder and throws him that way; the yellow arrow into a jagged red ring calls "
-                                     "the finisher"},
-          {"Spider-Sense lines over a thug", "He is about to hit you, as the game itself warns you. The ring closes "
-                                             "on the blow; the yellow burst is now. Out of view his mark shows near "
-                                             "the middle of your view, its arrowhead pointing to him"},
-          {"Blue lines: throw a fist at him", "The counter: his attack breaks, he is your target, and you fly to "
-                                              "him if he is out of reach. The blow sends him flying"},
-          {"Red lines / yellow lines", "Dodge (B) / jump (A): no counter breaks this attack"},
-          {"Lines while you swing", "A web carrying you dodges red and blue lines' blows by itself: the game's "
-                                    "own dodge on the move, with its Focus"},
-          {"Yank a thug while you are in the air", "He flies to you and floats in front of you; time slows as he "
-                                                   "arrives and you hang there. Hit him"},
-          {"Slow motion by itself", "Time slows for a moment at a finisher, a called blow, a thug who arrives in "
+          {"KO!", "An enemy your blow knocked out, flying off. The mark is free: look at the next one"},
+          {"An arrow with a fist on it", "A called blow, from your second blow on: HOOK, UPPERCUT or SMASH. Swing "
+                                         "your fist the way the drawn one goes, at arm's reach or at the marked "
+                                         "enemy across the room. It hits harder and throws the enemy that way; the "
+                                         "larger one, yellow on red, is the finisher"},
+          {"PUNCH! DODGE! or JUMP! over an enemy", "It is about to hit you, as the game itself warns you, and the "
+                                                   "word is what to do. The ring closes on the blow. Out of view, "
+                                                   "the mark shows near the middle of your view, its arrowhead "
+                                                   "pointing to the enemy"},
+          {"PUNCH! (blue)", "The counter, a fist thrown at that enemy: its attack breaks, and you fly there if it is "
+                            "out of reach. The blow sends it flying"},
+          {"DODGE! (red), JUMP! (yellow)", "B, or a quick step or lean out of the way / A: no counter breaks this "
+                                           "attack"},
+          {"PUNCH! or DODGE! while you swing", "The web that carries you dodges by itself: the game's own dodge on "
+                                               "the move, with its Focus"},
+          {"Yank an enemy while you are in the air", "It flies to you and floats in front of you; time slows as it "
+                                                     "arrives and you hang there. Hit it"},
+          {"Slow motion by itself", "Time slows for a moment at a finisher, a called blow, an enemy who arrives in "
                                     "front of you in the air, and a perfect dodge"}}},
         {"MOVING",
          {{"Left stick", "Walk and run"},
@@ -3022,7 +3040,7 @@ void App::controls(ImVec2 origin, ImVec2 size) {
           {"A button the game shows", "Press the one of that name: A, B, X and Y as they are, X its LB + RB, "
                                       "your left trigger its LT or LB, your right trigger its RT or RB, the "
                                       "stick clicks its L3 and R3, the right stick pushed its D-pad. While it "
-                                      "asks for X, a punch is that X"}}},
+                                      "asks for X, a punch is that X; in a fight your punches stay your own"}}},
         {"MENUS AND CUTSCENES",
          {{"Left stick", "Move through menus (they show on a screen in the headset)"},
           {"A  /  B", "Select  /  Back"},
@@ -3111,7 +3129,7 @@ void App::controls(ImVec2 origin, ImVec2 size) {
         ImGui::Dummy(ImVec2(0, S(10)));
         ImGui::TextUnformatted("Aim markers, blue for the left hand and orange for the right: a ring where a web would "
                                "hold, a faint dashed ring where it would hold in open air, a red cross where it would "
-                               "miss, and a turning ring of three arcs around a prop or thug it would catch. The marker "
+                               "miss, and three turning claws on a prop or an enemy it would catch. The marker "
                                "tightens as you squeeze the grip. AIM MARKERS in Settings > VR WEBS, or in "
                                "the launcher's options, hides them.");
         ImGui::PopTextWrapPos();

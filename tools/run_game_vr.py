@@ -30,7 +30,7 @@ from probe_game_swing import snapshot as swing_snapshot
 from probe_native_motion import snapshot as motion_snapshot
 from vr_launcher import (LauncherLock, alive, exit_status, bring_to_front, wait_for_game, enlarge_render_memory, elevated,
                          RENDER_MEMORY_HOOKS, NeedsAdministrator, NEEDS_ADMINISTRATOR_EXIT, CLOSE_GAME_EXIT,
-                         close_game)
+                         close_game, game_windows)
 import game_freeze
 import vr_display
 import xr_runtime
@@ -834,7 +834,8 @@ def demand_name(word):
             names.append(back if way == 1 else forward)
     # A QTE that asks for a stick to be moved any way, and a prompt that named
     # a key or a mouse button (prompt_buttons packs those in bits 27 to 29; 30
-    # and 31 say that a line in VR wording asks, and that it asks for a web).
+    # and 31 say whose words the line has: 1 VR wording, 2 VR wording that names
+    # a gesture for the triggers, 3 VR wording that asks for a web).
     if word >> 27 & 1:
         names.append('left stick (any way)')
     if word >> 28 & 1:
@@ -876,9 +877,12 @@ def named_controls(word, trigger_webs=False):
     not among them: in VR play that stick turns the player. Both bumpers together are X's (since October 24),
     unless the game names its own X too; a trigger is its bumper only when that one is named alone. With
     `trigger_webs` (WEB BUTTON: TRIGGER) the grips answer for the triggers, which shoot the webs. Where the
-    game's RT is its web swing (bit 31: a line in VR wording about a web), a web is the answer."""
+    game's RT is its web swing (3 in bits 30 and 31: a line in VR wording about a web), a web is the answer; where
+    the line's words name a gesture for the triggers or the bumpers (2 there), the words themselves."""
     controls = []
-    web = word >> 31 & 1
+    web, gesture = word >> 30 == 3, word >> 30 == 2
+    if gesture:
+        word &= ~(0x300 | 3 << 16)
     pair = word & 0x300 == 0x300 and not word & 0x4000
     for bit, control in NAMED_CONTROLS:
         if pair and bit in (0x100, 0x200):
@@ -900,6 +904,8 @@ def named_controls(word, trigger_webs=False):
         controls = [control.replace('trigger', 'grip') for control in controls]
     if web:
         controls.append(f"a web, either hand's {'trigger' if trigger_webs else 'grip'}")
+    if gesture:
+        controls.append('what the line says')
     if not controls:
         return None
     return ' + '.join(controls) + (', held' if word >> 18 & 1 else '')
@@ -1281,12 +1287,13 @@ def strike_snapshot(game, address):
     swings that pointed at another enemy than the marked one and opened nothing. `refused` counts every swing in a
     fight that opened no strike by why (STRIKE_REFUSALS), `last_refused` the latest one's; `blocked` the blows an
     enemy's guard stopped; `came_to_nothing` the same sorted into missed gesture, wrong target, guard, cooldown and
-    out of reach."""
+    out of reach. Of the knockouts, `sent_off` are those whose last blow sent the enemy flying (every one but a blow
+    that floors, and a boss's), and `finished` those of them the fall at the end left up."""
     for _ in range(8):
-        raw = game.read(address, 424)
-        if len(raw) != 424:
+        raw = game.read(address, 440)
+        if len(raw) != 440:
             return None
-        if struct.unpack_from('<3I', raw) != (0x53535452, 4, 424):
+        if struct.unpack_from('<3I', raw) != (0x53535452, 5, 440):
             raise RuntimeError('Strike protocol mismatch')
         if struct.unpack_from('<Q', raw, 16)[0] & 1 or raw[16:24] != game.read(address+16, 8):
             continue
@@ -1305,13 +1312,14 @@ def strike_snapshot(game, address):
         swung, strike_called, passed_over = struct.unpack_from('<3Q', raw, 304)
         refused = dict(zip(STRIKE_REFUSALS, struct.unpack_from('<10Q', raw, 328)))
         blocked, last_refused = struct.unpack_from('<QI', raw, 408)
+        sent_off, finished = struct.unpack_from('<2Q', raw, 424)
         return dict(status=struct.unpack_from('<I', raw, 12)[0], opened=opened, landed=landed, missed=missed,
                     calls=calls, called=called, missed_calls=missed_calls, last_called=bool(last_called),
                     cue=dict(target=hex(cue_target), way=CUE_WAYS[cue_way] if cue_way < len(CUE_WAYS) else cue_way,
                              finisher=bool(cue_finisher), left=round(cue_left, 2), locked=bool(cue_locked),
                              point=[round(x, 3) for x in struct.unpack_from('<3f', raw, 248)]) if cue_target
                     else None,
-                    locked=hex(locked), knockouts=knockouts,
+                    locked=hex(locked), knockouts=knockouts, sent_off=sent_off, finished=finished,
                     knockout_point=[round(x, 3) for x in struct.unpack_from('<3f', raw, 288)],
                     swung=swung, strike_called=strike_called, passed_over=passed_over,
                     refused={why: n for why, n in refused.items() if n}, blocked=blocked,
@@ -1669,6 +1677,105 @@ def stream_snapshot(game, address):
     return None
 
 
+STANCES = ('other', 'stand', 'run', 'land')
+
+
+def walk_snapshot(game, address):
+    """SpidyMotionWalkData (native_movement.hpp): what QUICK WALK did in the hero's latest step."""
+    for _ in range(8):
+        raw = game.read(address, 112)
+        if len(raw) != 112:
+            return None
+        if struct.unpack_from('<3I', raw) != (0x534d5658, 1, 112):
+            raise RuntimeError('Native walk protocol mismatch')
+        if struct.unpack_from('<Q', raw, 16)[0] & 1 or raw[16:24] != game.read(address+16, 8):
+            continue
+        status = struct.unpack_from('<I', raw, 12)[0]
+        steps, walked, state, stance, ours = struct.unpack_from('<3Q2I', raw, 24)
+        asked, given = struct.unpack_from('<3f', raw, 56), struct.unpack_from('<3f', raw, 68)
+        jog, sprint, ground, runs, pace, run, kept = struct.unpack_from('<2f2I2fI', raw, 80)
+        level = lambda v: round(math.hypot(v[0], v[2]), 2)
+        # states_known: the hero's states are this game build's. walked of steps: the steps of plain walking's states
+        # that were given their speed here.
+        return dict(states_known=bool(status & 1), leased=bool(status & 2), steps=steps, walked=walked,
+                    state=hex(state), stance=STANCES[stance] if stance < len(STANCES) else stance, ours=bool(ours),
+                    # The game's own speed across the ground and the step's, and this hero's jog and sprint.
+                    asked_mps=level(asked), given_mps=level(given), jog_mps=round(jog, 2), sprint_mps=round(sprint, 2),
+                    on_ground=bool(ground), runs=bool(runs), pace=round(pace, 2), run=round(run, 2),
+                    # The game keeps the player crawling where he is: one of the level's volumes (a vent, a duct).
+                    kept_crawling=bool(kept))
+    return None
+
+
+def steps_snapshot(game, address):
+    """SpidyStepsData (native_steps.hpp): the ground's steps taken out of the view."""
+    for _ in range(8):
+        raw = game.read(address, 96)
+        if len(raw) != 96:
+            return None
+        if struct.unpack_from('<3I', raw) != (0x534d5659, 1, 96):
+            raise RuntimeError('Native steps protocol mismatch')
+        if struct.unpack_from('<Q', raw, 16)[0] & 1 or raw[16:24] != game.read(address+16, 8):
+            continue
+        on = struct.unpack_from('<I', raw, 12)[0]
+        frames, lifted, levelled, lift, most, offset, offset_most = struct.unpack_from('<3Q4f', raw, 24)
+        off, apart = struct.unpack_from('<4I', raw, 64), struct.unpack_from('<4f', raw, 80)
+        uses = ('head', 'body', 'webs', 'eyes')
+        # lifted: frames with the view held off the body's height; levelled: those with the game's own spring of the
+        # body taken out (its latest and most, m). apart: how far the hands and webs were from the eyes' lift.
+        return dict(on=bool(on & 1), hooked=bool(on & 2), frames=frames, lifted=lifted, levelled=levelled,
+                    lift_m=round(lift, 3), most_m=round(most, 3), spring_m=round(offset, 3),
+                    spring_most_m=round(offset_most, 3), frames_apart=dict(zip(uses, off)),
+                    most_apart_m=dict(zip(uses, (round(v, 3) for v in apart))))
+    return None
+
+
+CITY_POOLS = ('models', 'lights', 'card', 'slots', 'volumes', 'decals', 'objects', 'effects', 'components', 'actors',
+              'materials')
+
+
+def city_snapshot(game, address):
+    """SpidyCityData (native_city.hpp): how far ahead of the player the city's tiles load, and whether their buildings
+    fade in over the far ones' cards."""
+    for _ in range(8):
+        raw = game.read(address, 128)
+        if len(raw) != 128:
+            return None
+        if struct.unpack_from('<3I', raw) != (0x59544943, 1, 128):
+            raise RuntimeError('Native city protocol mismatch')
+        if struct.unpack_from('<Q', raw, 16)[0] & 1 or raw[16:24] != game.read(address+16, 8):
+            continue
+        features, wanted = struct.unpack_from('<I', raw, 12)[0], struct.unpack_from('<I', raw, 24)[0]
+        fade, game_load, game_unload, load, unload = struct.unpack_from('<5f', raw, 28)
+        tiles, blocks, asked, there, most, raised, lowered, why, loads = struct.unpack_from('<9I', raw, 48)
+        took, took_most, far, near, waited, spare, pool = struct.unpack_from('<7f', raw, 84)
+        video, memory, restored, fullest = struct.unpack_from('<4I', raw, 112)
+        mean = lambda total, digits: round(total/loads, digits) if loads else None
+        # The fades and the tiles' distances, where the game's code was the one known. wanted_m: as far as tiles may
+        # load (0: the game's own distance), at once or as the frames leave time for it.
+        return dict(fades=bool(features & 1) and not wanted & 0x20000, tiles_moved=bool(features & 2),
+                    fade_s=round(fade, 2), wanted_m=wanted & 0xffff, at_once=bool(wanted & 0x10000),
+                    # A block's distances from the player to its middle: the game's, and now.
+                    game_load_m=round(game_load, 1), game_unload_m=round(game_unload, 1),
+                    load_m=round(load, 1), unload_m=round(unload, 1), restored=bool(restored),
+                    # The level's tiles, those of them that are blocks; the tiles the game wants loaded, those that
+                    # are, and the most it wanted.
+                    tiles=tiles, blocks=blocks, asked=asked, there=there, most_asked=most,
+                    # The distance's steps out and in, and what the last one in was for.
+                    raised=raised, lowered=lowered,
+                    lowered_for={0: None, 1: 'frames', 2: 'pool', 3: 'memory'}.get(why, why),
+                    # Tiles that finished loading, how long they took from being wanted, and how far the player was
+                    # from their middle by then.
+                    loads=loads, load_mean_s=mean(took, 2), load_most_s=round(took_most, 2) if loads else None,
+                    loaded_mean_m=mean(far, 1), loaded_nearest_m=round(near, 1) if loads else None,
+                    # The last look: the frames that waited for the headset, the time they did, how full the scene's
+                    # fullest pool was and which it is, and the memory left on the card and in the PC.
+                    waited=round(waited, 3), spare=round(spare, 3), pool=round(pool, 3),
+                    fullest=CITY_POOLS[fullest] if fullest < len(CITY_POOLS) else fullest, free_video_mb=video,
+                    free_memory_mb=memory)
+    return None
+
+
 def pace_snapshot(game, address):
     """SpidyPaceData (native_pace.hpp): the game's frames paced by the headset's, one eye pair a headset frame."""
     for _ in range(8):
@@ -1783,11 +1890,12 @@ def write_rgb_png(path, width, height, rgb):
                      chunk(b'IDAT', zlib.compress(rows, 3))+chunk(b'IEND', b''))
 
 
-def rgb_rows(data, row_pitch, left, top, width, height, step=1):
-    """RGB bytes of every `step`-th pixel of a rectangle of RGBA rows. Returns (columns, rows, bytes)."""
+def rgb_rows(data, row_pitch, left, top, width, height, step=1, down=None):
+    """RGB bytes of every `step`-th pixel of a rectangle of RGBA rows (of every `down`-th row where that is
+    another number). Returns (columns, rows, bytes)."""
     out = []
     columns = len(range(0, width, step))
-    for y in range(top, top+height, step):
+    for y in range(top, top+height, down or step):
         row = data[y*row_pitch+left*4:y*row_pitch+(left+width)*4]
         rgb = bytearray(columns*3)
         for channel in range(3):
@@ -1851,13 +1959,14 @@ HUD_CAPTURE_PATHS = ('none', 'texture', 'wrapped', 'target')
 
 
 def hud_capture_snapshot(game, address):
-    """The steadier-HUD probe (include/spidy/hud_capture.hpp): the panel texture's resource, its barriers
-    and copies, the header of its newest snapshot, and STEADY HUD's layer (include/spidy/steady_hud.hpp)."""
+    """The HUD's panel texture (include/spidy/hud_capture.hpp): its resource, its barriers and copies, what the
+    newest look found on it, the header of its newest picture, and STEADY HUD's layer
+    (include/spidy/steady_hud.hpp)."""
     for _ in range(8):
-        raw = game.read(address, 184)
-        if len(raw) != 184:
+        raw = game.read(address, 216)
+        if len(raw) != 216:
             return None
-        if struct.unpack_from('<3I', raw) != (0x53484350, 2, 184):
+        if struct.unpack_from('<3I', raw) != (0x53484350, 4, 216):
             raise RuntimeError('HUD capture protocol mismatch')
         sequence = struct.unpack_from('<Q', raw, 16)[0]
         if sequence & 1 or raw[16:24] != game.read(address+16, 8):
@@ -1872,15 +1981,17 @@ def hud_capture_snapshot(game, address):
         snapshots, pixels = struct.unpack_from('<2Q', raw, 128)
         row_pitch, swap = struct.unpack_from('<2I', raw, 144)
         staged, layer_copies, layer_frames = struct.unpack_from('<3Q', raw, 152)
-        stage_skip, registered = struct.unpack_from('<2I', raw, 176)
+        stage_skip, registered, drawn = struct.unpack_from('<2IQ', raw, 176)
+        looks, covered, rows, apart = struct.unpack_from('<Qf2I', raw, 192)
         return dict(sequence=sequence, path=HUD_CAPTURE_PATHS[path] if path < len(HUD_CAPTURE_PATHS) else path,
                     found=bool(resource), width=width, height=height, format=fmt, mips=mips, flags=flags,
                     samples=samples, barriers=barriers, executed=executed, other_queue=other, odd=odd,
                     mismatched=mismatched, state=state, known=bool(known), presents=presents, copies=copies,
                     skip=HUD_CAPTURE_SKIPS[skip] if skip < len(HUD_CAPTURE_SKIPS) else skip, refused=refused,
                     snapshots=snapshots, pixels=pixels, row_pitch=row_pitch, swap=bool(swap), staged=staged,
-                    layer_copies=layer_copies, layer_frames=layer_frames, registered=registered,
-                    stage_skip=HUD_CAPTURE_SKIPS[stage_skip] if stage_skip < len(HUD_CAPTURE_SKIPS) else stage_skip)
+                    layer_copies=layer_copies, layer_frames=layer_frames, registered=registered, drawn=drawn,
+                    stage_skip=HUD_CAPTURE_SKIPS[stage_skip] if stage_skip < len(HUD_CAPTURE_SKIPS) else stage_skip,
+                    looks=looks, covered=round(covered, 4), rows=rows, apart=apart)
     return None
 
 
@@ -1947,31 +2058,29 @@ def phone_snapshot(game, address):
     return None
 
 
-def save_hud_capture(game, address, shot, folder, name, view=960):
-    """Save the newest HUD snapshot: its colours and its alpha (as grey), reduced to about `view` pixels.
-    Returns the file names, or None if the snapshot was replaced or unreadable."""
-    width, height, pitch = shot['width'], shot['height'], shot['row_pitch']
-    if not (64 <= width <= 16384 and 64 <= height <= 16384 and pitch == width*4) or shot['pixels'] < 0x10000:
+def save_hud_capture(game, address, shot, folder, name):
+    """Save the newest HUD picture, of every `apart`-th of the panel's rows (and here of its columns): its colours
+    and its alpha (as grey). Returns the file names, or None if the picture was replaced or is unreadable."""
+    width, rows, pitch, apart = shot['width'], shot['rows'], shot['row_pitch'], shot['apart']
+    if not (64 <= width <= 16384 and 1 <= rows <= 16384 and 1 <= apart <= 256 and
+            pitch == width*4) or shot['pixels'] < 0x10000:
         return None
-    data = game.read(shot['pixels'], pitch*height)
+    data = game.read(shot['pixels'], pitch*rows)
     again = hud_capture_snapshot(game, address)
-    if len(data) != pitch*height or not again or again['snapshots'] != shot['snapshots']:
+    if len(data) != pitch*rows or not again or again['snapshots'] != shot['snapshots']:
         return None
     if shot['swap']:
         swapped = bytearray(data)
         swapped[0::4], swapped[2::4] = data[2::4], data[0::4]
         data = bytes(swapped)
     folder.mkdir(parents=True, exist_ok=True)
-    step = max(1, math.ceil(max(width, height)/view))
-    columns, rows, rgb = rgb_rows(data, pitch, 0, 0, width, height, step)
-    write_rgb_png(folder/f'{name}-color.png', columns, rows, rgb)
+    columns, lines, rgb = rgb_rows(data, pitch, 0, 0, width, rows, apart, 1)
+    write_rgb_png(folder/f'{name}-color.png', columns, lines, rgb)
     alpha = bytearray(data)
     alpha[0::4] = alpha[1::4] = alpha[2::4] = data[3::4]
-    columns, rows, grey = rgb_rows(bytes(alpha), pitch, 0, 0, width, height, step)
-    write_rgb_png(folder/f'{name}-alpha.png', columns, rows, grey)
-    lit = sum(1 for a in data[3::4*step*step] if a)
-    return dict(color=f'{name}-color.png', alpha=f'{name}-alpha.png', scale=step,
-                covered=round(lit/max(1, len(data[3::4*step*step])), 4))
+    columns, lines, grey = rgb_rows(bytes(alpha), pitch, 0, 0, width, rows, apart, 1)
+    write_rgb_png(folder/f'{name}-alpha.png', columns, lines, grey)
+    return dict(color=f'{name}-color.png', alpha=f'{name}-alpha.png', scale=apart)
 
 
 def timing_snapshot(game, address):
@@ -2486,6 +2595,13 @@ def main():
                    help="How far away the far buildings draw their full models (lit windows, the rooms behind them) "
                         "in percent of the game's own distance, 145 m (50-400; default 200, 150 before November 1). "
                         "More costs a little frame rate, video memory and room in the scene's slot pool")
+    p.add_argument('--city-ahead', type=int, default=300,
+                   help="How far from the player the city's blocks load, at most, in metres (0: the game's own 150; "
+                        '150-500; default 300). They load that far out while the frames leave time for it, and '
+                        'nearer when they do not')
+    p.add_argument('--game-fades', action='store_true',
+                   help="Far buildings change to their full models as the game has it: most at once, a few with a "
+                        'fade of an eighth of a second. Without it they all fade in, over .7 seconds')
     p.add_argument('--no-eye-pacing', action='store_true',
                    help='The game draws eye pairs as fast as it can, as builds before November 1 did; without it '
                         'it draws one pair a headset frame, each begun at the same point of the frame (no pairs '
@@ -2611,6 +2727,8 @@ def main():
         p.error('Use an upscale of %d..%d%%' % UPSCALES)
     if not 50 <= a.building_reach <= 400:
         p.error('Use a building reach of 50..400% of the game\'s distance')
+    if a.city_ahead and not 150 <= a.city_ahead <= 500:
+        p.error('Use 0 or 150..500 m for how far ahead the city loads')
     if not MONITOR_RATES[0] <= a.monitor_rate <= MONITOR_RATES[1]:
         p.error('Use a monitor rate of %d..%d a second (0: every frame)' % MONITOR_RATES)
     if not 0 <= a.snap_turn <= 90 or not 0 <= a.smooth_turn <= 360 or not 0 <= a.haptics <= 100:
@@ -2672,6 +2790,7 @@ def session(a, startup):
     if link_warning(links, runtime.get('name')):
         print(link_warning(links, runtime.get('name')), flush=True)
     startup.stage = 'starting the game'
+    started_window = {}
 
     def prepare_display():
         try:
@@ -2690,6 +2809,7 @@ def session(a, startup):
                       flush=True)
             return
         if values:
+            started_window.update(values)
             print(f"Desktop view: {values['WindowWidth']} x {values['WindowHeight']} window to save GPU time; "
                   'your display settings return when the game closes.', flush=True)
         print('Game settings for VR: frame generation off, vertical sync off (the game would wait for the '
@@ -2788,7 +2908,8 @@ def session(a, startup):
         ray_module = next(m['base'] for m in modules(game.pid) if m['name'].lower() == 'spidy_ray_bridge.dll')
         motion, motion_hash = prepare(game.pid,process,ROOT/'build/windows-ninja/spidy_movement_bridge.dll',
             ROOT/'reports/motion-modules',('SpidyMotionStart','SpidyMotionSubmit','SpidyMotionSample',
-                                         'SpidyMotionStop','SpidyMotionData','SpidyMotionSupport'))
+                                         'SpidyMotionStop','SpidyMotionData','SpidyMotionSupport',
+                                         'SpidyMotionWalkData'))
         motion_module = next(m['base'] for m in modules(game.pid) if m['name'].lower() == 'spidy_movement_bridge.dll')
         xr, xr_hash = prepare(game.pid, process, ROOT/'build/windows-ninja/spidy_stereo_probe.dll',
             ROOT/'reports/stereo-modules', ('SpidyXrStart', 'SpidyXrStop', 'SpidyXrKeepAlive', 'SpidyXrData',
@@ -2799,7 +2920,8 @@ def session(a, startup):
                                            'SpidyHapticsData', 'SpidyStreamData', 'SpidyPaceData',
                                            'SpidyEyePacing', 'SpidyBlurData', 'SpidySightData',
                                            'SpidyReprojectData', 'SpidyHudCapture', 'SpidyLineRopeData',
-                                           'SpidyCostumeData', 'SpidyPhoneData'))
+                                           'SpidyCostumeData', 'SpidyPhoneData', 'SpidyCityData',
+                                           'SpidyCityAhead', 'SpidyStepsData'))
         stage_haptics(xr_hash)
         saved = vr_display.Registry().read(('ScreenSpaceReflections', 'RTReflections'))
         reflections, reflections_line = eye_reflections(saved.get('ScreenSpaceReflections'), a.no_eye_reflections,
@@ -2836,6 +2958,9 @@ def session(a, startup):
         # The far buildings' full models, while the left eye chooses them for the game's resting view.
         if call_remote(process, xr['SpidyImpostorReach'], a.building_reach):
             print(f'WARNING: the building reach {a.building_reach}% was refused; the eyes keep 150%.', flush=True)
+        # How far ahead the city loads, and its buildings' fades (native_city.hpp).
+        if call_remote(process, xr['SpidyCityAhead'], a.city_ahead | (0x20000 if a.game_fades else 0)):
+            print(f'WARNING: {a.city_ahead} m of city ahead was refused; it stays as the build has it.', flush=True)
         # One eye pair a headset frame (native_pace.hpp), unless asked for the game's own frame rate.
         if not a.no_eye_pacing and call_remote(process, xr['SpidyEyePacing'], 1):
             print('WARNING: the game could not be paced by the headset; it draws pairs as fast as it can.',
@@ -2864,13 +2989,13 @@ def session(a, startup):
         eye_shots = deque()
         eye_folder = a.output.with_name(a.output.stem+'-eyes')
         shot_count = 0
-        # The steadier-HUD probe's snapshots, the newest few.
+        # The HUD panel's pictures, the newest few, and how much of it every look found covered.
         hud_shots = deque()
         hud_coverage = deque(maxlen=20000)
         hud_folder = a.output.with_name(a.output.stem+'-hud')
-        hud_shot_count = 0
+        hud_shot_count = hud_look_count = 0
         hud_capture = None
-        appearance = streaming = paced = blurred = sight = reprojection = None
+        appearance = streaming = city = walk = paced = blurred = sight = reprojection = None
         # The player's body and fists: the latest of each, and a sample when punches land.
         body = punch = None
         punch_samples = deque(maxlen=2000)
@@ -2923,7 +3048,7 @@ def session(a, startup):
                            game_monitor_view=bool(a.game_monitor_view or a.stock_monitor_view or game_view),
                            monitor_rate=a.monitor_rate, shared_shadows=not a.own_shadows,
                            reflections=reflections, ray_traced=game_view, game_distances=not a.eye_lens_distances,
-                           building_reach=a.building_reach,
+                           building_reach=a.building_reach, city_ahead=a.city_ahead, game_fades=a.game_fades,
                            render_size=None)
 
         def hand_over_settings(sample):
@@ -2965,8 +3090,8 @@ def session(a, startup):
                         pass_most_ms=round(1000*cost['pass_most_s'], 2), keep_alive_calls=cost['call_count'],
                         keep_alive_mean_ms=mean('call'), keep_alive_most_ms=round(1000*cost['call_most_s'], 2))
 
-        def scene_pool():
-            """The scene's slot pool as the render memory module made it (SCENE_POOL_PERCENT), if it is there."""
+        def scene_pools():
+            """The sizes of the scene's pools as the render memory module left them, if it is there."""
             address = render_module.get('SpidyScenePoolData')
             try:
                 return scene_pool_snapshot(game, address) if address else None
@@ -2989,17 +3114,21 @@ def session(a, startup):
                         slow_motion=slow_motion, slow_motion_samples=list(slow_motion_samples), hud=hud_last,
                         haptics=haptics_last, prompts=prompt_section(list(samples)),
                         view_switches=views_shown.report(),
-                        ray_samples=list(ray_samples), appearance=appearance, streaming=streaming, pacing=paced,
+                        ray_samples=list(ray_samples), appearance=appearance, streaming=streaming, city=city,
+                        walk=walk, pacing=paced,
                         flip_reprojection=reprojection, eye_jobs=eye_jobs,
-                        render_memory=render_memory, scene_pool=scene_pool(), timing=timing, network=links,
+                        render_memory=render_memory, scene_pools=scene_pools(), timing=timing, network=links,
                         stream_stalls=stream_stalls(list(samples)),
                         free_commit_mb=dict(start=start_commit, lowest=lowest_commit),
                         eye_snapshots=list(eye_shots), eye_snapshot_folder=str(eye_folder) if eye_shots else None,
                         hud_capture=hud_capture, hud_captures=list(hud_shots), hud_coverage=list(hud_coverage),
                         hud_capture_folder=str(hud_folder) if hud_shots else None,
+                        window_put_back=held_window.put_back if held_window else None,
                         frame_rates=frame_rates(list(samples)), freeze=freeze, launcher=launcher_cost(),
                         final=samples[-1] if samples else None, **extra)
 
+        held_window = (vr_display.HeldWindow(started_window, lambda: game_windows(game.pid))
+                       if {'WindowWidth', 'WindowHeight'} <= started_window.keys() else None)
         lost_device = {}
 
         def write_report(result):
@@ -3043,6 +3172,7 @@ def session(a, startup):
         console_handler = c.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)(console_event)
         c.windll.kernel32.SetConsoleCtrlHandler(console_handler, True)
         loop_error = None
+        looked = 0
         try:
             while (not stop_requested and not closing.is_set() and
                    (not a.seconds or time.monotonic()-started < a.seconds+40) and alive(game)):
@@ -3052,6 +3182,10 @@ def session(a, startup):
                     if call_remote(process,xr['SpidyXrKeepAlive']): break
                     note_cost('call', time.perf_counter()-called)
                     renewed=time.monotonic()
+                if held_window and time.monotonic()-looked >= 1:
+                    looked = time.monotonic()
+                    if line := held_window.look():
+                        print(line, flush=True)
                 began = time.perf_counter()
                 sample = snapshot(game, xr['SpidyXrData'])
                 if sample:
@@ -3070,6 +3204,14 @@ def session(a, startup):
                     if reprojection:
                         sample['flip_reprojection'] = {k: reprojection[k] for k in ('on', 'turned', 'passed',
                                                                                     'last_deg')}
+                    city = city_snapshot(game, xr['SpidyCityData']) or city
+                    if city:
+                        sample['city'] = {k: city[k] for k in ('load_m', 'asked', 'there', 'loads', 'waited',
+                                                               'spare', 'free_video_mb')}
+                    walk = walk_snapshot(game, motion['SpidyMotionWalkData']) or walk
+                    if walk:
+                        sample['walk'] = {k: walk[k] for k in ('state', 'stance', 'ours', 'asked_mps', 'given_mps',
+                                                               'runs', 'pace')}
                     if streaming:
                         sample['streaming'] = {k: streaming[k] for k in ('cone_margin_deg', 'pool_used',
                                                                          'texture_budget_mb', 'video_usage_mb',
@@ -3144,6 +3286,11 @@ def session(a, startup):
                                                                          'skip', 'state', 'executed', 'staged',
                                                                          'layer_copies', 'layer_frames',
                                                                          'stage_skip', 'registered')}
+                        # Over the whole session, pictures or not: when the game stopped drawing its HUD
+                        # (November 4: the last captures all empty).
+                        if capture['looks'] != hud_look_count:
+                            hud_look_count = capture['looks']
+                            hud_coverage.append([sample['seconds'], capture['covered']])
                         if capture['snapshots'] != hud_shot_count and capture['pixels']:
                             hud_shot_count = capture['snapshots']
                             try:
@@ -3152,9 +3299,6 @@ def session(a, startup):
                             except OSError:
                                 files = None  # a full disk must not end the session
                             if files:
-                                # The HUD's coverage over the whole session, its images or not: when the
-                                # game stopped drawing it (November 4: the last captures all empty).
-                                hud_coverage.append([sample['seconds'], files.get('covered')])
                                 hud_shots.append(dict(seconds=sample['seconds'], files=files))
                                 while len(hud_shots) > HUD_SHOTS:
                                     files = hud_shots.popleft()['files']
@@ -3395,6 +3539,9 @@ def session(a, startup):
             slow_motion=slow_motion_snapshot(game, xr['SpidySlowMotionData']) or slow_motion,
             appearance=appearance_snapshot(game,xr['SpidyAppearanceData']),
             streaming=stream_snapshot(game, xr['SpidyStreamData']) or streaming,
+            city=city_snapshot(game, xr['SpidyCityData']) or city,
+            walk=walk_snapshot(game, motion['SpidyMotionWalkData']) or walk,
+            view_steps=steps_snapshot(game, xr['SpidyStepsData']),
             pacing=pace_snapshot(game, xr['SpidyPaceData']) or paced,
             speed_blur=blur_snapshot(game, xr['SpidyBlurData']) or blurred,
             sight=sight_snapshot(game, xr['SpidySightData']) or sight,

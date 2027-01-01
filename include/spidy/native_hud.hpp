@@ -125,14 +125,25 @@ inline Mat4 turned(const Mat4& head, const Quat& relative) {
                f = world(relative.rotate({0, 0, -1}));
     return {r.x, r.y, r.z, 0, d.x, d.y, d.z, 0, f.x, f.y, f.z, 0, head[12], head[13], head[14], 1};
 }
+// The panel's height scale for a texture `aspect` wide per high, at the width
+// scale the game gave it. The model is 16:9, and the game widens it for a
+// window wider than that; but not a narrower one, where its own texture stays
+// 16:9. VR's texture is the window's size whatever its shape: in a window
+// snapped to half the monitor (1276 x 1321; the user, December 31: "ui was very
+// blurry and streched") the HUD was squeezed to half its height. The game's own
+// scale for a texture that has no shape yet.
+inline float panelHeight(Vec3 game, float aspect) {
+    return aspect > .1f && aspect < 10 ? game.x * (16.f / 9) / aspect : game.y;
+}
 // The panel's transform in front of `head` (native view pose: rows right, down,
 // forward, position). `game`: the scales the game gave the model this frame
 // (x, y, z), at `gameDistance` metres from its camera, whose view's half width
-// is `viewHalfWidth` (a tangent). Every scale changes alike, so the panel keeps
-// its shape. Rows of `out`, as the game's own placement has them: the panel's x
-// (right), y (up), z (toward the viewer), position.
+// is `viewHalfWidth` (a tangent). Every scale changes alike, and the height
+// also to the shape of the panel's texture (`aspect`, 0 for the game's own).
+// Rows of `out`, as the game's own placement has them: the panel's x (right), y
+// (up), z (toward the viewer), position.
 inline bool panel(const Mat4& head, Vec3 game, float gameDistance, float viewHalfWidth, const Shape& shape,
-                  Mat4& out) {
+                  float aspect, Mat4& out) {
     if (!(game.x > 0 && game.y > 0 && game.z > 0 && gameDistance > 0 && viewHalfWidth > .05f &&
           viewHalfWidth < 20 && shape.distance > 0 && shape.halfWidth > 0) ||
         !std::isfinite(game.x + game.y + game.z + gameDistance + viewHalfWidth + shape.distance + shape.halfWidth))
@@ -140,7 +151,7 @@ inline bool panel(const Mat4& head, Vec3 game, float gameDistance, float viewHal
     // What the game's view showed of the panel, half wide: viewHalfWidth *
     // gameDistance metres; in front of the head: halfWidth * distance.
     const float scale = shape.halfWidth * shape.distance / (viewHalfWidth * gameDistance);
-    const float sx = game.x * scale, sy = game.y * scale, sz = game.z * scale;
+    const float sx = game.x * scale, sy = panelHeight(game, aspect) * scale, sz = game.z * scale;
     const Vec3 right{head[0], head[1], head[2]}, down{head[4], head[5], head[6]}, forward{head[8], head[9], head[10]};
     const Vec3 p = Vec3{head[12], head[13], head[14]} + forward * shape.distance;
     out = {right.x * sx,    right.y * sx,    right.z * sx,    0, -down.x * sy, -down.y * sy, -down.z * sy, 0,
@@ -262,6 +273,9 @@ void hiddenDraw();
 // eyes leave the panel out, as with the HUD off.
 void layered();
 bool layered(uint64_t withinMs);
+// The shape of the texture the panel carries for VR, its width over its height
+// (panelHeight); 0 while it carries the game's own.
+float textureAspect();
 // Installs the texture, second-movie and marker hooks; 0 or an error (95xx).
 uint32_t start(uintptr_t base);
 // `under` is called on the game's render thread right before it draws a frame's menus into its own picture

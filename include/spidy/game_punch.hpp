@@ -50,7 +50,7 @@ static_assert(sizeof(Hand) == 32 && sizeof(Data) == 168);
 // strikes and every blow landed, for the headset's feedback and the session
 // report.
 struct Strikes {
-    uint32_t magic = 0x53535452, version = 4, bytes = sizeof(Strikes), status{};
+    uint32_t magic = 0x53535452, version = 5, bytes = sizeof(Strikes), status{};
     int64_t sequence{};
     // Strikes opened; those whose blow landed, and those that ended without
     // it (a wall in the way, the target gone); of the opened, those at the
@@ -68,7 +68,7 @@ struct Strikes {
     Vec3 destination{};
     // The latest strike: how far off its target was, and how long it took.
     float distance{}, seconds{};
-    // The latest blow: where, along what, how hard (0-1), the damage it
+    // The latest blow: where (a strike's: his chest), along what, how hard (0-1), the damage it
     // asked for, its BlowKind, its count in the flow, its hand, whether a
     // strike landed it, and (version 2) whether it was a called blow.
     Vec3 lastPoint{}, lastDirection{};
@@ -103,8 +103,12 @@ struct Strikes {
     uint64_t refused[static_cast<size_t>(Refusal::count)]{};
     uint64_t blocked{};
     uint32_t lastRefused{}, reserved{};
+    // Version 5: of the knockouts, those whose last blow sent him flying
+    // (knocksOut), and of them those the fall left up, whom a second blow of
+    // Spidy's put out.
+    uint64_t sentOff{}, finished{};
 };
-static_assert(sizeof(Strikes) == 424);
+static_assert(sizeof(Strikes) == 440);
 // Starts the bot watch and the main-thread damage requests.
 uint32_t start(uintptr_t base);
 uint32_t stop();
@@ -149,8 +153,18 @@ Flight fly(float seconds, Vec3 feet, bool grounded, bool waiting = false);
 // The strike in flight goes up from `feet`: a player on the ground leaves it
 // by the game's jump first (WebStrike::lifting).
 bool lifting(Vec3 feet);
+// This hand throws a fist at the marked enemy, or did a moment ago: its web
+// button going down closes the fist (WebStrike::throwing, WebPress).
+bool fist(unsigned hand);
+// The enemy the next punch goes to (the one with the mark), or 0: a throw near
+// him is his (GrabTarget::marked).
+uint64_t marked();
 // The strike in progress ends with no blow (play stopped, the player changed).
 void cancelStrike();
+// The world or the hero is another one (a load, a respawn): the fight is over,
+// with everything it kept of its enemies. A knockout still on its way down
+// would take the last hit point of whoever has that enemy's place by now.
+void leaveFight();
 // A thug the web pulled to a player in the air has arrived beside him: the
 // player hangs there for `seconds`, to land a blow (not on a web that
 // carries him).
